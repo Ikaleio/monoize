@@ -95,13 +95,12 @@ pub fn refresh_clients(proxy: Proxy, request: u64) {
                     client
                         .apps
                         .iter()
-                        .any(|app| app.kind == ClientAppKind::Cli && app.installed)
-                        && (client.modes.contains(&ClientMode::Launch)
-                            || (client.client == ClientKind::Fx
-                                && matches!(
-                                    client.active,
-                                    Some(ClientMode::Beside | ClientMode::Default)
-                                )))
+                        .any(|app| app.kind == ClientAppKind::Cli && app.launchable)
+                        && (client.client != ClientKind::Fx
+                            || matches!(
+                                client.active,
+                                Some(ClientMode::Beside | ClientMode::Default)
+                            ))
                 })
                 .map(|c| (c.client, c.name))
                 .collect();
@@ -117,7 +116,10 @@ pub async fn file(file: ConfigFile) -> Result<PathBuf, Failure> {
             .await?
             .into_iter()
             .find(|item| item.client == client)
-            .is_some_and(|item| item.files.iter().any(|file| file.path == path));
+            .is_some_and(|item| {
+                item.export_path.as_deref() == Some(&path)
+                    || item.files.iter().any(|file| file.path == path)
+            });
         if !listed {
             return Err(Failure::other("File no longer listed for this client"));
         }

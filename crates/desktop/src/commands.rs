@@ -13,8 +13,17 @@ use std::{env, process::Command};
 pub enum Shell {
     Ready,
     Install,
-    LaunchClient { client: ClientKind },
-    ClientCommand { client: ClientKind },
+    LaunchClient {
+        client: ClientKind,
+    },
+    #[cfg(target_os = "macos")]
+    LaunchApp {
+        client: ClientKind,
+        app: monoize_control::ClientAppKind,
+    },
+    ClientCommand {
+        client: ClientKind,
+    },
     OpenConfig(Option<ConfigFile>),
     SavePreferences(Preferences),
 }
@@ -39,6 +48,13 @@ pub struct Failure {
 }
 
 impl Failure {
+    #[cfg(target_os = "macos")]
+    pub fn running(name: &str) -> Self {
+        Self {
+            code: "app_running",
+            message: name.into(),
+        }
+    }
     pub fn offline(error: impl ToString) -> Self {
         Self {
             code: "offline",
@@ -60,6 +76,12 @@ pub fn run(
 ) -> std::pin::Pin<Box<dyn Future<Output = Result<Outcome, Failure>> + Send>> {
     match command {
         Shell::Ready => Box::pin(std::future::ready(Ok(Outcome::Done))),
+        #[cfg(target_os = "macos")]
+        Shell::LaunchApp { client, app } => Box::pin(async move {
+            crate::apps::launch(client, app)
+                .await
+                .map(|_| Outcome::Done)
+        }),
         Shell::LaunchClient { client } => {
             let result = terminal::choose(client, window);
             Box::pin(async move { result.await.map(|_| Outcome::Done) })

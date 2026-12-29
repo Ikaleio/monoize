@@ -24,14 +24,41 @@ fn strip_transport(headers: &mut HeaderMap) {
     headers.remove(header::UPGRADE);
 }
 
-pub async fn start(mut request: Request<Vec<u8>>) -> Result<Exchange> {
-    let path = request.uri().path_and_query().context("Missing API path")?;
-    // The launch response includes credentials and belongs exclusively to the CLI.
+pub async fn start(request: Request<Vec<u8>>) -> Result<Exchange> {
+    // Both CLI and native-app launch plans may include credentials. Neither
+    // the page's HTTP requests nor its stream bridge may read them.
+    let path = request.uri().path();
     ensure!(
-        !path.path().starts_with("/api/dashboard/clients/")
-            || !path.path().trim_end_matches('/').ends_with("/launch"),
-        "CLI-only endpoint"
+        !path.starts_with("/api/dashboard/clients/")
+            || !path.trim_end_matches('/').ends_with("/launch"),
+        "Native-only endpoint"
     );
+    send(request).await
+}
+
+#[cfg(target_os = "macos")]
+pub async fn app_launch(
+    path: &'static str,
+) -> Result<monoize_control::ClientLaunch, crate::commands::Failure> {
+    use crate::commands::Failure;
+    let request = Request::post(path)
+        .body(Vec::new())
+        .map_err(Failure::other)?;
+    let exchange = send(request).await.map_err(Failure::offline)?;
+    if !exchange.response.status().is_success() {
+        return Err(Failure::other(exchange.response.status()));
+    }
+    let body = exchange
+        .response
+        .into_body()
+        .collect()
+        .await
+        .map_err(Failure::offline)?;
+    serde_json::from_slice(&body.to_bytes()).map_err(|_| Failure::other("Invalid launch settings"))
+}
+
+async fn send(mut request: Request<Vec<u8>>) -> Result<Exchange> {
+    let path = request.uri().path_and_query().context("Missing API path")?;
     ensure!(
         path.path().starts_with(API)
             && !path

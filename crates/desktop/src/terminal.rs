@@ -7,8 +7,9 @@ use std::path::Path;
 use std::process::Command;
 use tao::window::Window;
 
-fn id(client: ClientKind) -> &'static str {
-    match client {
+fn id(client: ClientKind) -> Result<&'static str, Failure> {
+    Ok(match client {
+        ClientKind::ClaudeDesktop => return Err(Failure::other("This app has no CLI")),
         ClientKind::ClaudeCode => "claude_code",
         ClientKind::Codex => "codex",
         ClientKind::Omp => "omp",
@@ -16,12 +17,12 @@ fn id(client: ClientKind) -> &'static str {
         ClientKind::Opencode => "opencode",
         ClientKind::Fx => "fx",
         ClientKind::Agy => "agy",
-    }
+    })
 }
 
 pub fn copy(client: ClientKind) -> Result<String, Failure> {
-    let engine = commands::engine_path()?;
-    command(&engine, id(client))
+    let client = id(client)?;
+    command(&commands::engine_path()?, client)
 }
 
 fn command(engine: &Path, client: &str) -> Result<String, Failure> {
@@ -45,13 +46,15 @@ pub fn choose(
     client: ClientKind,
     window: &Window,
 ) -> impl Future<Output = Result<(), Failure>> + Send + 'static {
-    let client = id(client);
-    let mut dialog = rfd::AsyncFileDialog::new().set_parent(window);
-    if let Some(last) = preferences::folder(client) {
-        dialog = dialog.set_directory(last);
-    }
-    let selection = dialog.pick_folder();
+    let selection = id(client).map(|client| {
+        let mut dialog = rfd::AsyncFileDialog::new().set_parent(window);
+        if let Some(last) = preferences::folder(client) {
+            dialog = dialog.set_directory(last);
+        }
+        (client, dialog.pick_folder())
+    });
     async move {
+        let (client, selection) = selection?;
         let Some(selection) = selection.await else {
             return Ok(());
         };
