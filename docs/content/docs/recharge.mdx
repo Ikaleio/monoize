@@ -7,7 +7,7 @@ When a user pays, the payment platform sends Monoize a notification. Monoize che
 
 ## Set the public address
 
-In **System Settings**, under **Site**, find **Recharge Public Origin** and enter an address like `https://api.example.com`, with no path and no trailing slash. Users can't place orders until this is set.
+In **Payments**, on the **Settings** tab, find **Recharge Public Origin** and enter an address like `https://api.example.com`, with no path and no trailing slash. Users can't place orders until this is set.
 
 The payment platform calls `/api/pay/notify/` on this address, and users return to `/dashboard/wallet` after paying. If there's a firewall, a login wall, or a bot check in front of the site, let paths that start with `/api/pay/notify/` through.
 

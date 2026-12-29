@@ -34,7 +34,6 @@ import {
   ProvidersPage,
   RequestCapturePage,
   RequestLogsPage,
-  RuntimeSettingsPage,
   SettingsPage,
   UserSettingsPage,
   UsersPage,
@@ -218,7 +217,8 @@ export const router = createBrowserRouter([
                       },
                       {
                         path: "admin-settings/runtime",
-                        ...page("runtime.title", <RuntimeSettingsPage />, { skeleton: "settings" }),
+                        // Bookmarks of the former separate page.
+                        element: <Navigate to="/dashboard/admin-settings?category=server.resources" replace />,
                       },
                       {
                         path: "admin-settings",

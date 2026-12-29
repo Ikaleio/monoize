@@ -1,3 +1,5 @@
+import { SERVER_ENTRIES, type ServerSettingId } from "./server-entries";
+
 /**
  * Category, group, and entry model for the system settings page.
  *
@@ -7,41 +9,96 @@
  * change list always match what the page renders. Entry ids are linked from other pages
  * through `?setting=<id>` and MUST NOT be renamed.
  */
+/** Navigation headings: settings of the whole site, then settings of one server node. */
+export const SETTINGS_SECTIONS = [
+  { id: "site", titleKey: "settings.sectionSite" },
+  { id: "server", titleKey: "settings.sectionServer" },
+] as const;
+
 export const SETTINGS_CATEGORIES = [
   {
     id: "site",
+    section: "site",
     titleKey: "settings.categorySite",
     descriptionKey: "settings.categorySiteDescription",
   },
   {
     id: "access",
+    section: "site",
     titleKey: "settings.categoryAccess",
     descriptionKey: "settings.categoryAccessDescription",
   },
   {
     id: "models",
+    section: "site",
     titleKey: "settings.categoryModels",
     descriptionKey: "settings.categoryModelsDescription",
   },
   {
     id: "transforms",
+    section: "site",
     titleKey: "settings.categoryTransforms",
     descriptionKey: "settings.categoryTransformsDescription",
   },
   {
     id: "routing",
+    section: "site",
     titleKey: "settings.categoryRouting",
     descriptionKey: "settings.categoryRoutingDescription",
   },
   {
     id: "billing",
+    section: "site",
     titleKey: "settings.categoryBilling",
     descriptionKey: "settings.categoryBillingDescription",
   },
   {
     id: "privacy",
+    section: "site",
     titleKey: "settings.categoryPrivacy",
     descriptionKey: "settings.categoryPrivacyDescription",
+  },
+  {
+    id: "server.resources",
+    section: "server",
+    titleKey: "runtime.resources",
+    descriptionKey: "runtime.resourcesHint",
+  },
+  {
+    id: "server.network",
+    section: "server",
+    titleKey: "runtime.network",
+    descriptionKey: "runtime.networkHint",
+  },
+  {
+    id: "server.websocket",
+    section: "server",
+    titleKey: "runtime.websocket",
+    descriptionKey: "runtime.websocketHint",
+  },
+  {
+    id: "server.image",
+    section: "server",
+    titleKey: "runtime.image",
+    descriptionKey: "runtime.imageHint",
+  },
+  {
+    id: "server.scripts",
+    section: "server",
+    titleKey: "runtime.scripts",
+    descriptionKey: "runtime.scriptsHint",
+  },
+  {
+    id: "server.logs",
+    section: "server",
+    titleKey: "runtime.logs",
+    descriptionKey: "runtime.logsHint",
+  },
+  {
+    id: "server.nodes",
+    section: "server",
+    titleKey: "runtime.nodes",
+    descriptionKey: "runtime.nodesHint",
   },
 ] as const;
 
@@ -77,6 +134,11 @@ export const SETTINGS_GROUPS = {
   "access.session": {
     category: "access",
     titleKey: "settings.sessionSecurity",
+  },
+  "access.cap": {
+    category: "access",
+    titleKey: "settings.externalCap",
+    descriptionKey: "settings.externalCapDescription",
   },
   "models.codex": {
     category: "models",
@@ -123,6 +185,34 @@ export const SETTINGS_GROUPS = {
   },
   billing: { category: "billing" },
   privacy: { category: "privacy" },
+  "server.resources": {
+    category: "server.resources",
+    descriptionKey: "runtime.resourcesHint",
+  },
+  "server.network": {
+    category: "server.network",
+    descriptionKey: "runtime.networkHint",
+  },
+  "server.websocket": {
+    category: "server.websocket",
+    descriptionKey: "runtime.websocketHint",
+  },
+  "server.image": {
+    category: "server.image",
+    descriptionKey: "runtime.imageHint",
+  },
+  "server.scripts": {
+    category: "server.scripts",
+    descriptionKey: "runtime.scriptsHint",
+  },
+  "server.logs": {
+    category: "server.logs",
+    descriptionKey: "runtime.logsHint",
+  },
+  "server.nodes": {
+    category: "server.nodes",
+    descriptionKey: "runtime.nodesHint",
+  },
 } as const satisfies Record<string, SettingsGroup>;
 
 export type SettingsGroupId = keyof typeof SETTINGS_GROUPS;
@@ -147,9 +237,13 @@ export interface SettingEntry {
   unitKey?: string;
   /** API field names, matched verbatim by search. */
   fields: readonly string[];
+  /** Stored by each server node instead of in `SystemSettings`. */
+  server?: boolean;
+  /** Folded while its value is the default. */
+  advanced?: boolean;
 }
 
-export const SETTING_ENTRIES = [
+const SITE_ENTRIES = [
   {
     id: "site_name",
     group: "site",
@@ -172,13 +266,6 @@ export const SETTING_ENTRIES = [
     labelKey: "settings.apiBaseUrl",
     descriptionKey: "settings.apiBaseUrlDescription",
     fields: ["api_base_url"],
-  },
-  {
-    id: "recharge_public_origin",
-    group: "site",
-    labelKey: "settings.rechargePublicOrigin",
-    descriptionKey: "settings.rechargePublicOriginDescription",
-    fields: ["recharge_public_origin"],
   },
   {
     id: "dashboard_performance_targets",
@@ -500,7 +587,13 @@ export const SETTING_ENTRIES = [
   },
 ] as const satisfies readonly SettingEntry[];
 
-export type SettingEntryId = (typeof SETTING_ENTRIES)[number]["id"];
+export type SettingEntryId =
+  (typeof SITE_ENTRIES)[number]["id"] | ServerSettingId;
+
+export const SETTING_ENTRIES: readonly SettingEntry[] = [
+  ...SITE_ENTRIES,
+  ...SERVER_ENTRIES,
+];
 
 const ENTRY_BY_ID = new Map<string, SettingEntry>(
   SETTING_ENTRIES.map((entry) => [entry.id, entry]),

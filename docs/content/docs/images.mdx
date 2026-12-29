@@ -80,11 +80,11 @@ If the upstream writes images into the text as Markdown, neither switch can see 
 
 An image over the limits doesn't fail the request. Monoize skips it and sends the original to the upstream. The default limits are 64 MiB encoded, 64 million pixels, and 256 MiB decoded, and going over any one of them is enough. If compression is on and an image comes through unchanged, check its size first.
 
-To change these numbers, open **Runtime settings** in the top right corner of **System Settings** and search for `image`. Processing an image takes several times its size in memory, so check how much the machine has to spare before you raise them.
+To change these numbers, open **System Settings** and search for `image`. Processing an image takes several times its size in memory, so check how much the machine has to spare before you raise them.
 
 ## Cache
 
-Processed images are cached for a day, so the same image with the same settings is processed only once. The cache is in `monoize/image-transform-cache` under the system's temporary directory. It takes up to 4 GiB, and when it's full, the images that have gone unused the longest are deleted first. If the disk with the temporary directory is small, lower **Image cache quota** in **Runtime settings**, or point **Image cache directory** somewhere else. Give it an empty directory of its own.
+Processed images are cached for a day, so the same image with the same settings is processed only once. The cache is in `monoize/image-transform-cache` under the system's temporary directory. It takes up to 4 GiB, and when it's full, the images that have gone unused the longest are deleted first. If the disk with the temporary directory is small, lower **Image cache quota** in **System Settings**, or point **Image cache directory** somewhere else. Give it an empty directory of its own.
 
 After a restart, the old cache is no longer used and images are processed again.
 

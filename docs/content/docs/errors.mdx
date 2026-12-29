@@ -89,7 +89,7 @@ Status 400. The client used `previous_response_id` to continue from an earlier t
 | `invalid_json` | 400 | The request body isn't valid JSON | Check quotes, commas, and shell escaping |
 | `expected a JSON content type` | 415 | The request doesn't declare a JSON content type | Add `Content-Type: application/json` |
 | `invalid_request` | 400 | A field is missing or wrong, for example `missing model` | Fix what the `message` points to |
-| `request_too_large` | 413 | The request body is too large | Compress images, or raise **HTTP body limit** in **Runtime settings** |
+| `request_too_large` | 413 | The request body is too large | Compress images, or raise **HTTP body limit** in **System Settings** |
 | `unsupported_media` | 400 | The address or type of an image, audio clip, or file isn't recognized | Use an `http` or `https` address, or state the file type |
 | `unsupported_content` | 400 | The request contains something the target upstream can't express | Use a Channel that supports it, or remove that part |
 | `incompatible_file_reference` | 400 | The file ID was uploaded to a different upstream account | Send the file content directly |

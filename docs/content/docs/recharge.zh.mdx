@@ -7,7 +7,7 @@ description: 接上 Stripe 或易支付，让用户自己充值，并处理没�
 
 ## 先填公网地址
 
-在「系统设置」的「站点」里找到「充值公网 Origin」，填 `https://api.example.com` 这样的地址，不带路径，末尾也不要斜杠。没填的话用户下不了单。
+在「支付管理」的「设置」里找到「充值公网 Origin」，填 `https://api.example.com` 这样的地址，不带路径，末尾也不要斜杠。没填的话用户下不了单。
 
 支付平台会访问这个地址下的 `/api/pay/notify/`，用户付完款会回到 `/dashboard/wallet`。如果前面有防火墙、登录验证或人机验证，要放行 `/api/pay/notify/` 开头的路径。
 

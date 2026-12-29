@@ -65,9 +65,6 @@ const groupsRoute = createPreloadable(async () => ({
 const billingPlansRoute = createPreloadable(async () => ({
   default: (await import("@/pages/billing-plans")).BillingPlansPage,
 }));
-const runtimeSettingsRoute = createPreloadable(
-  () => import("@/pages/runtime-settings"),
-);
 const settingsRoute = createPreloadable(async () => ({
   default: (await import("@/pages/settings")).SettingsPage,
 }));
@@ -113,7 +110,6 @@ export const AnnouncementsPage = announcementsRoute.Component;
 export const UsersPage = usersRoute.Component;
 export const GroupsPage = groupsRoute.Component;
 export const BillingPlansPage = billingPlansRoute.Component;
-export const RuntimeSettingsPage = runtimeSettingsRoute.Component;
 export const SettingsPage = settingsRoute.Component;
 export const UserSettingsPage = userSettingsRoute.Component;
 export const PlaygroundPage = playgroundRoute.Component;
@@ -145,7 +141,6 @@ const ROUTE_PRELOADERS: Record<string, () => Promise<unknown>> = {
   "/dashboard/payments": paymentsRoute.preload,
   "/dashboard/users": usersRoute.preload,
   "/dashboard/admin-announcements": announcementsRoute.preload,
-  "/dashboard/admin-settings/runtime": runtimeSettingsRoute.preload,
   "/dashboard/admin-settings": settingsRoute.preload,
   "/settings": userSettingsRoute.preload,
 };

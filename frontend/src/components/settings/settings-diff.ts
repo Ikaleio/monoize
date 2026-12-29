@@ -15,7 +15,7 @@ import {
   type SettingsGroup,
 } from "./settings-categories";
 
-const ENTRIES: readonly SettingEntry[] = SETTING_ENTRIES;
+const SITE_ENTRIES = SETTING_ENTRIES.filter((entry) => !entry.server);
 const BYTES_PER_MIB = 1048576;
 
 export function isBlankRedirect(rule: ModelRedirectRule): boolean {
@@ -165,7 +165,7 @@ export function settingEntryLabel(entry: SettingEntry, t: TFunction): string {
 }
 
 export interface SettingChange {
-  entryId: SettingEntryId;
+  entryId: string;
   label: string;
   oldValue: string;
   newValue: string;
@@ -184,7 +184,7 @@ export function diffSettings(
   t: TFunction,
 ): SettingChange[] {
   const changes: SettingChange[] = [];
-  for (const entry of ENTRIES) {
+  for (const entry of SITE_ENTRIES) {
     const before = normalizedValue(entry, server);
     const classification = entry.id === "monoize_failure_classification_rules";
     const after = classification
@@ -194,7 +194,7 @@ export function diffSettings(
         ]
       : normalizedValue(entry, draft);
     const label = settingEntryLabel(entry, t);
-    const entryId = entry.id as SettingEntryId;
+    const entryId = entry.id;
     if (entry.id === "reasoning_suffix_map" && suffixRowCount !== null) {
       const serverCount = Object.keys(server.reasoning_suffix_map ?? {}).length;
       if (suffixRowCount !== serverCount || !isDeepEqual(before, after)) {
@@ -269,7 +269,7 @@ const HIGH_RISK_CHANGES = [
 ] as const;
 
 export interface HighRiskChange {
-  entryId: SettingEntryId;
+  entryId: string;
   label: string;
   risk: string;
 }
@@ -330,7 +330,7 @@ export function resolveSettingParam(
       },
     };
   }
-  const entry = ENTRIES.find(
+  const entry = SITE_ENTRIES.find(
     (item) => item.id === param || item.fields.includes(param),
   );
   return entry ? { entryId: entry.id as SettingEntryId } : null;

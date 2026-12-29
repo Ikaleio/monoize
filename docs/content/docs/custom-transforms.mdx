@@ -270,7 +270,7 @@ If you'd rather let the request through when something goes wrong, use `try` and
 
 - There is no file system, no timers, no `import` or `require`, and no npm packages. All standard JavaScript objects are available.
 - Hooks can't be `async`. Code after an `await` never runs, and you get no error.
-- Each hook call can take up to 30 seconds, including network requests. Each run can use up to 128 MiB of memory and make up to 32 network requests, with responses of up to 32 MiB each. You can change these under **JavaScript sandbox** in **Runtime settings**, in the top right corner of **System Settings**.
+- Each hook call can take up to 30 seconds, including network requests. Each run can use up to 128 MiB of memory and make up to 32 network requests, with responses of up to 32 MiB each. You can change these in **System Settings**, in **JavaScript sandbox** under **Server**. Some of them are behind **Advanced**.
 - Every admin can read the source of a script, so don't put keys in it.
 
 ## Where to attach it

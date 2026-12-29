@@ -19,7 +19,7 @@ Generate a shared token of at least 32 characters. Every node uses the same one:
 openssl rand -hex 32
 ```
 
-On the primary, open **Runtime settings** in **System Settings**, go to **Node and metering**, and paste the token into **Shared token**. It takes effect when you save.
+On the primary, open **System Settings**, go to **Node and metering** under **Server**, and paste the token into **Shared token**. It takes effect when you save.
 
 ## Start a replica
 
@@ -107,6 +107,6 @@ Payment callbacks for top-ups can only go to the primary, so set **Recharge Publ
 
 ## Manage a replica from the dashboard
 
-Unlike the primary, a replica reads its environment variables on every start, so you can change them and restart. You can also manage it from the dashboard. Click **Configure another node** on the left of **Runtime settings** and enter the node's name, which is its hostname, an @ sign, and its listen address. In the example above that's `tokyo@0.0.0.0:8080`. If you're not sure, find the `loaded node settings` line in the replica's log.
+Unlike the primary, a replica reads its environment variables on every start, so you can change them and restart. You can also manage it from the dashboard. In **System Settings**, open any category under **Server**, click **Configure another node** at the top, and enter the node's name, which is its hostname, an @ sign, and its listen address. In the example above that's `tokyo@0.0.0.0:8080`. If you're not sure, find the `loaded node settings` line in the replica's log.
 
 The page that opens shows defaults for everything except **Node role**. It doesn't include what you set in the replica's environment variables. Fill in **Primary internal URL**, **Shared token**, and **Trusted proxy networks** before you save. The replica switches to these settings a few seconds later. From then on, the only environment variables it uses are the [ones read on every start](./deploy.mdx#environment-variables), such as the database and listen addresses.

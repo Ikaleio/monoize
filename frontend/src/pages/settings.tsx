@@ -1,20 +1,9 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Link, useSearchParams } from "react-router-dom";
-import { SearchX, SlidersHorizontal } from "lucide-react";
+import { useSearchParams } from "react-router-dom";
+import { SearchX } from "lucide-react";
 import { toast } from "sonner";
 
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
-import { buttonVariants } from "@/components/ui/button";
 import { TableToolbarSearch } from "@/components/ui/data-table-shell";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageWrapper, motion, transitions } from "@/components/ui/motion";
@@ -26,19 +15,16 @@ import { useUnsavedChangesGuard } from "@/hooks/use-unsaved-changes-guard";
 import { apiErrorParam, toastApiError } from "@/lib/api-error";
 import { DashboardScrollParentContext } from "@/lib/dashboard-scroll";
 import { useProviders, useSettings, patchSettingsOptimistic, useTransformRegistry } from "@/lib/swr";
-import type { SystemSettings } from "@/lib/api";
+import type { Provider, SystemSettings } from "@/lib/api";
 import { GlobalPolicies } from "@/components/settings/global-policies";
 import { revealTransformRule } from "@/components/transforms/transform-layer";
 import { findFirstInvalidTransformRule, formatTransformRuleError } from "@/components/transforms/transform-schema";
-import { ModelMultiSelect } from "@/components/models/model-multi-select";
-import { ModelRedirectsEditor } from "@/components/settings/model-redirects-editor";
 import {
   classificationInputId,
   createClassificationRow,
   parseClassificationRows,
   type ClassificationRow,
 } from "@/components/settings/failure-classification-rows";
-import { SuffixMapEditor } from "@/components/settings/suffix-map-editor";
 import {
   duplicateSuffixRowIds,
   suffixMapToRows,
@@ -52,7 +38,6 @@ import {
   categoryOfGroup,
   findSettingEntry,
   getSettingEntry,
-  type SettingEntryId,
   type SettingsCategory,
   type SettingsCategoryId,
 } from "@/components/settings/settings-categories";
@@ -73,21 +58,35 @@ import {
   normalizeSettingsQuery,
 } from "@/components/settings/settings-search";
 import {
-  SettingBlock,
   SettingsBody,
   SettingsCategorySection,
-  SettingsGroup,
 } from "@/components/settings/settings-layout";
 import { SettingsCategoryNav } from "@/components/settings/settings-category-nav";
 import { SettingsSaveBar } from "@/components/settings/settings-save-bar";
 import { SettingsPageSkeleton } from "@/components/settings/settings-skeleton";
 import { SiteSection } from "@/components/settings/site-section";
 import { AccessSection } from "@/components/settings/access-section";
+import { ModelsSection } from "@/components/settings/models-section";
 import { RoutingSection } from "@/components/settings/routing-section";
 import { BillingSection } from "@/components/settings/billing-section";
 import { PrivacySection } from "@/components/settings/privacy-section";
+import { NodePicker } from "@/components/settings/node-picker";
+import { ServerGroup } from "@/components/settings/server-group";
+import { diffServerSettings, serverRisks } from "@/components/settings/server-values";
+import { SettingsLinks } from "@/components/settings/settings-links";
+import { SettingsRiskDialog } from "@/components/settings/settings-risk-dialog";
+import { useServerSettings } from "@/components/settings/use-server-settings";
 
 const HIGHLIGHT_MS = 2000;
+
+/** Models of all enabled channels, sorted. */
+function servedModelIds(providers: Provider[]): string[] {
+  const channels = providers
+    .filter((provider) => provider.enabled)
+    .flatMap((provider) => provider.channels)
+    .filter((channel) => channel.enabled && channel.weight > 0);
+  return [...new Set(channels.flatMap((channel) => Object.keys(channel.models)))].sort();
+}
 
 export function SettingsPage() {
   const { t, i18n } = useTranslation();
@@ -118,7 +117,7 @@ export function SettingsPage() {
   const [fieldError, setFieldError] = useState<SettingsFieldError | null>(null);
   const [invalidEntryIds, setInvalidEntryIds] = useState<ReadonlySet<string>>(new Set());
   const [jump, setJump] = useState<{
-    id: SettingEntryId;
+    id: string;
     focus: boolean;
     transformRuleIndex?: number;
     focusId?: string;
@@ -127,6 +126,8 @@ export function SettingsPage() {
   const [pendingRisks, setPendingRisks] = useState<HighRiskChange[] | null>(null);
   // Remounting the content on discard and save drops raw NumberField text and blur state.
   const [draftGeneration, setDraftGeneration] = useState(0);
+  const server = useServerSettings();
+  const [advancedOpen, setAdvancedOpen] = useState(false);
 
   // Use local state if user has made changes, otherwise use SWR data
   const currentSettings = localSettings ?? settings;
@@ -156,22 +157,14 @@ export function SettingsPage() {
         : [],
     [settings, localSettings, suffixRows, classificationDraft, t],
   );
-  const dirty = changes.length > 0;
+  const allChanges = [
+    ...changes,
+    ...server.drafts.flatMap((draft) => (draft.data ? diffServerSettings(draft.data, draft.changes, t) : [])),
+  ];
+  const dirty = allChanges.length > 0;
   const guard = useUnsavedChangesGuard(dirty);
   const globalTransformRegistry = transformRegistry.filter((item) => item.supported_scopes.includes("global"));
-  const availableCodexModelIds = useMemo(() => {
-    const modelIds = new Set<string>();
-    for (const provider of providers ?? []) {
-      if (!provider.enabled) continue;
-      for (const channel of provider.channels) {
-        if (!channel.enabled || channel.weight <= 0) continue;
-        for (const modelId of Object.keys(channel.models)) {
-          modelIds.add(modelId);
-        }
-      }
-    }
-    return Array.from(modelIds).sort();
-  }, [providers]);
+  const availableCodexModelIds = useMemo(() => servedModelIds(providers ?? []), [providers]);
 
   const normalizedQuery = normalizeSettingsQuery(query);
   const search = useMemo(
@@ -193,6 +186,7 @@ export function SettingsPage() {
     setQuery(next);
   };
 
+  const serverLoaded = server.selected.data !== undefined && server.local.data !== undefined;
   // SSU-9b: the category param commits asynchronously through the router, so the jump
   // stays pending until the target row is in the DOM.
   useEffect(() => {
@@ -210,7 +204,7 @@ export function SettingsPage() {
     }
     setHighlight({ id: jump.id });
     setJump(null);
-  }, [jump, activeCategory, normalizedQuery, isLoading, reduceMotion]);
+  }, [jump, activeCategory, normalizedQuery, isLoading, advancedOpen, serverLoaded, reduceMotion]);
 
   useEffect(() => {
     if (!highlight) return;
@@ -232,15 +226,20 @@ export function SettingsPage() {
       },
       { replace: true },
     );
-    if (entry) setJump({ id: entry.id as SettingEntryId, focus: false });
+    if (!entry) return;
+    if (entry.advanced) setAdvancedOpen(true);
+    setJump({ id: entry.id, focus: false });
   }, [settingParam, setSearchParams]);
 
   const jumpToSetting = (
-    id: SettingEntryId,
+    id: string,
     options: { focus?: boolean; transformRuleIndex?: number; focusId?: string } = {},
   ) => {
+    const entry = findSettingEntry(id);
+    if (!entry) return;
     if (search && !search.entryIds.has(id)) setQuery("");
-    setActiveCategory(categoryOfGroup(getSettingEntry(id).group));
+    if (entry.advanced) setAdvancedOpen(true);
+    setActiveCategory(categoryOfGroup(entry.group));
     setJump({ id, focus: false, ...options });
   };
 
@@ -291,9 +290,14 @@ export function SettingsPage() {
     setDraftGeneration((generation) => generation + 1);
   };
 
-  const persist = async () => {
-    if (!currentSettings || !settings || classificationInvalid) return;
-    setSaving(true);
+  const discardAll = () => {
+    resetDraft();
+    server.discard();
+  };
+
+  const saveSite = async () => {
+    if (!currentSettings || !settings) return false;
+    if (changes.length === 0) return true;
     // SSU-28: the server indexes the rules it received, not the draft rows.
     const sentRedirectRows = (currentSettings.global_model_redirects ?? []).flatMap((rule, row) =>
       isBlankRedirect(rule) ? [] : [row],
@@ -307,8 +311,8 @@ export function SettingsPage() {
       // A draft of only blank rows has nothing to send.
       if (Object.keys(patch).length > 0) await patchSettingsOptimistic(patch);
       resetDraft();
-      toast.success(t("settings.saved"));
       mutate();
+      return true;
     } catch (error) {
       const param = apiErrorParam(error);
       const resolved = param ? resolveSettingParam(param) : null;
@@ -332,6 +336,16 @@ export function SettingsPage() {
           focusId: classificationRule && classificationInputId(classificationRule.index, classificationRule.field),
         });
       }
+      return false;
+    }
+  };
+
+  // Each part drops its own draft once it is stored, so a failure keeps only the rest.
+  const persist = async () => {
+    setPendingRisks(null);
+    setSaving(true);
+    try {
+      if ((await saveSite()) && (await server.save())) toast.success(t("settings.saved"));
     } finally {
       setSaving(false);
     }
@@ -348,7 +362,10 @@ export function SettingsPage() {
       jumpToSetting("global_transforms", { transformRuleIndex: invalidRule.index });
       return;
     }
-    const risks = highRiskChanges(settings, currentSettings, t);
+    const risks = [
+      ...highRiskChanges(settings, currentSettings, t),
+      ...server.drafts.flatMap((draft) => serverRisks(draft.changes, t)),
+    ];
     if (risks.length > 0) {
       setPendingRisks(risks);
       return;
@@ -356,20 +373,7 @@ export function SettingsPage() {
     void persist();
   };
 
-  const header = (
-    <PageHeader
-      title={t("settings.title")}
-      actions={
-        <Link
-          className={buttonVariants({ variant: "outline", className: "max-[375px]:size-11" })}
-          to="/dashboard/admin-settings/runtime"
-        >
-          <SlidersHorizontal />
-          <span className="max-[375px]:sr-only">{t("runtime.title")}</span>
-        </Link>
-      }
-    />
-  );
+  const header = <PageHeader title={t("settings.title")} />;
 
   if (isLoading) {
     return (
@@ -402,45 +406,21 @@ export function SettingsPage() {
           />
         );
       case "access":
-        return <AccessSection settings={currentSettings} onChange={handleChange} />;
+        return <AccessSection settings={currentSettings} onChange={handleChange} server={server.local} />;
       case "models":
         return (
-          <>
-            <SettingsGroup id="models.codex">
-              <SettingBlock id="codex_model_ids">
-                <div className="flex flex-col gap-4">
-                  <ModelMultiSelect
-                    value={currentSettings.codex_model_ids ?? []}
-                    options={availableCodexModelIds}
-                    loading={providersLoading}
-                    error={providersError}
-                    onRetry={() => mutateProviders()}
-                    onChange={(codex_model_ids) => handleChange({ codex_model_ids })}
-                    label={t("settings.codexModelsLegend")}
-                  />
-                  <p className="text-pretty text-sm leading-6 text-muted-foreground">
-                    {t("settings.codexModelsCompatibilityHelp")}
-                  </p>
-                </div>
-              </SettingBlock>
-            </SettingsGroup>
-            <SettingsGroup id="models.suffix">
-              <SettingBlock id="reasoning_suffix_map">
-                <SuffixMapEditor rows={renderedSuffixRows} onRowsChange={handleSuffixRowsChange} />
-              </SettingBlock>
-            </SettingsGroup>
-            <SettingsGroup id="models.redirects">
-              <SettingBlock id="global_model_redirects">
-                <ModelRedirectsEditor
-                  value={currentSettings.global_model_redirects ?? []}
-                  disabled={saving}
-                  emptyText={t("settings.globalModelRedirectsEmpty")}
-                  serverErrorIndex={fieldError?.redirectIndex}
-                  onChange={(global_model_redirects) => handleChange({ global_model_redirects })}
-                />
-              </SettingBlock>
-            </SettingsGroup>
-          </>
+          <ModelsSection
+            settings={currentSettings}
+            onChange={handleChange}
+            availableModelIds={availableCodexModelIds}
+            modelsLoading={providersLoading}
+            modelsError={providersError}
+            onRetryModels={() => mutateProviders()}
+            suffixRows={renderedSuffixRows}
+            onSuffixRowsChange={handleSuffixRowsChange}
+            redirectErrorIndex={fieldError?.redirectIndex}
+            disabled={saving}
+          />
         );
       case "transforms":
         return (
@@ -466,19 +446,47 @@ export function SettingsPage() {
         return <BillingSection settings={currentSettings} onChange={handleChange} />;
       case "privacy":
         return <PrivacySection settings={currentSettings} onChange={handleChange} />;
+      default:
+        return (
+          <ServerGroup
+            id={id}
+            server={server.selected}
+            advancedOpen={advancedOpen}
+            onAdvancedOpenChange={setAdvancedOpen}
+          />
+        );
     }
   };
 
-  const renderCategory = (category: SettingsCategory) => (
-    <SettingsCategorySection searching={Boolean(search)} key={category.id} category={category}>
-      {renderCategoryContent(category.id)}
-    </SettingsCategorySection>
+  const nodeData = server.selected.data;
+  const nodePicker = nodeData && !nodeData.sqlite && (
+    <NodePicker
+      data={nodeData}
+      disabled={server.dirty || saving}
+      onSelect={server.selectNode}
+      onAdd={(node) => {
+        server.selectNode(node);
+        setQuery("");
+        setActiveCategory("server.nodes");
+      }}
+    />
   );
+
+  // The picker applies to all server categories, so a list of them shows it once, on top.
+  const renderCategories = (categories: SettingsCategory[]) => {
+    const firstServer = categories.find((category) => category.section === "server");
+    return categories.map((category) => (
+      <SettingsCategorySection searching={Boolean(search)} key={category.id} category={category}>
+        {category === firstServer && nodePicker}
+        {renderCategoryContent(category.id)}
+      </SettingsCategorySection>
+    ));
+  };
 
   const hasDuplicateSuffix = duplicateSuffixRowIds(renderedSuffixRows).size > 0;
   const errorCategories = (() => {
     const ids = new Set<SettingsCategoryId>();
-    for (const id of invalidEntryIds) {
+    for (const id of [...invalidEntryIds, ...server.invalidIds]) {
       const entry = findSettingEntry(id);
       if (entry) ids.add(categoryOfGroup(entry.group));
     }
@@ -496,7 +504,9 @@ export function SettingsPage() {
     return ids;
   })();
   const blockedReason =
-    invalidEntryIds.size > 0 || hasDuplicateSuffix || classificationInvalid ? t("settings.saveBlockedInvalid") : null;
+    invalidEntryIds.size > 0 || hasDuplicateSuffix || classificationInvalid
+      ? t("settings.saveBlockedInvalid")
+      : server.blockedReason;
 
   let content;
   if (!search) {
@@ -508,25 +518,25 @@ export function SettingsPage() {
         animate={{ opacity: 1, y: 0 }}
         transition={transitions.normal}
       >
-        {renderCategory(category)}
+        {renderCategories([category])}
       </motion.div>
     );
   } else {
     content = (
       <div className="flex flex-col gap-4">
         <p aria-live="polite" className="text-sm text-muted-foreground">
-          {t("settings.searchResultCount", { count: search.entryIds.size })}
+          {t("settings.searchResultCount", { count: search.entryIds.size + search.links.length })}
         </p>
-        {search.entryIds.size === 0 ? (
+        {search.links.length > 0 && <SettingsLinks links={search.links} />}
+        {search.entryIds.size === 0 && search.links.length === 0 && (
           <EmptyState
             icon={<SearchX className="size-6" aria-hidden="true" />}
             title={t("settings.searchNoMatchTitle")}
           />
-        ) : (
-          <div className="flex flex-col gap-10">
-            {SETTINGS_CATEGORIES.filter((category) => search.countByCategory.has(category.id)).map(renderCategory)}
-          </div>
         )}
+        <div className="flex flex-col gap-10">
+          {renderCategories(SETTINGS_CATEGORIES.filter((category) => search.countByCategory.has(category.id)))}
+        </div>
       </div>
     );
   }
@@ -568,40 +578,19 @@ export function SettingsPage() {
         <SettingsSaveBar
           open={dirty || saving}
           saving={saving}
-          changes={changes}
+          changes={allChanges}
           blockedReason={blockedReason}
-          onDiscard={resetDraft}
+          error={server.error}
+          onDiscard={discardAll}
           onSave={handleSave}
           onJump={(id) => jumpToSetting(id, { focus: true })}
         />
       </SettingsBody>
-      <AlertDialog
-        open={pendingRisks !== null}
-        onOpenChange={(open) => {
-          if (!open) setPendingRisks(null);
-        }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t("settings.riskConfirmTitle")}</AlertDialogTitle>
-            <AlertDialogDescription>{t("settings.riskConfirmDescription")}</AlertDialogDescription>
-          </AlertDialogHeader>
-          <ul className="flex flex-col gap-3 text-sm">
-            {(pendingRisks ?? []).map((risk) => (
-              <li key={risk.entryId} className="flex flex-col gap-0.5">
-                <span className="font-medium">{risk.label}</span>
-                <span className="text-muted-foreground">{risk.risk}</span>
-              </li>
-            ))}
-          </ul>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t("settings.riskConfirmBack")}</AlertDialogCancel>
-            <AlertDialogAction className={buttonVariants({ variant: "destructive" })} onClick={() => void persist()}>
-              {t("settings.riskConfirmSave")}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <SettingsRiskDialog
+        risks={pendingRisks}
+        onCancel={() => setPendingRisks(null)}
+        onConfirm={() => void persist()}
+      />
       {guard}
     </PageWrapper>
   );
