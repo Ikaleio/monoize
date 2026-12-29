@@ -1,3 +1,4 @@
+import { ArrowRight } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { RequestLog } from "@/lib/request-log-types";
 import { requestedModel } from "./utils";
@@ -35,5 +36,30 @@ export function ModelNames({
           <span className="font-mono">{name}</span>
         </div>
       ),
+  );
+}
+
+/** Stands before the model of a row when a redirect replaced the name that was asked for. */
+export function RequestedModel({ log }: { log: RequestLog }) {
+  const { t } = useTranslation();
+  const name = requestedModel(log);
+  if (!name) return null;
+  return (
+    <span className="inline-flex min-w-0 items-center gap-1 text-muted-foreground">
+      <span className="sr-only">{t("requestLogs.requestedModel")}</span>
+      <span title={name} className="max-w-40 truncate font-mono text-[11px]">
+        {name}
+      </span>
+      <ArrowRight className="size-3 shrink-0" aria-hidden="true" />
+    </span>
+  );
+}
+
+/** Follows the model of a row when the upstream reports another one. */
+export function ReportedModel({ log }: { log: RequestLog }) {
+  return (
+    <span className="font-mono text-[10px] text-warning-foreground">
+      ↳ {log.upstream_response_model}
+    </span>
   );
 }

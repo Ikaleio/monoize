@@ -12,6 +12,7 @@ import { QueryError } from '@/components/ui/query-error'
 import type { RequestLog } from '@/lib/request-log-types'
 import { LogTooltipProvider } from './cell-tooltip'
 import { LogRowCells } from './log-row-cells'
+import { RequestedModel } from './model-names'
 
 interface RequestLogsTableProps {
 	filterKey: string
@@ -105,6 +106,7 @@ const CompactLog = memo(function CompactLog({ log, t, showUsage, ...props }: Com
 	const header = (channel?: ReactNode) => (
 		<div className='relative min-w-0 text-left'>
 			<div className='flex flex-wrap items-center gap-x-2'>
+				<RequestedModel log={log} />
 				<ModelBadge
 					model={log.model}
 					showDetails={false}

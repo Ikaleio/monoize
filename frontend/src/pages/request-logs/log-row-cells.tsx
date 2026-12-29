@@ -23,7 +23,7 @@ import { RetryAttemptList } from "./retry-attempt-list";
 import { useRollingCount } from "./rolling-count";
 import { TimingBadges } from "./timing-badges";
 import { ModelBadge } from "@/components/ModelBadge";
-import { ModelNames } from "./model-names";
+import { ModelNames, ReportedModel, RequestedModel } from "./model-names";
 import { cn } from "@/lib/utils";
 import { formatDateTime } from "@/lib/format-time";
 import type { RequestLog } from "@/lib/request-log-types";
@@ -558,6 +558,7 @@ export function LogRowCells({
               t("requestLogs.modelDetails")
             ) : (
               <>
+                <RequestedModel log={log} />
                 <ModelBadge
                   model={log.model}
                   multiplier={log.provider?.multiplier}
@@ -565,11 +566,7 @@ export function LogRowCells({
                   truncateModelText={false}
                   className="h-5 min-w-max gap-1.5 border-0 px-0 hover:bg-transparent"
                 />
-                {showUpstreamResponseModel ? (
-                  <span className="font-mono text-[10px] text-warning-foreground">
-                    ↳ {log.upstream_response_model}
-                  </span>
-                ) : null}
+                {showUpstreamResponseModel && <ReportedModel log={log} />}
               </>
             )
           }
