@@ -19,7 +19,22 @@ use axum::{
 };
 use futures_util::{StreamExt, stream};
 use monoize_control::{ClientKind, ClientSettings, ClientState, Profile, SelectProfile, Service};
-use monoize_core::error::{AppError, AppResult};
+use monoize_core::error::AppError;
+
+// Dashboard errors have explicit codes, not model-protocol error classifications.
+struct DashboardError(AppError);
+type DashboardResult<T> = Result<T, DashboardError>;
+impl From<AppError> for DashboardError {
+    fn from(error: AppError) -> Self {
+        Self(error)
+    }
+}
+impl IntoResponse for DashboardError {
+    fn into_response(self) -> Response {
+        let e = self.0;
+        (e.status,Json(json!({"error":{"code":e.code,"message":e.message,"type":e.error_type,"param":e.param}}))).into_response()
+    }
+}
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{convert::Infallible, sync::Arc, time::Duration};
@@ -162,7 +177,7 @@ async fn listen(
     State(control): State<Control>,
     Query(revision): Query<Revision>,
     Json(input): Json<Listen>,
-) -> AppResult<Json<Service>> {
+) -> DashboardResult<Json<Service>> {
     let view = control
         .save(move |doc, v| {
             revision.check(v)?;
@@ -179,7 +194,7 @@ async fn listen(
 async fn select(
     State(control): State<Control>,
     Json(input): Json<SelectProfile>,
-) -> AppResult<Json<Service>> {
+) -> DashboardResult<Json<Service>> {
     let view = control
         .save(move |doc, v| {
             if let Some(name) = &input.name
@@ -242,7 +257,7 @@ async fn create_profile(
     State(c): State<Control>,
     Query(r): Query<Revision>,
     Json(input): Json<SaveProfile>,
-) -> AppResult<Json<Profile>> {
+) -> DashboardResult<Json<Profile>> {
     save_profile(c, r, None, input).await
 }
 
@@ -251,7 +266,7 @@ async fn update_profile(
     Path(name): Path<String>,
     Query(r): Query<Revision>,
     Json(input): Json<SaveProfile>,
-) -> AppResult<Json<Profile>> {
+) -> DashboardResult<Json<Profile>> {
     save_profile(c, r, Some(name), input).await
 }
 
@@ -260,7 +275,7 @@ async fn save_profile(
     revision: Revision,
     previous: Option<String>,
     input: SaveProfile,
-) -> AppResult<Json<Profile>> {
+) -> DashboardResult<Json<Profile>> {
     let name = input.name.clone();
     let view = control
         .save(move |doc, v| {
@@ -282,7 +297,7 @@ async fn delete_profile(
     State(control): State<Control>,
     Path(name): Path<String>,
     Query(revision): Query<Revision>,
-) -> AppResult<Json<Value>> {
+) -> DashboardResult<Json<Value>> {
     control
         .save(move |doc, v| {
             revision.check(v)?;
@@ -293,12 +308,12 @@ async fn delete_profile(
     Ok(Json(json!({})))
 }
 
-async fn client_list(State(control): State<Control>) -> AppResult<Json<Vec<ClientState>>> {
+async fn client_list(State(control): State<Control>) -> DashboardResult<Json<Vec<ClientState>>> {
     let view = control.view();
     blocking(move || clients::states(&view))
         .await
         .map(Json)
-        .map_err(api_error)
+        .map_err(|e| api_error(e).into())
 }
 
 async fn connect(
@@ -306,26 +321,26 @@ async fn connect(
     Path(client): Path<ClientKind>,
     Query(rev): Query<PreviewRevision>,
     Json(input): Json<ClientSettings>,
-) -> AppResult<Json<Value>> {
+) -> DashboardResult<Json<Value>> {
     control
         .client(move |view| {
             clients::change(view, client, clients::Action::Set(input, rev.revision))
         })
         .await
         .map(Json)
-        .map_err(api_error)
+        .map_err(|e| api_error(e).into())
 }
 
 async fn preview(
     State(control): State<Control>,
     Path(client): Path<ClientKind>,
     Json(input): Json<ClientSettings>,
-) -> AppResult<Json<Value>> {
+) -> DashboardResult<Json<Value>> {
     let view = control.view();
     blocking(move || clients::change(&view, client, clients::Action::Preview(input)))
         .await
         .map(Json)
-        .map_err(api_error)
+        .map_err(|e| api_error(e).into())
 }
 
 #[derive(Deserialize)]
@@ -338,7 +353,7 @@ async fn launch(
     State(control): State<Control>,
     Path(client): Path<ClientKind>,
     Query(target): Query<LaunchTarget>,
-) -> AppResult<Json<Value>> {
+) -> DashboardResult<Json<Value>> {
     use monoize_control::ClientAppKind;
     let action = match target.app {
         None | Some(ClientAppKind::Cli) => clients::Action::Launch,
@@ -348,26 +363,26 @@ async fn launch(
         .client(move |view| clients::change(view, client, action))
         .await
         .map(Json)
-        .map_err(api_error)
+        .map_err(|e| api_error(e).into())
 }
 
-async fn undo_all(State(control): State<Control>) -> AppResult<Json<Value>> {
+async fn undo_all(State(control): State<Control>) -> DashboardResult<Json<Value>> {
     control
         .client(|_| Ok(json!(clients::undo(None)?)))
         .await
         .map(Json)
-        .map_err(api_error)
+        .map_err(|e| api_error(e).into())
 }
 
 async fn undo(
     State(control): State<Control>,
     Path(client): Path<ClientKind>,
-) -> AppResult<Json<Value>> {
+) -> DashboardResult<Json<Value>> {
     control
         .client(move |_| Ok(json!(clients::undo(Some(client))?)))
         .await
         .map(Json)
-        .map_err(api_error)
+        .map_err(|e| api_error(e).into())
 }
 
 async fn settings(State(control): State<Control>) -> Response {
@@ -376,7 +391,7 @@ async fn settings(State(control): State<Control>) -> Response {
 async fn update_settings(
     State(control): State<Control>,
     Json(input): Json<edit::SettingsPatch>,
-) -> AppResult<Response> {
+) -> DashboardResult<Response> {
     let view = control
         .save(move |doc, v| input.apply(doc, v))
         .await

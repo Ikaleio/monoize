@@ -143,7 +143,7 @@ impl Role {
 
 /// Only exact, unambiguous matches still belong to the connection. A missing rule
 /// must stay missing on later launches, even after the option has been cleared.
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct Ownership {
     owned: Vec<(String, ModelRedirectRule)>,
     detached: BTreeSet<String>,

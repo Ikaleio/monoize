@@ -5,7 +5,7 @@ use crate::{
     auth::{CompiledLiteInbound, keys::Key},
     edit::View,
 };
-use monoize_control::{ClientKind, ClientOption, ClientSettings};
+use monoize_control::{ClientOption, ClientSettings};
 use monoize_core::{
     config::ProviderType,
     handlers::{ModelProfile, model_profile, model_profiles},
@@ -42,6 +42,7 @@ impl Catalog {
         key: Option<&Key>,
         wanted: Option<&ClientSettings>,
         rules: Option<&roles::Rules>,
+        fetch: bool,
     ) -> Result<Self, Error> {
         let Some(gateway) = &view.gateway else {
             return Ok(Self::default());
@@ -96,7 +97,7 @@ impl Catalog {
             }
         }
         if view.models_dev && models.iter().any(|(_, profile)| profile.needs_metadata()) {
-            metadata::complete(gateway, &mut models, wanted.is_some());
+            metadata::complete(gateway, &mut models, fetch);
         }
         Ok(Self {
             models,
@@ -262,14 +263,9 @@ fn model_setting(id: &str) -> String {
     match id {
         "model" => "the conversation".into(),
         "small_model" => "small tasks".into(),
-        _ => [ClientKind::Codex, ClientKind::ClaudeCode, ClientKind::Agy]
-            .into_iter()
-            .flat_map(roles::table)
-            .find(|role| role.id == id)
-            .map_or_else(
-                || "this role".into(),
-                |role| role.id.trim_start_matches("role_").replace('_', " "),
-            ),
+        _ => id
+            .strip_prefix("role_")
+            .map_or_else(|| "this role".into(), |s| s.replace('_', " ")),
     }
 }
 

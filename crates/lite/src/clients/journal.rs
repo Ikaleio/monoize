@@ -14,8 +14,33 @@ use std::{
 
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct Journal {
-    pub records: HashMap<ClientKind, Record>,
+    pub records: Records,
     pending: Option<Pending>,
+}
+
+// Keep newer clients opaque when the user runs an older Lite binary.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(try_from = "HashMap<String,Value>")]
+pub(super) struct Records {
+    #[serde(flatten)]
+    pub known: HashMap<ClientKind, Record>,
+    #[serde(flatten)]
+    unknown: HashMap<String, Value>,
+}
+
+impl TryFrom<HashMap<String, Value>> for Records {
+    type Error = serde_json::Error;
+    fn try_from(values: HashMap<String, Value>) -> Result<Self, Self::Error> {
+        let mut records = Self::default();
+        for (name, value) in values {
+            if let Ok(kind) = name.parse() {
+                records.known.insert(kind, serde_json::from_value(value)?);
+            } else {
+                records.unknown.insert(name, value);
+            }
+        }
+        Ok(records)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -34,7 +59,7 @@ struct Write {
 
 impl Journal {
     pub fn is_empty(&self) -> bool {
-        self.records.is_empty() && self.pending.is_none()
+        self.records.known.is_empty() && self.records.unknown.is_empty() && self.pending.is_none()
     }
 
     // The journal includes the previous connection until every rename succeeds.
@@ -42,17 +67,23 @@ impl Journal {
     pub fn open() -> Result<Self, Error> {
         let mut journal = files::journal()?;
         if let Some(pending) = journal.pending.take() {
+            let previous = journal
+                .records
+                .known
+                .get(&pending.client)
+                .and_then(|r| r.key.as_ref());
             if pending
                 .record
                 .key
                 .as_ref()
-                .is_some_and(|lease| lease.saved())
-                && pending
-                    .writes
-                    .iter()
-                    .all(|w| files::contents(&w.file.path).is_ok_and(|s| s == w.next))
+                .is_some_and(|lease| lease.saved(previous))
+                && (previous.is_none()
+                    || pending
+                        .writes
+                        .iter()
+                        .all(|w| files::contents(&w.file.path).is_ok_and(|s| s == w.next)))
             {
-                journal.records.insert(pending.client, pending.record);
+                journal.records.known.insert(pending.client, pending.record);
             } else {
                 rollback(&pending.writes)?;
             }
@@ -69,10 +100,8 @@ impl Journal {
         save_key: impl FnOnce() -> Result<(), Error>,
     ) -> Result<(), Error> {
         record.files = plan.files;
-        if plan.writes.is_empty() {
-            save_key()?;
-            self.records.insert(client, record);
-            return files::save(self);
+        if plan.writes.is_empty() && self.records.known.get(&client) == Some(&record) {
+            return save_key();
         }
         let pending = Pending {
             client,
@@ -92,7 +121,7 @@ impl Journal {
             files::save(self)?;
             return Err(error);
         }
-        self.records.insert(client, pending.record);
+        self.records.known.insert(client, pending.record);
         files::save(self)
     }
 }
@@ -100,7 +129,7 @@ impl Journal {
 fn rollback(writes: &[Write]) -> Result<(), Error> {
     let mut errors = Vec::new();
     for write in writes.iter().rev() {
-        let result = files::read(&write.file.path).and_then(|now| {
+        let result = files::owned(&write.file.path).and_then(|now| {
             if now.source == write.next {
                 now.replace(write.file.source.as_deref(), write.file.mode)?;
             }
@@ -117,7 +146,7 @@ fn rollback(writes: &[Write]) -> Result<(), Error> {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Entry {
     pub path: PathBuf,
@@ -125,7 +154,7 @@ pub(super) struct Entry {
     edit: Option<UserEdit>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct UserEdit {
     link: Option<PathBuf>,
     format: Format,
@@ -149,16 +178,7 @@ impl Entry {
                 Ok(ClientStatus::Changed)
             })
         } else {
-            self.path
-                .try_exists()
-                .map(|exists| {
-                    if exists {
-                        ClientStatus::Current
-                    } else {
-                        ClientStatus::Changed
-                    }
-                })
-                .map_err(|e| invalid(e.to_string()))
+            self.private_state()
         };
         match state {
             Ok(status) => result.status = status,
@@ -168,6 +188,31 @@ impl Entry {
             }
         }
         result
+    }
+
+    fn private_state(&self) -> Result<ClientStatus, Error> {
+        files::no_link(&self.path)?;
+        if self.path.is_dir() {
+            return Err(invalid(format!(
+                "Move this folder aside to make room for the file: {}",
+                self.path.display()
+            )));
+        }
+        if !self.path.try_exists().map_err(|e| invalid(e.to_string()))? {
+            return Ok(ClientStatus::Changed);
+        }
+        if self
+            .path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| s.ends_with(".config.toml"))
+            && let Some(text) = files::contents(&self.path)?
+        {
+            Format::Toml
+                .parse(&text)
+                .map_err(|e| settings::explain(&self.path, e))?;
+        }
+        Ok(ClientStatus::Current)
     }
 
     fn preview(&self) -> ClientFile {
@@ -197,24 +242,6 @@ impl Entry {
         }
     }
 
-    pub fn changed(&self, file: &files::ClientFile) -> bool {
-        self.edit
-            .as_ref()
-            .is_some_and(|e| Some(&e.written) != file.source.as_ref())
-    }
-
-    fn original(&self, file: &files::ClientFile) -> Result<(Option<String>, Option<u32>), Error> {
-        let (Some(edit), Some(source)) = (&self.edit, &file.source) else {
-            return Ok((None, None));
-        };
-        if *source == edit.written {
-            return Ok((edit.original.clone(), edit.mode));
-        }
-        let text = settings::restore(edit.format, edit.original.as_deref(), &edit.written, source)
-            .map_err(|e| settings::explain(&file.path, e))?;
-        Ok((text, edit.mode))
-    }
-
     pub fn undo(&self) -> Result<(), Error> {
         let Some(edit) = &self.edit else {
             return files::remove_owned(&self.path);
@@ -223,30 +250,45 @@ impl Entry {
             && !path.is_symlink()
         {
             let file = files::read(path)?;
-            if self.copied(&file) {
-                let (text, mode) = self.original(&file)?;
+            if edit.copied(&file) {
+                let (text, mode) = edit.original(&file)?;
                 file.replace(text.as_deref(), mode)?;
             }
         }
         let file = files::read(&self.path)?;
-        let (text, mode) = self.original(&file)?;
+        let (text, mode) = edit.original(&file)?;
         file.replace(text.as_deref(), mode)
+    }
+}
+
+impl UserEdit {
+    fn original(&self, file: &files::ClientFile) -> Result<(Option<String>, Option<u32>), Error> {
+        let Some(source) = &file.source else {
+            return Ok((None, None));
+        };
+        let text = if *source == self.written {
+            self.original.clone()
+        } else {
+            settings::restore(self.format, self.original.as_deref(), &self.written, source)
+                .map_err(|e| settings::explain(&file.path, e))?
+        };
+        Ok((text, self.mode))
     }
 
     // ZCode sometimes replaces a symlink when normalizing its provider file.
     fn copied(&self, file: &files::ClientFile) -> bool {
-        self.edit.as_ref().is_some_and(|edit| {
-            edit.link.as_ref() == Some(&file.path)
-                && edit.format == Format::Json
-                && file.source.as_deref().is_some_and(|s| {
-                    super::zcode::has_copy(edit.original.as_deref(), &edit.written, s)
-                })
-        })
+        self.link.as_ref() == Some(&file.path)
+            && self.format == Format::Json
+            && file
+                .source
+                .as_deref()
+                .is_some_and(|s| super::zcode::has_copy(self.original.as_deref(), &self.written, s))
     }
 }
 
 pub(super) struct Target {
     pub file: files::ClientFile,
+    pub changed: bool,
     link: Option<PathBuf>,
     format: Format,
     original: Option<String>,
@@ -257,11 +299,14 @@ pub(super) struct Target {
 impl Target {
     pub fn open(path: &Path, format: Format, previous: &[Entry]) -> Result<Self, Error> {
         let file = files::read(path)?;
-        let (original, mode) = match previous
-            .iter()
-            .find(|e| e.path == file.path || e.copied(&file))
-        {
-            Some(entry) => entry.original(&file)?,
+        let prior = previous.iter().find_map(|e| {
+            e.edit
+                .as_ref()
+                .filter(|edit| e.path == file.path || edit.copied(&file))
+        });
+        let changed = prior.is_some_and(|edit| file.source.as_ref() != Some(&edit.written));
+        let (original, mode) = match prior {
+            Some(edit) => edit.original(&file)?,
             None => (file.source.clone(), file.mode),
         };
         let data = format
@@ -269,7 +314,8 @@ impl Target {
             .map_err(|e| settings::explain(path, e))?;
         Ok(Self {
             file,
-            link: path.is_symlink().then(|| path.to_owned()),
+            changed,
+            link: path.is_symlink().then(|| files::leaf(path)).transpose()?,
             format,
             original,
             mode,
@@ -305,8 +351,7 @@ impl Changes {
             .map_err(|e| settings::explain(&file.path, e))?;
         let mut change = String::new();
         describe(&mut change, "", &patch, token);
-        let private = written.contains(token.rsplit(':').next().unwrap())
-            || patch.get("openai_base_url").is_some();
+        let private = written.contains(token.rsplit(':').next().unwrap());
         let next_mode = if private { Some(0o600) } else { mode };
         let edit = UserEdit {
             link,
@@ -320,13 +365,7 @@ impl Changes {
     }
 
     pub fn owned(&mut self, path: &Path, content: String, previous: &[Entry]) -> Result<(), Error> {
-        if path.is_symlink() {
-            return Err(invalid(format!(
-                "Move the symlink at {} before creating a private file.",
-                path.display()
-            )));
-        }
-        let file = files::read(path)?;
+        let file = files::owned(path)?;
         if file.source.is_some()
             && !previous
                 .iter()
@@ -377,9 +416,12 @@ impl Changes {
             if self.files.iter().any(|e| e.path == entry.path) {
                 continue;
             }
-            let file = files::read(&entry.path)?;
+            let file = files::owned(&entry.path)?;
             self.sources.update(serde_json::to_vec(&file).unwrap());
-            let (next, mode) = entry.original(&file)?;
+            let (next, mode) = match &entry.edit {
+                Some(edit) => edit.original(&file)?,
+                None => (None, None),
+            };
             let mut undo = entry.preview();
             undo.change = if entry.edit.is_none() {
                 "Remove private file"

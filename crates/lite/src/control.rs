@@ -28,10 +28,9 @@ impl Drop for Listener {
 
 #[cfg(unix)]
 impl Listener {
-    pub(super) fn bind() -> io::Result<Self> {
+    pub(super) fn lock(path: &std::path::Path) -> io::Result<std::fs::File> {
         use std::fs::{self, OpenOptions};
-        use std::os::unix::fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt, PermissionsExt};
-        let path = monoize_control::endpoint()?;
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
         let dir = path.parent().unwrap();
         fs::DirBuilder::new()
             .recursive(true)
@@ -53,6 +52,12 @@ impl Listener {
             .open(dir.join("lite.lock"))?;
         lock.try_lock()
             .map_err(|_| io::Error::new(io::ErrorKind::AddrInUse, "Lite is already running."))?;
+        Ok(lock)
+    }
+    pub(super) fn bind() -> io::Result<Self> {
+        use std::{fs, os::unix::fs::FileTypeExt};
+        let path = monoize_control::endpoint()?;
+        let lock = Self::lock(&path)?;
         if let Ok(meta) = path.symlink_metadata()
             && meta.file_type().is_socket()
         {

@@ -36,8 +36,7 @@ struct Client {
     kind: ClientKind,
     name: &'static str,
     bin: &'static str,
-    desktop: Option<&'static str>,
-    ide: Option<&'static str>,
+    apps: &'static [detect::AppTarget],
     modes: &'static [ClientMode],
     options: &'static [&'static str],
     configure: fn(&mut Plan<'_>) -> Result<(), Error>,
@@ -47,7 +46,7 @@ fn clients() -> impl Iterator<Item = &'static Client> {
     ClientKind::ALL.iter().copied().map(registered)
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(PartialEq, Serialize, Deserialize)]
 struct Record {
     settings: ClientSettings,
     key: Option<Lease>,
@@ -76,12 +75,12 @@ struct Plan<'a> {
     changes: Changes,
 }
 
-impl Plan<'_> {
+impl<'a> Plan<'a> {
     fn option(&self, id: &str) -> Option<&str> {
         self.settings.options.get(id).map(String::as_str)
     }
 
-    fn previous(&self) -> &[Entry] {
+    fn previous(&self) -> &'a [Entry] {
         self.prior.map_or(&[], |r| r.files.as_slice())
     }
 
@@ -94,7 +93,7 @@ impl Plan<'_> {
             self.action,
             Action::Refresh | Action::Launch | Action::App(_)
         ) && let Some(old) = self.previous().iter().find(|e| e.path == target.file.path)
-            && old.changed(&target.file)
+            && target.changed
         {
             self.changes.keep(old.clone());
             return Ok(());
@@ -103,11 +102,7 @@ impl Plan<'_> {
     }
 
     fn owned(&mut self, path: &Path, content: String) -> Result<(), Error> {
-        self.changes.owned(
-            path,
-            content,
-            self.prior.map_or(&[], |r| r.files.as_slice()),
-        )
+        self.changes.owned(path, content, self.previous())
     }
 
     fn json(&mut self, path: &Path, value: &Value) -> Result<(), Error> {
@@ -233,7 +228,7 @@ impl Client {
 
     fn program(&self, action: &Action, mode: ClientMode) -> Result<PathBuf, Error> {
         if let Action::App(kind) = action {
-            return detect::application(self.kind, *kind);
+            return detect::application(self, *kind);
         }
         if matches!(action, Action::Refresh) || mode == ClientMode::Export {
             return Ok(PathBuf::new());
@@ -259,7 +254,7 @@ impl Client {
 
 pub(super) fn discover_versions() {
     for client in clients().filter(|c| !c.modes.contains(&ClientMode::Export)) {
-        if let Some(path) = detect::program(client.bin) {
+        if let Some(path) = detect::candidate(client.bin) {
             detect::version(&path, true);
         }
     }
@@ -267,10 +262,10 @@ pub(super) fn discover_versions() {
 
 pub(super) fn states(view: &View) -> Result<Vec<ClientState>, Error> {
     let journal = files::journal()?;
-    let common = Catalog::load(view, None, None, None)?;
+    let common = Catalog::load(view, None, None, None, false)?;
     clients()
         .map(|client| {
-            let record = journal.records.get(&client.kind);
+            let record = journal.records.known.get(&client.kind);
             let key = record
                 .and_then(|r| r.key.as_ref())
                 .and_then(|key| key.find(view));
@@ -283,9 +278,9 @@ pub(super) fn states(view: &View) -> Result<Vec<ClientState>, Error> {
                 !k.config.allowed_models.is_empty() || !k.config.redirects.is_empty()
             });
             let custom = if manual.is_some() || restricted {
-                Some(Catalog::load(view, key, manual, None).or_else(|e| {
+                Some(Catalog::load(view, key, manual, None, false).or_else(|e| {
                     if manual.is_some() {
-                        Catalog::load(view, key, None, None)
+                        Catalog::load(view, key, None, None, false)
                     } else {
                         Err(e)
                     }
@@ -316,7 +311,7 @@ pub(super) fn change(view: &View, kind: ClientKind, action: Action) -> Result<Va
     } else {
         files::journal()?
     };
-    let prior = journal.records.get(&kind);
+    let prior = journal.records.known.get(&kind);
     let mut settings = client.choices(&action, prior)?;
     let access = view
         .access
@@ -339,7 +334,7 @@ pub(super) fn change(view: &View, kind: ClientKind, action: Action) -> Result<Va
     }
     let explicit = matches!(action, Action::Set(..) | Action::Preview(..));
     let roles = roles::Rules::plan(kind, prior, key, &mut settings, explicit)?;
-    let catalog = Catalog::load(view, key, Some(&settings), Some(&roles))?;
+    let catalog = Catalog::load(view, key, Some(&settings), Some(&roles), true)?;
     catalog.validate(client, &settings)?;
     let (model, profile) = client.start(&catalog, &settings, &action)?;
     let (mut lease, new_key) = if let Some(lease) = prior_lease.filter(|_| key.is_some()) {
@@ -372,8 +367,7 @@ pub(super) fn change(view: &View, kind: ClientKind, action: Action) -> Result<Va
         changes: Default::default(),
     };
     (client.configure)(&mut plan)?;
-    plan.changes
-        .remove_obsolete(prior.map_or(&[], |r| r.files.as_slice()))?;
+    plan.changes.remove_obsolete(plan.previous())?;
     match &action {
         Action::Preview(_) => {
             return Ok(json!(plan.changes.preview(&view.service.revision, prior)));
@@ -402,7 +396,7 @@ pub(super) fn change(view: &View, kind: ClientKind, action: Action) -> Result<Va
     };
     let mut next = None;
     if preferences {
-        journal.records.insert(kind, record);
+        journal.records.known.insert(kind, record);
         files::save(&journal)?;
     } else {
         journal.apply(kind, changes, record, || {
@@ -419,7 +413,7 @@ pub(super) fn change(view: &View, kind: ClientKind, action: Action) -> Result<Va
     let view = next.as_ref().map_or(view, |p| &p.view);
     Ok(json!(client.state(
         view,
-        journal.records.get(&kind),
+        journal.records.known.get(&kind),
         &catalog
     )))
 }
@@ -442,7 +436,7 @@ fn registered(kind: ClientKind) -> &'static Client {
 
 pub(super) fn follow_gateway(view: &View, previous: &View) -> Result<(), Error> {
     let journal = files::journal()?;
-    for (kind, record) in journal.records {
+    for (kind, record) in journal.records.known {
         let Some(lease) = &record.key else {
             continue;
         };
@@ -467,7 +461,7 @@ pub(super) fn undo(kind: Option<ClientKind>) -> Result<ClientUndo, Error> {
     let _lock = files::lock()?;
     let mut journal = Journal::open()?;
     let mut result = ClientUndo::default();
-    journal.records.retain(|client, record| {
+    journal.records.known.retain(|client, record| {
         if kind.is_some_and(|k| k != *client) {
             return true;
         }

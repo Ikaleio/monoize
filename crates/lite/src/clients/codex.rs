@@ -1,3 +1,4 @@
+use super::detect::AppTarget;
 mod bundled;
 use super::{Action, Client, ClientKind, ClientMode, Error, Format, Plan, files, invalid};
 pub(super) use bundled::cached_version;
@@ -7,8 +8,18 @@ pub(super) const CLIENT: Client = Client {
     kind: ClientKind::Codex,
     name: "Codex",
     bin: "codex",
-    desktop: Some("Codex"),
-    ide: Some("openai.chatgpt-"),
+    apps: &[
+        AppTarget::Bundle {
+            kind: monoize_control::ClientAppKind::Desktop,
+            label: "ChatGPT (Codex)",
+            names: &["ChatGPT", "Codex"],
+            id: "com.openai.codex",
+            deb: None,
+            appx: Some("OpenAI.Codex"),
+            launch: false,
+        },
+        AppTarget::VsCode("openai.chatgpt-"),
+    ],
     modes: &[ClientMode::Launch, ClientMode::Beside, ClientMode::Default],
     options: &["model", "web_search", "reasoning"],
     configure,

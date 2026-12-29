@@ -1,3 +1,4 @@
+use super::detect::AppTarget;
 use super::{Client, ClientKind, ClientMode, Error, ModelProfile, Plan, files, invalid};
 use serde_json::json;
 
@@ -5,8 +6,15 @@ pub(super) const CLIENT: Client = Client {
     kind: ClientKind::ClaudeDesktop,
     name: "Claude Desktop",
     bin: "claude-desktop",
-    desktop: Some("Claude"),
-    ide: None,
+    apps: &[AppTarget::Bundle {
+        kind: monoize_control::ClientAppKind::Desktop,
+        label: "Claude Desktop",
+        names: &["Claude"],
+        id: "com.anthropic.claudefordesktop",
+        deb: Some("claude-desktop"),
+        appx: Some("Claude"),
+        launch: false,
+    }],
     modes: &[ClientMode::Export],
     options: &[],
     configure,

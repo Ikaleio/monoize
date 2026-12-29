@@ -54,6 +54,9 @@ pub(super) fn complete(gateway: &Gateway, models: &mut [(String, ModelProfile)],
         return;
     };
     let path = dir.join("models-dev.json");
+    if files::no_link(&path).is_err() {
+        return;
+    }
     let store = STORE.get_or_init(|| Mutex::new(Store::read(&path)));
     let runtime = tokio::runtime::Handle::current();
     let pending = {
@@ -125,6 +128,9 @@ fn publish(store: &Mutex<Store>, path: PathBuf, result: Result<Catalog, String>)
         Arc::clone(&cache.catalog)
     };
     let bytes = serde_json::to_vec(&*catalog).expect("model hints contain only JSON values");
+    if files::no_link(&path).is_err() {
+        return;
+    }
     if let Err(error) = files::write(&path, Some(&bytes), 0o600) {
         tracing::warn!(%error, "Could not cache models.dev metadata");
     }

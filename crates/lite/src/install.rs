@@ -59,7 +59,10 @@ async fn request<T: serde::de::DeserializeOwned>(
         let message = data["error"]["message"]
             .as_str()
             .unwrap_or("Lite rejected this request.");
-        return Err(io::Error::other(message.to_owned()));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            message.to_owned(),
+        ));
     }
     Ok(serde_json::from_slice(&body)?)
 }
@@ -144,6 +147,15 @@ fn prepare_fx() -> io::Result<()> {
 }
 
 pub(super) fn launch(client: ClientKind, args: Vec<String>) -> Result<(), String> {
+    if client == ClientKind::Kimi
+        && std::env::vars_os()
+            .any(|(name, _)| name.to_str().is_some_and(|s| s.starts_with("KIMI_MODEL_")))
+    {
+        return Err(
+            "Remove the existing KIMI_MODEL_ overrides before launching Kimi Code through Lite."
+                .into(),
+        );
+    }
     let url = format!("/api/dashboard/clients/{}/launch", client.as_str());
     let spec: ClientLaunch = (|| {
         if client == ClientKind::Fx && io::stdin().is_terminal() {
@@ -166,15 +178,6 @@ pub(super) fn launch(client: ClientKind, args: Vec<String>) -> Result<(), String
         } else if matches!(args[0].as_str(), "web" | "headless") {
             spec.args[0] = args.remove(0);
         }
-    }
-    if client == ClientKind::Kimi
-        && std::env::vars_os()
-            .any(|(name, _)| name.to_str().is_some_and(|s| s.starts_with("KIMI_MODEL_")))
-    {
-        return Err(
-            "Remove the existing KIMI_MODEL_ overrides before launching Kimi Code through Lite."
-                .into(),
-        );
     }
     let mut command = Command::new(&spec.program);
     for name in spec.unset_env {
@@ -210,9 +213,10 @@ pub(super) fn undo(client: Option<ClientKind>) -> Result<(), String> {
     }
     let result: ClientUndo = match call("DELETE", &url, Duration::from_secs(30), None) {
         Ok(result) => result,
+        Err(error) if error.kind() == io::ErrorKind::InvalidInput => return Err(error.to_string()),
         Err(error) => {
             #[cfg(unix)]
-            let _lock=offline_lock().map_err(|e|format!("Cannot contact Lite ({error}) or lock its settings ({e}). Stop the service and run undo again."))?;
+            let _lock=super::control::Listener::lock(&monoize_control::endpoint().map_err(|e|e.to_string())?).map_err(|e|format!("Cannot contact Lite ({error}) or lock its settings ({e}). Stop the service and run undo again."))?;
             #[cfg(windows)]
             if !offline(&error) && query(Duration::from_secs(1)).is_ok() {
                 return Err(error.to_string());
@@ -282,17 +286,6 @@ pub(super) fn install(config: &Path, standalone: bool) -> Result<(), String> {
             _ => std::thread::sleep(Duration::from_millis(100)),
         }
     }
-}
-
-#[cfg(unix)]
-fn offline_lock() -> io::Result<Option<std::fs::File>> {
-    let path = monoize_control::endpoint()?.with_extension("lock");
-    let file = match std::fs::OpenOptions::new().write(true).open(path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        other => other?,
-    };
-    file.try_lock().map_err(io::Error::from)?;
-    Ok(Some(file))
 }
 
 pub(super) fn uninstall() -> Result<(), String> {

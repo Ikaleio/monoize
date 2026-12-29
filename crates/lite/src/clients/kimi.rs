@@ -1,3 +1,4 @@
+use super::detect::AppTarget;
 use super::{
     Client, ClientKind, ClientMode, Error, Format, ModelProfile, Plan, catalog::levels, files,
     invalid,
@@ -9,8 +10,15 @@ pub(super) const CLIENT: Client = Client {
     kind: ClientKind::Kimi,
     name: "Kimi Code",
     bin: "kimi",
-    desktop: Some("Kimi Code"),
-    ide: None,
+    apps: &[AppTarget::Bundle {
+        kind: monoize_control::ClientAppKind::Desktop,
+        label: "Kimi Code",
+        names: &["Kimi Code"],
+        id: "com.kimi.code.desktop",
+        deb: Some("kimi-code"),
+        appx: None,
+        launch: true,
+    }],
     modes: &[ClientMode::Launch, ClientMode::Beside, ClientMode::Default],
     options: &["model", "reasoning"],
     configure,

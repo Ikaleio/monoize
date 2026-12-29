@@ -9,8 +9,7 @@ pub(super) const CLIENT: Client = Client {
     kind: ClientKind::Omp,
     name: "OMP",
     bin: "omp",
-    desktop: None,
-    ide: None,
+    apps: &[],
     modes: &[ClientMode::Launch, ClientMode::Beside, ClientMode::Default],
     options: &[
         "model",
@@ -78,7 +77,9 @@ fn configure(plan: &mut Plan<'_>) -> Result<(), Error> {
             .join(profile)
             .join("agent")
     };
-    let source = files::contents(&yaml(&home, "models"))?.unwrap_or_default();
+    let source = files::read(&yaml(&home, "models"))?
+        .source
+        .unwrap_or_default();
     let doc = source
         .parse::<yaml_edit::Document>()
         .map_err(|_| invalid("Fix the OMP model list before adding a provider."))?;

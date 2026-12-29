@@ -148,7 +148,7 @@ pub struct ClientState {
     pub files: Vec<ClientFile>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClientSettings {
     pub mode: ClientMode,

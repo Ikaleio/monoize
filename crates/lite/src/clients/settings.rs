@@ -16,7 +16,7 @@ pub(super) enum Format {
     Dotenv,
 }
 
-fn json_doc(source: &str) -> Result<CstRootNode, Error> {
+pub(super) fn json_doc(source: &str) -> Result<CstRootNode, Error> {
     CstRootNode::parse(source, &Default::default()).map_err(|e| {
         invalid(format!(
             "Fix the JSON at line {}, column {}.",
@@ -26,7 +26,7 @@ fn json_doc(source: &str) -> Result<CstRootNode, Error> {
     })
 }
 
-fn malformed() -> Error {
+pub(super) fn malformed() -> Error {
     invalid("Expected a settings object. Fix the file and try again.")
 }
 
@@ -103,7 +103,7 @@ impl Format {
     }
 }
 
-fn yaml_trivia(text: &str) -> bool {
+pub(super) fn yaml_trivia(text: &str) -> bool {
     text.lines()
         .all(|s| s.trim().is_empty() || s.trim_start().starts_with('#'))
 }
@@ -188,7 +188,7 @@ fn input(value: &Value) -> CstInputValue {
     }
 }
 
-fn set_json(object: CstObject, patch: &Value) -> Result<(), Error> {
+pub(super) fn set_json(object: CstObject, patch: &Value) -> Result<(), Error> {
     for (key, next) in patch.as_object().ok_or_else(malformed)? {
         let Some(prop) = object.get(key) else {
             if !next.is_null() {
@@ -283,7 +283,7 @@ fn restored(name: &str, before: &Value, written: &Value, current: &Value) -> Opt
     let present = current.as_object()?;
     let mut patch = json!({});
     for (key, value) in object {
-        if matches!(name, "providers" | "model_providers" | "models" | "cordis")
+        if matches!(name, "providers" | "model_providers" | "models")
             && before.get(key).is_none()
             && current.get(key).is_some()
         {
@@ -313,19 +313,24 @@ pub(super) fn restore(
     let now = format.parse(current)?;
     let mut patch = json!({});
     for (key, value) in last.as_object().unwrap() {
-        if format == Format::Cordis && before.get(key).is_none() {
+        if format == Format::Cordis && before.get(key).is_none() && now.get(key).is_some() {
             patch[key] = Value::Null;
         } else if let Some(old) = restored(key, &before[key], value, &now[key]) {
             patch[key] = old;
         }
     }
     if format == Format::Json && last["config"]["providerConfigRules"]["providerRules"].is_array() {
-        // ZCode normalizes its JSON on startup, even for an unselected provider.
-        // A real edit (including a comment) still requires the three-way restore.
-        if now == last && serde_json::from_str::<Value>(current).is_ok() {
-            return Ok(original.map(str::to_owned));
-        }
-        return restore_rules(current, &before, &last, &now, patch).map(Some);
+        return super::zcode::restore_rules(original, current, &before, &last, &now, patch);
+    }
+    if format == Format::Yaml
+        && last.get("refs").is_some()
+        && now
+            .as_object()
+            .unwrap()
+            .keys()
+            .any(|k| k != "version" && !patch.get(k).is_some_and(Value::is_null))
+    {
+        patch.as_object_mut().unwrap().remove("version");
     }
     if format == Format::Toml {
         super::codex::restore_selection(&before, &last, &now, &mut patch);
@@ -337,66 +342,6 @@ pub(super) fn restore(
             .filter(|c| !c.is_whitespace())
             .eq("{}".chars());
     Ok((original.is_some() || !empty).then_some(source))
-}
-
-fn restore_rules(
-    source: &str,
-    before: &Value,
-    last: &Value,
-    now: &Value,
-    mut patch: Value,
-) -> Result<String, Error> {
-    let text = body(source);
-    let doc = json_doc(&text)?;
-    let root = doc.object_value().ok_or_else(malformed)?;
-    let existing = &before["config"]["providerConfigRules"]["providerRules"];
-    let written = &last["config"]["providerConfigRules"]["providerRules"];
-    let mine = |id: &Value| {
-        written
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|r| &r["providerId"] == id)
-            && !existing
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|r| &r["providerId"] == id)
-    };
-    if let Some(config) = root.object_value("config") {
-        for (group, name) in [
-            ("providerConfigRules", "providerRules"),
-            ("modelConfigRules", "providerModelRules"),
-        ] {
-            let Some(array) = config.object_value(group).and_then(|g| g.array_value(name)) else {
-                continue;
-            };
-            if let Some(update) = patch
-                .get_mut("config")
-                .and_then(|c| c.get_mut(group))
-                .and_then(Value::as_object_mut)
-                && update.get(name).is_some_and(Value::is_array)
-            {
-                update.remove(name);
-            }
-            for item in array.elements().into_iter().rev() {
-                if item
-                    .to_serde_value()
-                    .is_some_and(|v| mine(&v["providerId"]))
-                {
-                    item.remove();
-                }
-            }
-        }
-    }
-    if mine(&now["config"]["defaultModelSelection"]["providerId"])
-        && !patch.get("config").is_some_and(Value::is_null)
-    {
-        patch["config"]["defaultModelSelection"] =
-            before["config"]["defaultModelSelection"].clone();
-    }
-    set_json(root, &patch)?;
-    Ok(formatted(source, doc.to_string()))
 }
 
 pub(super) fn explain(path: &Path, mut error: Error) -> Error {

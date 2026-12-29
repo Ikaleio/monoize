@@ -1,4 +1,20 @@
 use crate::edit::{Error, invalid};
+use monoize_control::{ClientApp, ClientAppKind, ClientMode};
+
+pub(super) enum AppTarget {
+    Bundle {
+        kind: ClientAppKind,
+        label: &'static str,
+        names: &'static [&'static str],
+        id: &'static str,
+        deb: Option<&'static str>,
+        appx: Option<&'static str>,
+        launch: bool,
+    },
+    VsCode(&'static str),
+    JetBrains,
+}
+
 use std::{
     collections::HashMap,
     env, fs,
@@ -69,48 +85,83 @@ pub(super) fn output(program: impl AsRef<std::ffi::OsStr>, args: &[&str]) -> Opt
 }
 
 fn capture(program: impl AsRef<std::ffi::OsStr>, args: &[&str]) -> Option<(bool, String)> {
-    use std::io::{Read, Seek};
+    use std::io::Read;
     let mut command = Command::new(program);
     let home;
     let catalog = args == ["debug", "models", "--bundled"];
     if catalog || args == ["--version"] {
         home = tempfile::tempdir().ok()?;
+        // Keep HOME for version managers like mise. Redirect client data, not the shim.
+        for var in [
+            "CODEX_HOME",
+            "CLAUDE_CONFIG_DIR",
+            "ZCODE_DATA_BASE_DIR",
+            "DSH_HOME",
+            "FX_HOME",
+            "OPENCODE_CONFIG_DIR",
+            "PI_CODING_AGENT_DIR",
+            "PI_CONFIG_DIR",
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "XDG_CACHE_HOME",
+            "XDG_STATE_HOME",
+        ] {
+            command.env(var, home.path());
+        }
+        #[cfg(windows)]
         command
-            .env("CODEX_HOME", home.path())
-            .current_dir(home.path());
+            .env("APPDATA", home.path())
+            .env("LOCALAPPDATA", home.path());
+        command.current_dir(home.path());
     }
-    let mut stdout = tempfile::tempfile().ok()?;
+    let limit = if catalog {
+        16 * 1024 * 1024
+    } else {
+        1024 * 1024
+    };
     let mut child = command
         .args(args)
         .stdin(Stdio::null())
-        .stdout(stdout.try_clone().ok()?)
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
+    let stdout = child.stdout.take()?;
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let done = stdout.take(limit + 1).read_to_end(&mut bytes);
+        let _ = tx.send(done.map(|_| bytes));
+    });
     let end = Instant::now() + Duration::from_secs(3);
-    while child.try_wait().ok()?.is_none() {
-        if Instant::now() > end {
-            let _ = child.kill();
-            let _ = child.wait();
-            return None;
+    let bytes = rx
+        .recv_timeout(end.saturating_duration_since(Instant::now()))
+        .ok()
+        .and_then(Result::ok)
+        .filter(|b| b.len() <= limit as usize);
+    while bytes.is_some() && Instant::now() < end {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return Some((
+                    status.success(),
+                    String::from_utf8_lossy(bytes.as_ref()?).trim().to_owned(),
+                ));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Err(_) => break,
         }
-        std::thread::sleep(Duration::from_millis(15));
     }
-    let status = child.wait().ok()?;
-    stdout.rewind().ok()?;
-    let mut text = String::new();
-    stdout
-        .take(if catalog {
-            16 * 1024 * 1024
-        } else {
-            1024 * 1024
-        })
-        .read_to_string(&mut text)
-        .ok()?;
-    Some((status.success(), text.trim().to_owned()))
+    let _ = child.kill();
+    let _ = child.wait();
+    None
 }
 
 pub(super) fn program(bin: &str) -> Option<PathBuf> {
+    let path = candidate(bin)?;
+    (bin != "dsh" || version(&path, false).is_some()).then_some(path)
+}
+
+pub(super) fn candidate(bin: &str) -> Option<PathBuf> {
     static PATHS: LazyLock<Vec<PathBuf>> = LazyLock::new(paths);
     let configured = match bin {
         "kimi" => env::var_os("KIMI_INSTALL_DIR").map(|p| PathBuf::from(p).join("bin")),
@@ -153,19 +204,13 @@ pub(super) fn program(bin: &str) -> Option<PathBuf> {
 type Versions = HashMap<PathBuf, (Option<SystemTime>, Option<String>)>;
 static VERSIONS: LazyLock<Mutex<Versions>> = LazyLock::new(Default::default);
 
-pub(super) fn version(path: &Path, probe: bool) -> Option<String> {
-    // Even --version can remove an installer's backup in Kimi Code 2.11.
-    if path.file_stem().is_some_and(|s| s == "kimi") {
-        return npm_version(path, "@moonshot-ai/kimi-code");
-    }
-    if path.file_stem().is_some_and(|s| s == "dsh")
-        && let Some(v) = npm_version(path, "@deepseek-ai/dsh")
-    {
-        return Some(v);
-    }
-    let stamp = fs::metadata(path).ok()?.modified().ok();
-    let mut versions = VERSIONS.lock().unwrap();
-    if let Some((old, value)) = versions.get(path)
+fn cached(
+    path: &Path,
+    stamp: Option<SystemTime>,
+    probe: bool,
+    compute: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    if let Some((old, value)) = VERSIONS.lock().unwrap().get(path)
         && *old == stamp
     {
         return value.clone();
@@ -173,29 +218,59 @@ pub(super) fn version(path: &Path, probe: bool) -> Option<String> {
     if !probe {
         return None;
     }
-    let cached = if path.file_stem().is_some_and(|s| s == "codex") {
-        super::codex::cached_version(path)
-    } else {
-        None
-    };
-    let value = cached.or_else(|| {
-        output(path, &["--version"]).and_then(|v| {
-            v.split(|c: char| !c.is_ascii_digit() && c != '.')
-                .find(|s| s.matches('.').count() == 2 && s.split('.').all(|part| !part.is_empty()))
-                .map(str::to_owned)
-        })
-    });
-    versions.insert(path.to_owned(), (stamp, value.clone()));
+    let value = compute();
+    VERSIONS
+        .lock()
+        .unwrap()
+        .insert(path.to_owned(), (stamp, value.clone()));
     value
 }
 
+fn modified(path: &Path) -> Option<SystemTime> {
+    path.metadata().ok()?.modified().ok()
+}
+
+pub(super) fn version(path: &Path, probe: bool) -> Option<String> {
+    let bin = path.file_stem()?.to_str()?;
+    let pkg = match bin {
+        "kimi" => return npm_version(path, "@moonshot-ai/kimi-code"), // --version removes an installer backup.
+        "dsh" => Some("@deepseek-ai/dsh"),
+        "claude" => Some("@anthropic-ai/claude-code"),
+        "codex" => Some("@openai/codex"),
+        "opencode" => Some("@opencode/cli"),
+        "pi" => Some("@earendil-works/pi-coding-agent"),
+        "omp" => Some("@oh-my-pi/pi-coding-agent"),
+        _ => None,
+    };
+    if let Some(version) = pkg.and_then(|name| npm_version(path, name)) {
+        return Some(version);
+    }
+    cached(path, modified(path), probe, || {
+        if bin == "codex"
+            && let Some(value) = super::codex::cached_version(path)
+        {
+            return Some(value);
+        }
+        let text = output(path, &["--version"])?;
+        if bin == "dsh" && !text.to_ascii_lowercase().contains("deepseek harness") {
+            return None;
+        }
+        text.split(|c: char| !c.is_ascii_digit() && c != '.')
+            .find(|s| s.matches('.').count() == 2 && s.split('.').all(|part| !part.is_empty()))
+            .map(str::to_owned)
+    })
+}
+
 pub(super) fn require(bin: &str) -> Result<PathBuf, Error> {
-    let path = program(bin).ok_or_else(|| {
+    let path = candidate(bin).ok_or_else(|| {
         invalid(format!(
             "Install the {bin} command or add it to your login PATH."
         ))
     })?;
     let release = version(&path, true);
+    if bin == "dsh" && release.is_none() {
+        return Err(invalid("Install DeepSeek Harness to use dsh."));
+    }
     if bin == "opencode" && !release.is_some_and(|v| v.starts_with("2.")) {
         return Err(invalid("Install OpenCode v2 before connecting it."));
     }
@@ -212,17 +287,9 @@ pub(super) fn signed_in(program: &Path, args: &[&str]) -> Result<bool, Error> {
 }
 
 #[cfg(target_os = "macos")]
-fn bundle(name: &str) -> Option<(PathBuf, String)> {
-    let (names, id): (&[&str], &str) = match name {
-        "Codex" => (&["ChatGPT", "Codex"], "com.openai.codex"),
-        "Claude" => (&["Claude"], "com.anthropic.claudefordesktop"),
-        "Antigravity" => (&["Antigravity"], "com.google.antigravity"),
-        "Antigravity IDE" => (&["Antigravity IDE"], "com.google.antigravity-ide"),
-        "Kimi Code" => (&["Kimi Code"], "com.kimi.code.desktop"),
-        "ZCode" => (&["ZCode"], "dev.zcode.app"),
-        "DeepSeek Harness" => (&["DeepSeek Harness"], "com.deepseek.dsh"),
-        "OpenCode" => (&["OpenCode"], "ai.opencode.desktop"),
-        _ => return None,
+fn bundle(target: &AppTarget) -> Option<(PathBuf, String)> {
+    let AppTarget::Bundle { names, id, .. } = *target else {
+        return None;
     };
     for root in [
         env::home_dir()?.join("Applications"),
@@ -240,20 +307,11 @@ fn bundle(name: &str) -> Option<(PathBuf, String)> {
                     &["-extract", key, "raw", "-o", "-", plist.to_str()?],
                 )
             };
-            let stamp = plist.metadata().and_then(|m| m.modified()).ok();
-            let mut cache = VERSIONS.lock().unwrap();
-            if let Some((old, version)) = cache.get(&plist)
-                && stamp == *old
-            {
-                if let Some(version) = version {
-                    return Some((path, version.clone()));
-                }
-                continue;
-            }
-            let version = (field("CFBundleIdentifier").as_deref() == Some(id))
-                .then(|| field("CFBundleShortVersionString"))
-                .flatten();
-            cache.insert(plist.clone(), (stamp, version.clone()));
+            let version = cached(&plist, modified(&plist), true, || {
+                (field("CFBundleIdentifier").as_deref() == Some(id))
+                    .then(|| field("CFBundleShortVersionString"))
+                    .flatten()
+            });
             if let Some(version) = version {
                 return Some((path, version));
             }
@@ -262,46 +320,56 @@ fn bundle(name: &str) -> Option<(PathBuf, String)> {
     None
 }
 
-#[cfg(target_os = "macos")]
-fn app_version(name: &str) -> Option<String> {
-    bundle(name).map(|(_, version)| version)
-}
-
-#[cfg(windows)]
-fn app_version(name: &str) -> Option<String> {
-    let query = match name {
-        "Codex" => "(Get-AppxPackage -Name OpenAI.Codex).Version",
-        "Claude" => "(Get-AppxPackage -Name Claude).Version",
-        _ => {
-            let path = PathBuf::from(env::var_os("LOCALAPPDATA")?)
-                .join(format!("Programs/{name}/resources/app/package.json"));
-            return manifest(&path).map(|pkg| pkg.version);
+fn app_version(target: &AppTarget) -> Option<String> {
+    let AppTarget::Bundle {
+        names,
+        id,
+        deb,
+        appx,
+        ..
+    } = *target
+    else {
+        return None;
+    };
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (names, id, deb, appx);
+        bundle(target).map(|(_, v)| v)
+    }
+    #[cfg(windows)]
+    {
+        let _ = (deb, id);
+        if let Some(pkg) = appx {
+            return cached(Path::new(pkg), None, true, || {
+                output(
+                    "powershell.exe",
+                    &[
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-Command",
+                        &format!("(Get-AppxPackage -Name {pkg}).Version"),
+                    ],
+                )
+                .filter(|s| !s.is_empty())
+            });
         }
-    };
-    output(
-        "powershell.exe",
-        &["-NoProfile", "-NonInteractive", "-Command", query],
-    )
-    .filter(|s| !s.is_empty())
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-fn app_version(name: &str) -> Option<String> {
-    let bin = match name {
-        "Claude" => "claude-desktop",
-        "Antigravity" => "antigravity-app",
-        "Antigravity IDE" => "antigravity-ide",
-        "OpenCode" => "opencode-desktop",
-        "Kimi Code" => "kimi-code",
-        "ZCode" => "zcode",
-        "DeepSeek Harness" => "deepseek-harness",
-        _ => return None,
-    };
-    let info = output(
-        "/usr/bin/dpkg-query",
-        &["-W", "-f=${db:Status-Status}:${Version}", bin],
-    )?;
-    info.strip_prefix("installed:").map(String::from)
+        let path = PathBuf::from(env::var_os("LOCALAPPDATA")?)
+            .join(format!("Programs/{}/resources/app/package.json", names[0]));
+        manifest(&path).map(|pkg| pkg.version)
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = (names, id, appx);
+        let db = Path::new("/var/lib/dpkg/status");
+        let bin = deb?;
+        cached(&db.join(bin), modified(db), true, || {
+            let info = output(
+                "/usr/bin/dpkg-query",
+                &["-W", "-f=${db:Status-Status}:${Version}", bin],
+            )?;
+            info.strip_prefix("installed:").map(str::to_owned)
+        })
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -319,6 +387,7 @@ fn npm_version(path: &Path, name: &str) -> Option<String> {
     let resolved = path.canonicalize().ok()?;
     let parent = resolved.parent()?;
     [
+        parent.join("package.json"),
         parent.join("../package.json"),
         parent.join("node_modules").join(name).join("package.json"),
     ]
@@ -356,7 +425,7 @@ fn vscode(prefix: &str) -> Option<(PathBuf, String)> {
 pub(super) fn companion(client: &super::Client) -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     if client.kind == super::ClientKind::Codex
-        && let Some((path, _)) = bundle("Codex")
+        && let Some((path, _)) = client.apps.iter().find_map(bundle)
     {
         let resources = path.join("Contents/Resources");
         if let Some(path) = ["codex-cli/CodexCLI.app/Contents/MacOS/codex", "codex"]
@@ -367,7 +436,13 @@ pub(super) fn companion(client: &super::Client) -> Option<PathBuf> {
             return Some(path);
         }
     }
-    let (root, _) = vscode(client.ide?)?;
+    let (root, _) = client.apps.iter().find_map(|target| {
+        if let AppTarget::VsCode(prefix) = target {
+            vscode(prefix)
+        } else {
+            None
+        }
+    })?;
     let name = format!("{}{}", client.bin, env::consts::EXE_SUFFIX);
     if client.kind == super::ClientKind::ClaudeCode {
         let path = root.join("resources/native-binary").join(name);
@@ -428,45 +503,48 @@ fn jetbrains() -> Option<String> {
                 return None;
             }
             let path = entry.path();
-            #[cfg(unix)]
-            let xml = output(
-                "/usr/bin/unzip",
-                &["-p", path.to_str()?, "META-INF/plugin.xml"],
-            )?;
-            #[cfg(windows)]
-            let xml = output("tar.exe", &["-xOf", path.to_str()?, "META-INF/plugin.xml"])?;
-            if !xml.contains("<id>com.anthropic.code.plugin</id>") {
-                return None;
-            }
-            let version = xml.split_once("<version>")?.1.split_once("</version>")?.0;
-            Some(version.to_owned())
+            cached(&path, modified(&path), true, || {
+                #[cfg(unix)]
+                let xml = output(
+                    "/usr/bin/unzip",
+                    &["-p", path.to_str()?, "META-INF/plugin.xml"],
+                )?;
+                #[cfg(windows)]
+                let xml = output("tar.exe", &["-xOf", path.to_str()?, "META-INF/plugin.xml"])?;
+                if !xml.contains("<id>com.anthropic.code.plugin</id>") {
+                    return None;
+                }
+                let version = xml.split_once("<version>")?.1.split_once("</version>")?.0;
+                Some(version.to_owned())
+            })
         })
         .max_by_key(|s| version_parts(s))
 }
 
-pub(super) fn application(
-    client: super::ClientKind,
-    kind: monoize_control::ClientAppKind,
-) -> Result<PathBuf, Error> {
-    use monoize_control::ClientAppKind;
-    let name = match (client, kind) {
-        (super::ClientKind::Agy, ClientAppKind::Desktop) => "Antigravity",
-        (super::ClientKind::Kimi, ClientAppKind::Desktop) => "Kimi Code",
-        (super::ClientKind::Agy, ClientAppKind::Ide) => "Antigravity IDE",
-        _ => return Err(invalid("This client does not support direct app launch.")),
-    };
-    #[cfg(target_os = "macos")]
-    if let Some((path, _)) = bundle(name) {
-        return Ok(path);
+pub(super) fn application(client: &super::Client, kind: ClientAppKind) -> Result<PathBuf, Error> {
+    for target in client.apps {
+        if let AppTarget::Bundle {
+            kind: k,
+            launch: true,
+            label,
+            ..
+        } = target
+            && *k == kind
+        {
+            #[cfg(target_os = "macos")]
+            if let Some((path, _)) = bundle(target) {
+                return Ok(path);
+            }
+            return Err(invalid(format!(
+                "Launch requires an installed {label} application on macOS."
+            )));
+        }
     }
-    Err(invalid(format!(
-        "Launch requires an installed {name} application on macOS."
-    )))
+    Err(invalid("This client does not support direct app launch."))
 }
 
-pub(super) fn apps(client: &super::Client) -> Vec<monoize_control::ClientApp> {
-    use monoize_control::{ClientApp, ClientAppKind, ClientMode};
-    let mut apps = Vec::new();
+pub(super) fn apps(client: &super::Client) -> Vec<ClientApp> {
+    let mut apps = Vec::with_capacity(client.apps.len() + 1);
     if !client.modes.contains(&ClientMode::Export) {
         let path = program(client.bin);
         apps.push(ClientApp {
@@ -477,43 +555,34 @@ pub(super) fn apps(client: &super::Client) -> Vec<monoize_control::ClientApp> {
             version: path.and_then(|p| version(&p, false)),
         });
     }
-    let agy = client.kind == super::ClientKind::Agy;
-    let mut add = |kind, name: &str, version: Option<String>, can_launch: bool| {
+    for target in client.apps {
+        let (kind, name, version, launchable) = match *target {
+            AppTarget::Bundle {
+                kind,
+                label,
+                launch,
+                ..
+            } => (
+                kind,
+                label,
+                app_version(target),
+                launch && cfg!(target_os = "macos"),
+            ),
+            AppTarget::VsCode(prefix) => (
+                ClientAppKind::Ide,
+                "VS Code",
+                vscode(prefix).map(|(_, v)| v),
+                false,
+            ),
+            AppTarget::JetBrains => (ClientAppKind::Ide, "JetBrains", jetbrains(), false),
+        };
         apps.push(ClientApp {
             kind,
             name: name.into(),
             installed: version.is_some(),
-            launchable: can_launch && version.is_some(),
+            launchable: launchable && version.is_some(),
             version,
         });
-    };
-    let gui = (agy || client.kind == super::ClientKind::Kimi) && cfg!(target_os = "macos");
-    if let Some(name) = client.desktop {
-        let label = match name {
-            "Codex" => "ChatGPT (Codex)",
-            "Claude" => "Claude Desktop",
-            _ => name,
-        };
-        add(ClientAppKind::Desktop, label, app_version(name), gui);
-    }
-    if agy {
-        add(
-            ClientAppKind::Ide,
-            "Antigravity IDE",
-            app_version("Antigravity IDE"),
-            gui,
-        );
-    }
-    if let Some(prefix) = client.ide {
-        add(
-            ClientAppKind::Ide,
-            "VS Code",
-            vscode(prefix).map(|(_, version)| version),
-            false,
-        );
-    }
-    if client.kind == super::ClientKind::ClaudeCode {
-        add(ClientAppKind::Ide, "JetBrains", jetbrains(), false);
     }
     apps
 }

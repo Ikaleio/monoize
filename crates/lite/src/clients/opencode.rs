@@ -1,6 +1,6 @@
+use super::detect::AppTarget;
 use super::{
     Client, ClientKind, ClientMode, Error, Format, ModelProfile, Plan, catalog::levels, files,
-    invalid,
 };
 use monoize_core::config::ProviderType;
 use serde_json::{Value, json};
@@ -10,8 +10,15 @@ pub(super) const CLIENT: Client = Client {
     kind: ClientKind::Opencode,
     name: "OpenCode",
     bin: "opencode",
-    desktop: Some("OpenCode"),
-    ide: None,
+    apps: &[AppTarget::Bundle {
+        kind: monoize_control::ClientAppKind::Desktop,
+        label: "OpenCode",
+        names: &["OpenCode"],
+        id: "ai.opencode.desktop",
+        deb: Some("opencode-desktop"),
+        appx: None,
+        launch: false,
+    }],
     modes: &[ClientMode::Launch, ClientMode::Beside, ClientMode::Default],
     options: &["model", "small_model"],
     configure,
@@ -49,16 +56,7 @@ fn model(profile: &ModelProfile, base: &str) -> Value {
 
 fn configure(plan: &mut Plan<'_>) -> Result<(), Error> {
     plan.launch.unset_env.push("OPENCODE_CONFIG_CONTENT".into());
-    if plan.settings.mode != ClientMode::Launch
-        && let Some(name) = ["OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG"]
-            .into_iter()
-            .find(|name| env::var_os(name).is_some())
-    {
-        return Err(invalid(format!(
-            "Unset {name} before changing OpenCode's saved providers."
-        )));
-    }
-    let home = if env::var_os("OPENCODE_CONFIG_DIR").is_some() {
+    let home = if env::var_os("OPENCODE_CONFIG_DIR").is_some_and(|v| !v.is_empty()) {
         files::directory("OPENCODE_CONFIG_DIR", ".config/opencode")?
     } else {
         files::directory("XDG_CONFIG_HOME", ".config")?.join("opencode")

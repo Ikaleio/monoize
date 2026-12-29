@@ -8,7 +8,7 @@ use monoize_control::{ClientUndo, Health};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct Lease {
     config: PathBuf,
     id: String,
@@ -66,8 +66,19 @@ impl Lease {
         Ok(())
     }
 
-    pub fn saved(&self) -> bool {
-        self.find(&edit::load(&self.config).view).is_some()
+    pub fn saved(&self, previous: Option<&Self>) -> bool {
+        let view = edit::load(&self.config).view;
+        let Some(key) = self.find(&view) else {
+            return false;
+        };
+        let saved = &key.config.redirects;
+        self.roles.expected().all(|rule| saved.contains(rule))
+            && previous.is_none_or(|prior| {
+                prior
+                    .roles
+                    .expected()
+                    .all(|rule| !saved.contains(rule) || self.roles.expected().any(|r| r == rule))
+            })
     }
 
     pub fn remove(&self, result: &mut ClientUndo) -> Result<(), Error> {
@@ -80,12 +91,9 @@ impl Lease {
             return Ok(());
         }
         let view = edit::load(&self.config).view;
-        if matches!(
-            view.service.health,
-            Health::InvalidConfig { .. } | Health::MissingVariable { .. }
-        ) {
+        if matches!(view.service.health, Health::InvalidConfig { .. }) {
             return Err(invalid(format!(
-                "Fix {} or supply its environment variables, then run undo again to remove the API key.",
+                "Fix {}, then run undo again to remove the API key.",
                 self.config.display()
             )));
         }

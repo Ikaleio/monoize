@@ -1,17 +1,49 @@
+use super::detect::AppTarget;
 use super::{Client, ClientKind, ClientMode, Error, Plan};
 
 pub(super) const CLIENT: Client = Client {
     kind: ClientKind::Agy,
     name: "Antigravity",
     bin: "agy",
-    desktop: Some("Antigravity"),
-    ide: Some("google.google-antigravity-"),
+    apps: &[
+        AppTarget::Bundle {
+            kind: monoize_control::ClientAppKind::Desktop,
+            label: "Antigravity",
+            names: &["Antigravity"],
+            id: "com.google.antigravity",
+            deb: Some("antigravity-app"),
+            appx: None,
+            launch: true,
+        },
+        AppTarget::Bundle {
+            kind: monoize_control::ClientAppKind::Ide,
+            label: "Antigravity IDE",
+            names: &["Antigravity IDE"],
+            id: "com.google.antigravity-ide",
+            deb: Some("antigravity-ide"),
+            appx: None,
+            launch: true,
+        },
+        AppTarget::VsCode("google.google-antigravity-"),
+    ],
     modes: &[ClientMode::Launch],
     options: &["model"],
     configure,
 };
 
 fn configure(plan: &mut Plan<'_>) -> Result<(), Error> {
+    plan.launch.unset_env.extend(
+        [
+            "MODELS",
+            "HEADERS",
+            "EXTRA_MODELS",
+            "TIER_FLASH_LITE",
+            "TIER_FLASH",
+            "TIER_PRO",
+            "TIER_NEON",
+        ]
+        .map(|key| format!("AGY_LLM_GATEWAY_{key}")),
+    );
     // ~/.gemini/config is also used by other Google products. Keep these
     // settings in the child and do not attach to an existing server.
     if !matches!(plan.action, super::Action::App(_)) {

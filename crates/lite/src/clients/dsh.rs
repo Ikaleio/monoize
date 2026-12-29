@@ -1,3 +1,4 @@
+use super::detect::AppTarget;
 use super::{Client, ClientKind, ClientMode, Error, Format, Plan, catalog::levels, files, invalid};
 use monoize_core::config::ProviderType;
 use serde_json::{Value, json};
@@ -7,8 +8,15 @@ pub(super) const CLIENT: Client = Client {
     kind: ClientKind::Dsh,
     name: "DeepSeek Harness",
     bin: "dsh",
-    desktop: Some("DeepSeek Harness"),
-    ide: None,
+    apps: &[AppTarget::Bundle {
+        kind: monoize_control::ClientAppKind::Desktop,
+        label: "DeepSeek Harness",
+        names: &["DeepSeek Harness"],
+        id: "com.deepseek.dsh",
+        deb: Some("deepseek-harness"),
+        appx: None,
+        launch: false,
+    }],
     modes: &[ClientMode::Launch, ClientMode::Beside],
     options: &["model", "reasoning", "profile", "title"],
     configure,
@@ -59,7 +67,6 @@ fn configure(plan: &mut Plan<'_>) -> Result<(), Error> {
             || global.data.get(name).is_some()
             || refs.data["refs"].get(&key).is_some()
             || env.data.get(&key).is_some()
-            || std::env::var_os(&key).is_some()
     });
     let key = variable(&id);
     let path = files::private("dsh.yml")?;
@@ -151,11 +158,13 @@ pub(super) fn providers(text: &str) -> Result<Value, Error> {
 pub(super) fn cordis(text: &str, updates: &Value) -> Result<String, Error> {
     let doc = document(text)?;
     let Some((index, section)) = section(&doc) else {
-        if !text
-            .lines()
-            .all(|l| l.trim().is_empty() || l.trim_start().starts_with('#'))
-            && doc.as_sequence().is_none()
+        if updates
+            .as_object()
+            .is_none_or(|map| map.values().all(Value::is_null))
         {
+            return Ok(text.into());
+        }
+        if !super::settings::yaml_trivia(text) && doc.as_sequence().is_none() {
             return Err(invalid("Use a YAML sequence for the dsh profile."));
         }
         let item = json!({"id":EXTENSION,"config":{"providers":updates}});
@@ -213,7 +222,7 @@ pub(super) fn dotenv(text: &str, patch: &Value) -> String {
     for line in text.split_inclusive('\n') {
         if !line
             .split_once('=')
-            .is_some_and(|(key, _)| values.contains_key(key.trim()))
+            .is_some_and(|(key, _)| values.contains_key(key.trim().trim_start_matches("export ")))
         {
             result.push_str(line);
         }

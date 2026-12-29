@@ -1,4 +1,4 @@
-use super::{Control, Revision, View, console_error};
+use super::{Control, DashboardResult as AppResult, Revision, View, console_error};
 use crate::edit::{self, keys};
 use axum::{
     Json, Router,
@@ -6,12 +6,9 @@ use axum::{
     http::StatusCode,
     routing::{get, post},
 };
-use monoize_core::{
-    api_keys::{
-        ApiKeyCreatedResponse, ApiKeyResponse, BatchDeleteApiKeysRequest, CreateApiKeyRequest,
-        UpdateApiKeyRequest,
-    },
-    error::AppResult,
+use monoize_core::api_keys::{
+    ApiKeyCreatedResponse, ApiKeyResponse, BatchDeleteApiKeysRequest, CreateApiKeyRequest,
+    UpdateApiKeyRequest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -39,7 +36,7 @@ async fn save(
     .await
     .map_err(|mut error| {
         before.secrets.redact(&mut error.message, None);
-        console_error(error)
+        console_error(error).into()
     })
 }
 
@@ -58,7 +55,7 @@ fn reply(view: &View, id: &str) -> AppResult<Json<ApiKeyResponse>> {
     view.keys
         .find(id)
         .map(|key| Json(key.response()))
-        .ok_or_else(|| console_error(keys::missing_key()))
+        .ok_or_else(|| console_error(keys::missing_key()).into())
 }
 
 async fn detail(

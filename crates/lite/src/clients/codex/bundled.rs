@@ -37,7 +37,7 @@ pub(in crate::clients) fn cached_version(program: &Path) -> Option<String> {
 }
 
 pub(super) fn catalog(plan: &mut Plan<'_>) -> Result<Option<PathBuf>, Error> {
-    let cache = files::read(&files::private(CACHE)?)?;
+    let cache = files::owned(&files::private(CACHE)?)?;
     let mut data = cache.source.as_deref().and_then(parse);
     let program = if plan.launch.program.is_empty() {
         detect::program("codex")

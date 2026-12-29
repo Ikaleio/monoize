@@ -1,16 +1,26 @@
+use super::detect::AppTarget;
+use super::settings::{json_doc, malformed, set_json};
 use super::{
     Client, ClientKind, ClientMode, Error, Format, ModelProfile, Plan, catalog::levels, files,
     invalid,
 };
+use crate::files::{body, formatted};
 use monoize_core::config::ProviderType;
-use serde_json::json;
+use serde_json::{Value, json};
 
 pub(super) const CLIENT: Client = Client {
     kind: ClientKind::Zcode,
     name: "ZCode",
     bin: "zcode",
-    desktop: Some("ZCode"),
-    ide: None,
+    apps: &[AppTarget::Bundle {
+        kind: monoize_control::ClientAppKind::Desktop,
+        label: "ZCode",
+        names: &["ZCode"],
+        id: "dev.zcode.app",
+        deb: Some("zcode"),
+        appx: None,
+        launch: false,
+    }],
     modes: &[ClientMode::Launch, ClientMode::Beside, ClientMode::Default],
     options: &["model", "reasoning"],
     configure,
@@ -40,11 +50,8 @@ pub(super) fn has_copy(original: Option<&str>, written: &str, current: &str) -> 
 }
 
 fn configure(plan: &mut Plan<'_>) -> Result<(), Error> {
-    let personal = match std::env::var_os("ZCODE_DATA_BASE_DIR") {
-        Some(_) => files::directory("ZCODE_DATA_BASE_DIR", ".zcode")?,
-        None => files::home()?,
-    }
-    .join(".zcode/v2/provider_config.json");
+    let personal =
+        files::directory("ZCODE_DATA_BASE_DIR", "")?.join(".zcode/v2/provider_config.json");
     let user = plan.target(&personal, Format::Json)?;
     let prior = &user.data["config"]["providerConfigRules"]["providerRules"];
     let existing = prior.as_array().map(Vec::as_slice).unwrap_or_default();
@@ -139,4 +146,94 @@ fn configure(plan: &mut Plan<'_>) -> Result<(), Error> {
         plan.add(user, patch)?;
     }
     Ok(())
+}
+
+pub(super) fn restore_rules(
+    original: Option<&str>,
+    source: &str,
+    before: &Value,
+    last: &Value,
+    now: &Value,
+    mut patch: Value,
+) -> Result<Option<String>, Error> {
+    if now == last && serde_json::from_str::<Value>(source).is_ok() {
+        return Ok(original.map(str::to_owned));
+    }
+    let text = body(source);
+    let doc = json_doc(&text)?;
+    let root = doc.object_value().ok_or_else(malformed)?;
+    let existing = &before["config"]["providerConfigRules"]["providerRules"];
+    let written = &last["config"]["providerConfigRules"]["providerRules"];
+    let mine = |id: &Value| {
+        written
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|r| &r["providerId"] == id)
+            && !existing
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|r| &r["providerId"] == id)
+    };
+    // Keep ZCode's schema and empty companion arrays when a user adds a provider.
+    let mut user_rules = false;
+    if let Some(config) = root.object_value("config") {
+        for (group, name) in [
+            ("providerConfigRules", "providerRules"),
+            ("modelConfigRules", "providerModelRules"),
+            ("modelConfigRules", "manualProviderModelRules"),
+        ] {
+            if let Some(array) = config.object_value(group).and_then(|g| g.array_value(name)) {
+                for item in array.elements().into_iter().rev() {
+                    if name != "manualProviderModelRules"
+                        && item
+                            .to_serde_value()
+                            .is_some_and(|v| mine(&v["providerId"]))
+                    {
+                        item.remove();
+                    } else {
+                        user_rules = true;
+                    }
+                }
+            }
+        }
+    }
+    let selection = &now["config"]["defaultModelSelection"];
+    let user_selection = !selection.is_null() && !mine(&selection["providerId"]);
+    if original.is_none()
+        && !user_rules
+        && !user_selection
+        && now
+            .as_object()
+            .unwrap()
+            .keys()
+            .all(|k| matches!(k.as_str(), "config" | "schemaVersion"))
+        && now["config"].as_object().is_none_or(|m| {
+            m.keys().all(|k| {
+                matches!(
+                    k.as_str(),
+                    "providerConfigRules" | "modelConfigRules" | "defaultModelSelection"
+                )
+            })
+        })
+    {
+        return Ok(None);
+    }
+    if user_rules || user_selection {
+        patch.as_object_mut().unwrap().remove("schemaVersion");
+        if let Some(config) = patch.get_mut("config").and_then(Value::as_object_mut) {
+            config.remove("providerConfigRules");
+            config.remove("modelConfigRules");
+        }
+    }
+    if mine(&now["config"]["defaultModelSelection"]["providerId"])
+        && !patch.get("config").is_some_and(Value::is_null)
+    {
+        patch["config"]["defaultModelSelection"] =
+            before["config"]["defaultModelSelection"].clone();
+    }
+    set_json(root, &patch)?;
+    doc.set_trailing_commas(jsonc_parser::cst::TrailingCommaMode::Never);
+    Ok(Some(formatted(source, doc.to_string())))
 }

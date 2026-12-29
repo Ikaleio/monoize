@@ -1,3 +1,4 @@
+use super::detect::AppTarget;
 use super::{Client, ClientKind, ClientMode, Error, Format, Plan, files, invalid};
 use serde_json::{Value, json};
 
@@ -5,8 +6,10 @@ pub(super) const CLIENT: Client = Client {
     kind: ClientKind::ClaudeCode,
     name: "Claude Code",
     bin: "claude",
-    desktop: None,
-    ide: Some("anthropic.claude-code-"),
+    apps: &[
+        AppTarget::VsCode("anthropic.claude-code-"),
+        AppTarget::JetBrains,
+    ],
     modes: &[ClientMode::Launch, ClientMode::Default],
     options: &["model"],
     configure,
@@ -79,7 +82,7 @@ fn configure(plan: &mut Plan<'_>) -> Result<(), Error> {
         }
         custom.push_str(&format!("Authorization: Bearer {}", plan.token));
         for key in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"] {
-            if !old[key].is_null() || std::env::var_os(key).is_some() {
+            if !old[key].is_null() {
                 env[key] = Value::from("");
             }
         }

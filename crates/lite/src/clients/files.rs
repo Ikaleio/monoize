@@ -30,10 +30,11 @@ pub(super) fn directory(variable: &str, fallback: &str) -> Result<PathBuf, Error
 }
 
 pub(super) fn private(name: &str) -> Result<PathBuf, Error> {
-    Ok(config_dir()
+    let dir = config_dir()
         .ok_or_else(|| invalid(NO_HOME))?
-        .join("clients")
-        .join(name))
+        .join("clients");
+    no_link(&dir)?;
+    Ok(dir.join(name))
 }
 
 fn create_dir(path: &Path) -> io::Result<()> {
@@ -45,6 +46,7 @@ fn create_dir(path: &Path) -> io::Result<()> {
 
 pub(super) fn lock() -> Result<fs::File, Error> {
     let file = journal_path()?.with_extension("lock");
+    no_link(&file)?;
     create_dir(file.parent().unwrap()).map_err(|e| failure(&file, e))?;
     let lock = fs::OpenOptions::new()
         .create(true)
@@ -70,7 +72,38 @@ fn failure(path: &Path, error: io::Error) -> Error {
     }
 }
 
+// Only user-supplied settings paths may follow a leaf symlink, via read().
+pub(super) fn no_link(path: &Path) -> Result<(), Error> {
+    if path.is_symlink()
+        || path
+            .parent()
+            .is_some_and(|dir| dir.ends_with("clients") && dir.is_symlink())
+    {
+        return Err(invalid(format!(
+            "Move the symlink at {} before using this private file.",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+pub(super) fn leaf(path: &Path) -> Result<PathBuf, Error> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| invalid("Expected a settings file path."))?;
+    Ok(resolve(parent).map_err(|e| failure(path, e))?.join(
+        path.file_name()
+            .ok_or_else(|| invalid("Expected a file name."))?,
+    ))
+}
+
+pub(super) fn owned(path: &Path) -> Result<ClientFile, Error> {
+    no_link(path)?;
+    read_file(leaf(path)?)
+}
+
 pub(super) fn contents(path: &Path) -> Result<Option<String>, Error> {
+    no_link(path)?;
     match fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -86,7 +119,11 @@ pub(super) struct ClientFile {
 }
 
 pub(super) fn read(path: &Path) -> Result<ClientFile, Error> {
-    let path = resolve(path).map_err(|e| failure(path, e))?;
+    read_file(resolve(path).map_err(|e| failure(path, e))?)
+}
+
+fn read_file(path: PathBuf) -> Result<ClientFile, Error> {
+    no_link(&path)?;
     if path.to_str().is_none() {
         return Err(invalid(format!(
             "Use a UTF-8 name for {} and its folders.",
@@ -149,6 +186,10 @@ impl ClientFile {
 }
 
 pub(super) fn remove_owned(path: &Path) -> Result<(), Error> {
+    if path.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return Err(failure(path, io::ErrorKind::IsADirectory.into()));
+    }
+    no_link(path)?;
     write(path, None, 0o600).map_err(|e| failure(path, e))
 }
 
@@ -195,6 +236,7 @@ pub(super) fn journal() -> Result<Journal, Error> {
 
 pub(super) fn save(journal: &Journal) -> Result<(), Error> {
     let path = journal_path()?;
+    no_link(&path)?;
     let bytes =
         (!journal.is_empty()).then(|| serde_json::to_vec(journal).expect("client paths are UTF-8"));
     if bytes
