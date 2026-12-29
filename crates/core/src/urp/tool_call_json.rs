@@ -5,7 +5,7 @@ use std::io::{self, Read};
 
 /// Parses the argument text, keeping decoded large strings in the payload spool.
 pub(crate) fn parse_tool_call_json(raw: &str) -> Result<Value, ReadError> {
-    let packed = |_: &_| payload::has_large_text(raw) || payload::may_hold_marker(raw.as_bytes());
+    let packed = |_: &_| payload::has_large_text(raw) || payload::holds_prefix(raw.as_bytes());
     let Some(scope) = payload::current().filter(packed) else {
         return Ok(serde_json::from_str(raw)?);
     };

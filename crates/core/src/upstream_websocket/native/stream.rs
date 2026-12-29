@@ -340,7 +340,7 @@ impl Batch {
             return Ok(None);
         }
         // What looks like the name of a file is content, and `JsonInput` treats it as such.
-        if is_whole && !payload::contains_spool_marker_bytes(&data) {
+        if is_whole && !payload::contains_spool_marker_bytes(&payload::plain_markers(&data)) {
             return Ok(Some(serde_json::from_slice(&data)?));
         }
         let new = || Box::new(JsonInput::new(payload::current().unwrap_or_default()));

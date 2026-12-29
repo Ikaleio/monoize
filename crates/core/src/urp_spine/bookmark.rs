@@ -6,7 +6,7 @@
 
 use super::cache;
 use crate::keyed_hash::{self, Digest, digest_bytes};
-use crate::payload::{PREFIX, may_hold_marker};
+use crate::payload::holds_prefix;
 use serde::Deserialize;
 use serde_json::Value;
 use std::borrow::Cow;
@@ -130,11 +130,8 @@ pub(crate) fn parse<'a, T: Clone + Send + Sync + 'static>(
             },
             None => start,
         };
-        // The known bytes hold no marker, but one could reach into them from either side.
-        let edge = |at: usize| at.saturating_sub(2 * PREFIX.len());
-        if may_hold_marker(&raw[..(start + PREFIX.len()).min(raw.len())])
-            || may_hold_marker(&raw[edge(from)..])
-        {
+        // The known items hold no marker, and none can go on behind a bracket or a comma.
+        if holds_prefix(&raw[..start]) || holds_prefix(&raw[from..]) {
             return None;
         }
         let Items {

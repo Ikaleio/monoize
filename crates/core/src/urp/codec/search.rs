@@ -22,7 +22,7 @@ pub(super) fn query(query: String, status: ToolStatus) -> Box<WebSearch> {
 /// Once all fragments are in, the query belongs to the typed action, not the JSON arguments.
 pub(in crate::urp) fn split_query(text: &str) -> Option<(String, Option<String>)> {
     // Only the parser of whole arguments keeps a marker that the client spelled as text.
-    if payload::may_hold_marker(text.as_bytes()) {
+    if payload::holds_prefix(text.as_bytes()) {
         return None;
     }
     let mut input: Object = serde_json::from_str(text).ok()?;

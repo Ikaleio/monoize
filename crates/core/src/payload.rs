@@ -17,7 +17,7 @@ mod stream;
 
 pub(crate) use base64::{base64_stream, validate_base64_bytes};
 pub(crate) use json::{
-    JsonInput, JsonKind, ReadError, escapes_marker, may_hold_marker, read_json, read_packed,
+    JsonInput, JsonKind, ReadError, holds_prefix, plain_markers, read_json, read_packed,
     read_value, spool_strings, write_json, write_json_sorted,
 };
 pub use json::{contains_prefix, data_url_header_len, write_escaped, write_spooled};
