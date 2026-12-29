@@ -286,16 +286,17 @@ impl StreamEncoder {
         }
         let leads = matches!(node.kind, Kind::ToolCall(_));
         let carrier = carrier(&mut node).map(Track::carrier);
-        if let Some(open) = &self.open
+        if let Some(open) = &mut self.open
             && open.track.index == Some(index)
         {
+            let rest = open.track.progress.rest(node);
+            open.track.done = true;
+            // Nothing can follow a signature, which also comes with the end of the node.
             let stays = self.fragments && open.track.takes_fragment();
-            for delta in open.track.progress.rest(node) {
+            for delta in rest {
                 self.write_delta(delta);
             }
-            if stays && let Some(open) = &mut self.open {
-                open.track.done = true;
-            } else {
+            if !stays {
                 self.close();
             }
             // A signature stands before its call, so one that comes this late has no place.
@@ -336,7 +337,10 @@ impl StreamEncoder {
                 return;
             }
             let goes_on = self.open.as_ref().is_some_and(|open| {
-                open.track.done && next.fragment && open.track.shape == next.shape
+                open.track.done
+                    && next.fragment
+                    && open.track.shape == next.shape
+                    && open.track.takes_fragment()
             });
             let Some(next) = self.waiting.remove(at) else {
                 return;

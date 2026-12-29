@@ -227,7 +227,7 @@ impl Progress {
     }
 
     /// What the complete node holds beyond the deltas.
-    pub fn rest(&self, node: Node) -> Vec<Delta> {
+    pub fn rest(&mut self, node: Node) -> Vec<Delta> {
         let tail = |mut text: String| {
             if !text.is_char_boundary(self.text) {
                 return String::new();
@@ -261,6 +261,7 @@ impl Progress {
                     logprobs: Vec::new(),
                 };
                 let sealed = thought.sealed.filter(|_| !self.sealed);
+                self.sealed |= sealed.is_some();
                 let sealed = sealed.map(|sealed| Delta::Sealed {
                     sealed,
                     complete: true,
