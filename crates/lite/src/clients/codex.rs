@@ -64,6 +64,7 @@ fn beside(plan: &mut Plan<'_>, id: &str) -> Result<Value, Error> {
 // without the pointer would leave every Codex app unable to start.
 pub(super) fn restore_selection(before: &Value, last: &Value, now: &Value, patch: &mut Value) {
     if let Some(id) = now["model_provider"].as_str()
+        && last["model_provider"] != id
         && last["model_providers"].get(id).is_some()
         && before["model_providers"].get(id).is_none()
     {

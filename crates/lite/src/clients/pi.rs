@@ -15,7 +15,13 @@ pub(super) const CLIENT: Client = Client {
 const REGISTER: &str = r#"export default function (pi) {
   if (!existsSync(file)) return;
   const provider = JSON.parse(readFileSync(file, 'utf8'));
-  for (const model of provider.models) model.cost = {};
+  for (const model of provider.models) {
+    // Pi's extension API needs the defaults its models.json reader supplies for missing limits.
+    model.contextWindow ??= 128000;
+    model.maxTokens ??= 16384;
+    model.reasoning ??= false;
+    model.cost = {};
+  }
   pi.registerProvider(id, provider);
 }"#;
 

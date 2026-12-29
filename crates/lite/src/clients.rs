@@ -96,11 +96,12 @@ impl Plan<'_> {
     }
 
     fn add(&mut self, target: Target, patch: Value) -> Result<(), Error> {
-        if matches!(self.action, Action::Launch)
-            && self.settings.mode != ClientMode::Launch
+        if (matches!(self.action, Action::Refresh)
+            || (matches!(self.action, Action::Launch)
+                && self.settings.mode != ClientMode::Launch
+                && !target.file.path.starts_with(files::private("")?)))
             && let Some(old) = self.previous().iter().find(|e| e.path == target.file.path)
             && target.file.source.as_ref() != Some(&old.written)
-            && !target.file.path.starts_with(files::private("")?)
         {
             self.changes.keep(old.clone());
             return Ok(());
@@ -380,13 +381,6 @@ pub(super) fn follow_gateway(view: &View, previous: &View) -> Result<(), Error> 
         if !catalog
             && previous.access == view.access
             && lease.find(previous).map(|k| k.id()) == lease.find(view).map(|k| k.id())
-        {
-            continue;
-        }
-        if record
-            .files
-            .iter()
-            .any(|f| f.state().status != ClientStatus::Current)
         {
             continue;
         }
