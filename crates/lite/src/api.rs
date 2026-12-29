@@ -119,6 +119,10 @@ fn api_error(error: Error) -> AppError {
             return AppError::new(StatusCode::CONFLICT, "role_conflict", error.message)
                 .with_param(format!("{blocker},{blocked}"));
         }
+        ErrorCode::RoleRuleConflict(role, number) => {
+            return AppError::new(StatusCode::CONFLICT, "role_rule_conflict", error.message)
+                .with_param(format!("{role},{number}"));
+        }
         ErrorCode::ProviderConflict => {
             return AppError::new(StatusCode::CONFLICT, "provider_conflict", error.message)
                 .with_param("expected_updated_at");

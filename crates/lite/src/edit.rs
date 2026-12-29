@@ -21,6 +21,7 @@ pub(crate) enum ErrorCode {
     ConfigConflict,
     ProviderConflict,
     RoleConflict(&'static str, &'static str),
+    RoleRuleConflict(&'static str, usize),
     Invalid,
     NotFound,
     AlreadyExists,
