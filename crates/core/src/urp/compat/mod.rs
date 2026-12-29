@@ -12,4 +12,4 @@ mod think;
 pub mod tools;
 pub mod wire;
 
-pub use builtins::{ProtocolToolRuleSet, ProtocolToolRules};
+pub use builtins::{ProtocolToolRuleSet, ProtocolToolRules, supports_web_search};

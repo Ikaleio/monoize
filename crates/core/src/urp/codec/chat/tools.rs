@@ -3,8 +3,8 @@
 use super::{BREAKPOINT, CACHE_CONTROL, Form, ORIGIN, builtin_tool, marker, unsupported};
 use crate::urp::{
     AllowedMode, BuiltinTool, CacheBreakpoint, ChatDialect, CustomFormat, Layout, Losses, Native,
-    Owner, Reader, SearchOptions, Slot, Spelling, Tool, ToolChoice, ToolRef, ToolSpec, ToolSyntax,
-    Unsupported,
+    Owner, Reader, SearchOptions, Slot, Spelling, Target, Tool, ToolChoice, ToolRef, ToolSpec,
+    ToolSyntax, Unsupported,
     codec::value::{Object, Parsed, Put, boolean, filled, is_filled, json_schema, string, token},
     codec::{schema, search},
 };
@@ -315,13 +315,17 @@ pub(super) fn write_all(
             .native
             .as_ref()
             .is_none_or(|native| native.origin() != ORIGIN);
-        // Only these models of OpenAI can search, and they do it without a tool.
-        let by_model =
-            foreign && form.dialect != ChatDialect::OpenRouter && form.model.contains("-search");
-        if search && (by_model || (!foreign && !has("type"))) {
+        if search && foreign && form.dialect != ChatDialect::OpenRouter {
+            let target = Target {
+                protocol: ORIGIN,
+                dialect: form.dialect,
+            };
+            if !crate::urp::compat::supports_web_search(target, form.model) {
+                return Err(unsupported("web search on this model"));
+            }
             object.put(SEARCH, write_search(tool, losses));
-        } else if search && foreign && form.dialect != ChatDialect::OpenRouter {
-            return Err(unsupported("web search on this model"));
+        } else if search && !foreign && !has("type") {
+            object.put(SEARCH, write_search(tool, losses));
         } else if legacy {
             functions.push(write_function(tool, &form, losses));
         } else {
@@ -541,6 +545,7 @@ fn write_builtin(
             allowed_domains,
             blocked_domains,
             location,
+            ..
         } = *search;
         parameters.put_some("search_context_size", context_size);
         search::write_domains(allowed_domains, blocked_domains, &mut parameters);
@@ -570,6 +575,7 @@ fn write_search(tool: Tool, losses: &mut Losses) -> Value {
             allowed_domains,
             blocked_domains,
             location,
+            ..
         } = *search;
         if !allowed_domains.is_empty() || !blocked_domains.is_empty() {
             losses.add(Owner::Tool, None, "search.domains");

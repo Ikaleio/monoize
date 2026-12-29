@@ -1,10 +1,21 @@
 //! Which provider tools an operator lets through, by their native type names.
 
 use crate::urp::{
-    BuiltinTool, ConfigUpdate, Kind, Losses, Owner, Protocol, Request, Tool, ToolChange,
-    ToolChoice, ToolEntry, ToolRef, ToolSpec,
+    BuiltinTool, ChatDialect, ConfigUpdate, Kind, Losses, Owner, Protocol, Request, Target, Tool,
+    ToolChange, ToolChoice, ToolEntry, ToolRef, ToolSpec,
 };
 use serde::{Deserialize, Serialize};
+
+/// Whether this channel has a wire representation for another protocol's hosted web search.
+pub fn supports_web_search(target: Target, model: &str) -> bool {
+    match target.protocol {
+        Protocol::Responses | Protocol::Messages | Protocol::Gemini => true,
+        Protocol::ChatCompletion => {
+            target.dialect == ChatDialect::OpenRouter || model.contains("-search")
+        }
+        Protocol::Replicate | Protocol::OpenaiImage | Protocol::OpenrouterImage => false,
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ProtocolToolRuleSet {
