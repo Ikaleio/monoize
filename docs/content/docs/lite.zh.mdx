@@ -130,7 +130,7 @@ monoize lite launch claude_code
 monoize lite launch codex resume
 ```
 
-客户端名称有 `claude_code`、`codex`、`omp`、`pi`、`opencode`、`fx` 和 `agy`。名字后面的参数原样交给客户端。独立版用 `monoize-lite launch` 和 `monoize-lite undo`。服务没开时，`launch` 会直接退出，不会偷偷切回你的账号扣费。
+支持的命令行客户端有 `claude_code`、`codex`、`omp`、`pi`、`opencode`、`fx`、`agy`、`kimi`、`zcode` 和 `dsh`。名字后面的参数交给客户端。独立版用 `monoize-lite launch` 和 `monoize-lite undo`。服务没开时，`launch` 会直接退出，不会偷偷切回你的账号扣费。
 
 这样启动不改变平时的命令。Codex 会多一个独立的配置文件。fx 要先在「客户端」里添加连接，才能沿用原来的会话、技能和 MCP 服务。支持「添加到模型列表」的客户端可以保留原来的默认模型，不过 OpenCode 可能记住上次用过的模型。「设为默认」会影响平时的命令，也会影响共用配置的应用。关掉 Lite 后，它们可能重试几分钟才报错。
 
@@ -147,6 +147,10 @@ monoize lite uninstall
 已登录 ChatGPT 时，Codex 沿用 `openai`，原来的会话还能一起列出来。它的网关地址里带有专用密钥，**Codex 可能在模型选择器和本地日志里显示这个地址**。如果 Lite 还监听本机以外的地址，持有密钥的人也能从网络访问。没登录时用的是单独的提供商，以后即使登录了，要续聊这些会话仍需要原来的提供商。重新连接可切换到新登录的账号。Claude Code 换账号后可能只能复制旧会话。撤销后，如果保存的模型已经不能用，续聊时请明确指定一个可用的模型。
 
 Codex 的「添加到模型列表」会在桌面应用和 IDE 共用的配置里增加一个提供商。如果能看到提供商菜单，选中 Monoize 后重启，新建会话并选择可用的模型。这样开的会话单独列出，撤销后要重新添加 Monoize 才能继续。普通的 ChatGPT 聊天不会经过 Lite。
+
+Kimi Code、ZCode 和 OpenCode 的命令行和桌面端共用配置，默认值会同时生效。Kimi Code 用 `kimi session list --all` 查历史，续聊时可用 `-S ID -m 别名` 指定模型。保存模型前需要知道它的上下文窗口。ZCode 没有有效的默认模型或推理档位时，可能选中第一个可用的模型；添加后请核对。旧会话有时需要先用 `/model` 重选。
+
+`monoize lite launch dsh` 会在浏览器里打开 DeepSeek Harness。只跑一个任务用 `monoize lite launch dsh headless "读一下项目简介"`。添加的连接只对所选配置生效。在应用里手动选模型，可能改变下次启动的选择。如果没有选择让标题跟随主模型，标题请求仍可能发给原账号。
 
 ### Claude Desktop 和 Antigravity
 

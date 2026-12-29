@@ -130,7 +130,7 @@ monoize lite launch claude_code
 monoize lite launch codex resume
 ```
 
-The client names are `claude_code`, `codex`, `omp`, `pi`, `opencode`, `fx`, and `agy`. Everything after the name goes to the client. The standalone program uses `monoize-lite launch` and `monoize-lite undo`. If the service is stopped, `launch` exits rather than charging your personal account.
+The command line clients are `claude_code`, `codex`, `omp`, `pi`, `opencode`, `fx`, `agy`, `kimi`, `zcode`, and `dsh`. Everything after the name goes to the client. The standalone program uses `monoize-lite launch` and `monoize-lite undo`. If the service is stopped, `launch` exits rather than charging your personal account.
 
 Launch leaves the normal command alone. Codex gets a separate profile. For fx, add the entry in **Clients** first so it can use the same sessions, skills, and MCP servers. Where supported, **Add to model list** keeps the old default; OpenCode can remember the most recently used model. **Use as default** changes the normal command and any apps using the same file. They may retry for minutes while Lite is stopped.
 
@@ -147,6 +147,10 @@ Undo works without the service or the client. It restores the original files, pr
 With a ChatGPT login, Codex uses `openai` to keep sessions together. Its base URL includes the client's Lite key. **Codex can show it in the model picker and store it in local logs.** If Lite listens beyond loopback, that key also grants network access. Without a login, Codex uses a separate provider. Its sessions need that provider to resume, even after you sign in later. Reconnect to use the new login. Claude Code can require a copy of a session after an account change. If a saved model is no longer available after undo, select a working model explicitly before resuming.
 
 For Codex, **Add to model list** also adds a provider to the shared settings for the desktop app and IDE. If the provider picker is available, select Monoize, restart, and choose a model in a new session. These sessions are listed separately. After undo, add the provider again to continue them. This does not route ordinary ChatGPT chats through Lite.
+
+Kimi Code, ZCode and OpenCode share settings with their desktop apps. A saved default affects both. For Kimi Code, use `kimi session list --all` to find an old conversation and `-S ID -m ALIAS` to choose a model when resuming. Saving a model requires a known context window. ZCode can pick the first available model if its previous default or reasoning level is invalid; check the selection after adding a provider. Old sessions may require `/model` before continuing.
+
+`monoize lite launch dsh` opens DeepSeek Harness in a browser. For one task use `monoize lite launch dsh headless "Read the project description"`. Saved entries apply to one profile. Choosing a provider in the app can change the saved selection. Conversation titles may still go to the personal account unless you choose the main model for titles.
 
 ### Claude Desktop and Antigravity
 
