@@ -59,7 +59,7 @@ To show your own list, first ask an admin to open **System Settings**, go to **M
 model_catalog_url = "http://localhost:8080/v1/models"
 ```
 
-Use the full address here. The line has no effect until at least one model is ticked in the dashboard.
+Leave out `model_catalog_url` to keep the list that ships with Codex. Set it to the full address only after the admin has selected models: Codex replaces its list with the server’s, even when that list is empty.
 
 Codex can also connect over WebSocket, which sends far less data in long conversations. See [WebSocket and incremental requests](./websocket.mdx).
 

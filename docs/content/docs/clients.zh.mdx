@@ -59,7 +59,7 @@ codex
 model_catalog_url = "http://localhost:8080/v1/models"
 ```
 
-这里要填完整地址。后台一个模型都没勾的时候，加了这行也不起作用。
+想保留 Codex 自带的列表，就不要写 `model_catalog_url`。等管理员勾好模型再填完整地址，否则 Codex 会用服务器返回的空列表替换自带的列表。
 
 Codex 还可以改用 WebSocket 连接，长对话能少传很多内容，见 [WebSocket 与增量续接](./websocket.mdx)。
 
