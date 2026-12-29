@@ -62,6 +62,8 @@ export const OUTPUT_FLAGS = [
 ] as const;
 export const TOOL_FLAGS = [
   "supports_explicit_cache_breakpoints",
+  "supports_tool_search",
+  "supports_priority",
   "requires_call_signatures",
   "supports_media_resolution",
 ] as const;

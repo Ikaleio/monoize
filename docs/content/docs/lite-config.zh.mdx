@@ -520,6 +520,8 @@ api_key_env = "RELAY_KEY"
 | `tool_name_aliases` | 表 | 工具改名，左边是客户端的名字，右边是上游的 |
 | `requires_call_signatures` | 布尔 | 上游要求工具调用带签名 |
 | `supports_explicit_cache_breakpoints` | 布尔 | 上游支持显式缓存断点 |
+| `supports_tool_search` | 布尔 | Messages 客户端找到工具时，把工具定义加入 Responses 对话的当前位置。否则加入请求开头的工具列表，可能降低缓存命中率。 |
+| `supports_priority` | 布尔 | Messages 客户端开启快速模式时，向 Responses 上游请求优先处理。上游可能收取额外费用。 |
 
 输出和 Chat 格式：
 

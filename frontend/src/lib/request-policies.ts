@@ -172,6 +172,8 @@ export interface CapabilityPatch {
   rejects_forced_tool_choice_with_adaptive?: boolean;
   default_max_tokens?: number;
   supports_explicit_cache_breakpoints?: boolean;
+  supports_tool_search?: boolean;
+  supports_priority?: boolean;
   requires_call_signatures?: boolean;
   supports_media_resolution?: boolean;
   image_output?: boolean;
@@ -259,6 +261,8 @@ export interface ResolvedModelCapabilities extends CapabilityPatch {
   sampling: SamplingConstraints;
   rejects_forced_tool_choice_with_adaptive: boolean;
   supports_explicit_cache_breakpoints: boolean;
+  supports_tool_search: boolean;
+  supports_priority: boolean;
   requires_call_signatures: boolean;
   supports_media_resolution: boolean;
   image_output: boolean;

@@ -96,6 +96,8 @@ const HINTED_FIELDS: Record<string, true> = {
 
   chat_reasoning_details: true,
   supports_explicit_cache_breakpoints: true,
+  supports_tool_search: true,
+  supports_priority: true,
 };
 
 const CHAT_PATH_PLACEHOLDERS: Record<

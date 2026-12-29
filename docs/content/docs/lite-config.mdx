@@ -520,6 +520,8 @@ Messages and tools:
 | `tool_name_aliases` | table | Tool names to change, with the client's name on the left and the upstream's on the right |
 | `requires_call_signatures` | boolean | Whether the upstream requires signatures on tool calls |
 | `supports_explicit_cache_breakpoints` | boolean | Whether the upstream supports explicit cache breakpoints |
+| `supports_tool_search` | boolean | Add tools to the Responses conversation when the Messages client finds them. Otherwise, add them to the request’s tool list, which may reduce cache hits. |
+| `supports_priority` | boolean | Request priority processing on Responses when the Messages client asks for fast mode. The upstream may charge more. |
 
 Output and Chat format:
 
