@@ -16,6 +16,7 @@ use crate::urp::codec::images::Body;
 pub(super) enum Reply {
     Body(Value),
     Events(Box<EventReader>),
+    Opened(gate::Opened),
 }
 
 /// An upstream that took the request, with everything that its answer needs.
@@ -49,6 +50,7 @@ impl Call {
         slot: &mut AttemptSlot,
         attempts: &mut AttemptDriver,
         prepared: Prepared,
+        record: &dyn RequestRecord,
     ) -> Result<(Arrival, Reply), Failure> {
         let attempt = &mut slot.attempt;
         let Prepared {
@@ -92,6 +94,17 @@ impl Call {
         let tap = arrival.tap.clone();
         let sent = self.exchange(attempt, &mut arrival, &envelope, body, cached_prefix);
         let mut result = capture::during(tap, sent).await;
+        // A WebSocket accepts the create in a frame, not at the HTTP handshake. Keep the
+        // prepared history until that decision, for both streaming and whole downstreams.
+        if replay.is_some()
+            && arrival.turn.is_some()
+            && let Ok(reply) = result
+        {
+            result = self
+                .open_stream(attempt, &mut arrival, reply, record)
+                .await
+                .map(Reply::Opened);
+        }
         if let Err(failure) = &mut result
             && failure.rejects_reasoning
             && let Some(request) = replay
@@ -126,6 +139,12 @@ impl Call {
         let mut losses = urp::Losses::default();
         urp::compat::request::drop_reasoning(&mut request, &mut losses, |_| true);
         let (body, prefix) = self.encode(attempt, request, &mut losses)?;
+        if let Some(turn) = arrival.turn.take() {
+            turn.wait_feeders().await;
+            return self
+                .exchange(attempt, arrival, envelope, body, prefix)
+                .await;
+        }
         self.post(attempt, arrival, envelope, body, prefix.as_ref())
             .await
     }

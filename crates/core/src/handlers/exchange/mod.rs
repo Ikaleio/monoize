@@ -266,7 +266,9 @@ impl Exchange {
                 self.call
                     .prepare(&mut slot.attempt, request, Some(self.record.as_mut()));
             let prepared = Box::pin(prepared).await?;
-            let sent = self.call.send(slot, &mut self.attempts, prepared);
+            let sent = self
+                .call
+                .send(slot, &mut self.attempts, prepared, self.record.as_ref());
             let sent = Box::pin(sent).await;
             let refusal = sent.as_ref().err().filter(|failure| {
                 negotiable && self.call.commit.is_some() && failure.refuses_stream
@@ -376,25 +378,28 @@ impl Call {
         arrival: &mut Arrival,
         reply: Reply,
     ) -> Result<(Option<Response>, Meter), Failure> {
-        let read = match reply {
-            Reply::Body(body) => arrival
-                .decode(attempt, body, self.mask)
-                .map(|response| (Meter::of(&response), Some(response))),
-            Reply::Events(mut reader) => match reader.collect(Vec::new()).await {
-                _ if reader.meter().is_cut && !reader.has_answer() => {
-                    Err(errors::client_gone().into())
-                }
-                _ if reader.meter().is_cut => Ok((reader.into_meter(), None)),
-                Ok(Ok(response)) => Ok((reader.into_meter(), Some(response))),
-                Ok(Err(error)) => Err(errors::reported_failure(
-                    &error,
-                    arrival.response,
-                    self.mask,
-                )),
-                Err(error) => Err(errors::broken_stream(error, arrival.response)),
-            },
+        let (mut reader, held) = match reply {
+            Reply::Body(body) => {
+                let read = arrival.decode(attempt, body, self.mask).map(|response| {
+                    let meter = Meter::of(&response);
+                    (Some(response), meter)
+                });
+                return self.settle_failure(attempt, arrival, read).await;
+            }
+            Reply::Events(reader) => (reader, Vec::new()),
+            Reply::Opened(opened) => (opened.reader, opened.held),
         };
-        let read = read.map(|(meter, response)| (response, meter));
+        let read = match reader.collect(held).await {
+            _ if reader.meter().is_cut && !reader.has_answer() => Err(errors::client_gone().into()),
+            _ if reader.meter().is_cut => Ok((None, reader.into_meter())),
+            Ok(Ok(response)) => Ok((Some(response), reader.into_meter())),
+            Ok(Err(error)) => Err(errors::reported_failure(
+                &error,
+                arrival.response,
+                self.mask,
+            )),
+            Err(error) => Err(errors::broken_stream(error, arrival.response)),
+        };
         self.settle_failure(attempt, arrival, read).await
     }
 
@@ -406,8 +411,8 @@ impl Call {
         reply: Reply,
         record: &dyn RequestRecord,
     ) -> Result<gate::Opened, Failure> {
-        let commit = self.commit.as_ref().expect("a stream has a commit");
         let reader = match reply {
+            Reply::Opened(opened) => return Ok(opened),
             Reply::Events(reader) => Ok(reader),
             Reply::Body(body) => arrival
                 .decode(attempt, body, self.mask)
@@ -421,10 +426,16 @@ impl Call {
             Ok(reader) => {
                 // Accepting the request is enough for the status line of HTTP. A socket only
                 // accepts with its first event.
-                if arrival.turn.is_none() {
+                if let Some(commit) = &self.commit
+                    && arrival.turn.is_none()
+                {
                     commit.accept(self.visible_headers(attempt, arrival));
                 }
-                let accept = || commit.accept(Vec::new());
+                let accept = || {
+                    if let Some(commit) = &self.commit {
+                        commit.accept(Vec::new());
+                    }
+                };
                 gate::open(self, reader, arrival.response, accept, record).await
             }
             Err(failure) => Err(failure),
@@ -445,6 +456,14 @@ impl Call {
         };
         if let Some(turn) = &arrival.turn {
             failure.is_final |= !self.may_move_on(turn, &failure.error);
+            // The socket feeder confirms that no output, usage or response ID preceded this
+            // create rejection. A later error with the same code is not safe to replay.
+            failure.rejects_reasoning = !failure.is_final
+                && failure.error.reported.as_deref().is_some_and(|error| {
+                    error.status == Some(400)
+                        && error.class.as_deref() == Some("invalid_request_error")
+                        && error.code.as_deref() == Some("invalid_encrypted_content")
+                });
         }
         failure.is_final |= socket::may_run(attempt, &failure.error);
         // Headers in the body of an error frame describe the failure better than those of the

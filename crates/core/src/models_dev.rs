@@ -266,6 +266,7 @@ pub fn official_variant<T>(
 /// `o` followed by an ASCII digit.
 const OFFICIAL_FAMILY_PROVIDERS: &[(&str, &str)] = &[
     ("gpt-", "openai"),
+    ("codex-", "openai"),
     ("text-embedding-", "openai"),
     ("voxtral-", "mistral"),
     ("wan", "alibaba"),
@@ -300,15 +301,14 @@ const OFFICIAL_FAMILY_PROVIDERS: &[(&str, &str)] = &[
 
 /// Maps a canonical (bare, lowercase) model ID to its official provider ID on
 /// models.dev per MP-Y8. Returns `None` for unrecognized families.
-fn official_provider_for_model(model_id: &str) -> Option<&'static str> {
-    let lower = model_id.to_ascii_lowercase();
+pub(crate) fn official_provider_for_model(model_id: &str) -> Option<&'static str> {
     // OpenAI o-series: "o" followed by a digit (o1, o3-pro, o4-mini, etc.)
-    if lower.starts_with('o') && lower.as_bytes().get(1).is_some_and(|b| b.is_ascii_digit()) {
+    if model_id.starts_with('o') && model_id.as_bytes().get(1).is_some_and(u8::is_ascii_digit) {
         return Some("openai");
     }
     OFFICIAL_FAMILY_PROVIDERS
         .iter()
-        .find(|(prefix, _)| lower.starts_with(prefix))
+        .find(|(prefix, _)| model_id.starts_with(prefix))
         .map(|(_, provider)| *provider)
 }
 

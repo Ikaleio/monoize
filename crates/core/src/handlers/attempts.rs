@@ -504,13 +504,14 @@ impl MonoizeAttempt {
                 [&self.runtime().global_capability_overrides, overrides],
                 self.channel_capability_patch.as_ref(),
             );
-            let family = resolution.parsed.family.as_str();
-            let native = match self.provider_type {
-                ProviderType::Responses => family == "gpt",
-                ProviderType::Messages => family.starts_with("claude-"),
-                ProviderType::Gemini => family == "gemini" || family.starts_with("gemini-"),
-                _ => false,
-            };
+            let vendor =
+                crate::models_dev::official_provider_for_model(&resolution.parsed.canonical);
+            let native = matches!(
+                (self.provider_type, vendor),
+                (ProviderType::Responses, Some("openai"))
+                    | (ProviderType::Messages, Some("anthropic"))
+                    | (ProviderType::Gemini, Some("google"))
+            );
             (resolution.capabilities, native)
         }))
     }
