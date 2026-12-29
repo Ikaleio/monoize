@@ -374,6 +374,12 @@ fn main() -> Result<()> {
                 window_id, event, ..
             } => match app.page.as_ref().filter(|p| p.window.id() == window_id) {
                 Some(_) if matches!(event, WindowEvent::CloseRequested) => app.close(),
+                Some(_)
+                    if matches!(event, WindowEvent::Focused(false)) && app.service.is_some() =>
+                {
+                    app.refresh_clients();
+                    Ok(())
+                }
                 Some(page) if matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_)) => {
                     app.frame = Frame::capture(&page.window).or(app.frame);
                     Ok(())

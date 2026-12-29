@@ -23,17 +23,15 @@ impl Tray {
                 "quit" => Action::Quit,
                 "settings" => Action::Settings,
                 "default" => Action::Switch(None),
-                key if key.starts_with("launch:") => {
-                    let Ok(client) = serde_json::from_str(&key["launch:".len()..]) else {
-                        return;
-                    };
-                    Action::Launch(client)
-                }
                 key => {
-                    let Some(name) = key.strip_prefix("profile:") else {
+                    if let Some(id) = key.strip_prefix("launch:") {
+                        let Ok(client) = id.parse() else { return };
+                        Action::Launch(client)
+                    } else if let Some(name) = key.strip_prefix("profile:") {
+                        Action::Switch(Some(name.into()))
+                    } else {
                         return;
-                    };
-                    Action::Switch(Some(name.into()))
+                    }
                 }
             };
             _ = proxy.send_event(action);
@@ -187,7 +185,7 @@ impl Labels {
         if !clients.is_empty() {
             let launch = tray_icon::menu::Submenu::new(self.launch, true);
             for (kind, name) in clients {
-                let id = format!("launch:{}", serde_json::to_string(kind)?);
+                let id = format!("launch:{}", kind.as_str());
                 launch.append(&MenuItem::with_id(id, name, true, None))?;
             }
             menu.append(&launch)?;

@@ -8,16 +8,10 @@ use std::process::Command;
 use tao::window::Window;
 
 fn id(client: ClientKind) -> Result<&'static str, Failure> {
-    Ok(match client {
-        ClientKind::ClaudeDesktop => return Err(Failure::other("This app has no CLI")),
-        ClientKind::ClaudeCode => "claude_code",
-        ClientKind::Codex => "codex",
-        ClientKind::Omp => "omp",
-        ClientKind::Pi => "pi",
-        ClientKind::Opencode => "opencode",
-        ClientKind::Fx => "fx",
-        ClientKind::Agy => "agy",
-    })
+    if client == ClientKind::ClaudeDesktop {
+        return Err(Failure::other("This app has no CLI"));
+    }
+    Ok(client.as_str())
 }
 
 pub fn copy(client: ClientKind) -> Result<String, Failure> {
@@ -157,7 +151,16 @@ fn open(dir: &Path, line: &str) -> anyhow::Result<()> {
 #[cfg(target_os = "linux")]
 fn open(dir: &Path, line: &str) -> anyhow::Result<()> {
     let script = script(dir, line)?;
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
+    let configured_shell = std::env::var("SHELL").ok();
+    let shell = configured_shell
+        .as_deref()
+        .filter(|shell| {
+            matches!(
+                Path::new(shell).file_name().and_then(|name| name.to_str()),
+                Some("sh" | "bash" | "zsh" | "ksh" | "dash")
+            )
+        })
+        .unwrap_or("/bin/sh");
     let login = format!("exec /bin/sh -c {}", quote(&script));
     let configured = std::env::var("TERMINAL").ok();
     for spec in [
@@ -182,7 +185,7 @@ fn open(dir: &Path, line: &str) -> anyhow::Result<()> {
         let result = Command::new(program)
             .args(args)
             .current_dir(dir)
-            .args([sep, &shell, "-ilc", &login])
+            .args([sep, shell, "-ilc", &login])
             .spawn();
         match result {
             Ok(mut child) => {

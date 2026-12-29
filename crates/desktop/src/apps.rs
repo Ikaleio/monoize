@@ -11,6 +11,7 @@ struct App {
     name: &'static str,
     bundle_id: &'static str,
     endpoint: &'static str,
+    env_prefix: &'static str,
 }
 
 pub async fn launch(client: ClientKind, app: ClientAppKind) -> Result<(), Failure> {
@@ -19,11 +20,19 @@ pub async fn launch(client: ClientKind, app: ClientAppKind) -> Result<(), Failur
             name: "Antigravity",
             bundle_id: "com.google.antigravity",
             endpoint: "/api/dashboard/clients/agy/launch?app=desktop",
+            env_prefix: "AGY_LLM_GATEWAY_",
         },
         (ClientKind::Agy, ClientAppKind::Ide) => App {
             name: "Antigravity IDE",
             bundle_id: "com.google.antigravity-ide",
             endpoint: "/api/dashboard/clients/agy/launch?app=ide",
+            env_prefix: "AGY_LLM_GATEWAY_",
+        },
+        (ClientKind::Kimi, ClientAppKind::Desktop) => App {
+            name: "Kimi Code",
+            bundle_id: "com.kimi.code.desktop",
+            endpoint: "/api/dashboard/clients/kimi/launch?app=desktop",
+            env_prefix: "KIMI_MODEL_",
         },
         _ => return Err(Failure::other("Unsupported application")),
     };
@@ -59,7 +68,7 @@ impl App {
             .ok_or_else(|| Failure::other(format!("Could not find {}.", self.name)))?;
         let env = NSMutableDictionary::<NSString, NSString>::new();
         for (key, value) in launch.env {
-            if !key.starts_with("AGY_LLM_GATEWAY_") {
+            if !key.starts_with(self.env_prefix) {
                 return Err(Failure::other("Unexpected launch setting"));
             }
             env.insert(&*NSString::from_str(&key), &NSString::from_str(&value));
