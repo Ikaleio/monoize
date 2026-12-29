@@ -189,7 +189,7 @@ pub(super) async fn build_attempts(
     };
     let mut attempts = Vec::new();
     for provider_index in ranked_providers {
-        collect_provider_attempts(state, &mut attempt_ctx, provider_index, &mut attempts).await;
+        collect_provider_attempts(state, &mut attempt_ctx, provider_index, &mut attempts);
     }
     if attempts.is_empty() {
         if attempt_ctx.missing_client_key && !attempt_ctx.static_match {
@@ -330,7 +330,7 @@ impl ChannelAttemptBuilder<'_> {
     }
 }
 
-async fn collect_provider_attempts(
+fn collect_provider_attempts(
     state: &Gateway,
     ctx: &mut ProviderAttemptContext<'_>,
     provider_index: usize,
@@ -370,15 +370,18 @@ async fn collect_provider_attempts(
             ctx.missing_client_key = passthrough_api_key.is_none();
             !ctx.missing_client_key
         });
-    let mut channels = filter_eligible_channels(
-        state,
-        supporting_channels,
-        provider.circuit_breaker_enabled,
-        provider
-            .per_model_circuit_break
-            .then_some(urp.model.as_str()),
-    )
-    .await;
+    let mut channels: Vec<_> =
+        if provider.circuit_breaker_enabled && surface != RouteSurface::RequiredSearch {
+            let healthy = healthy_channels(state);
+            let model = provider
+                .per_model_circuit_break
+                .then_some(urp.model.as_str());
+            supporting_channels
+                .filter(|channel| healthy(&channel.id, model))
+                .collect()
+        } else {
+            supporting_channels.collect()
+        };
     if channels.is_empty() {
         return;
     }
@@ -464,29 +467,17 @@ pub(crate) fn resolve_upstream_model(
         .unwrap_or_else(|| requested_model.to_string())
 }
 
-async fn filter_eligible_channels<'a>(
-    state: &Gateway,
-    channels: impl Iterator<Item = &'a MonoizeChannel>,
-    circuit_breaker_enabled: bool,
-    model: Option<&str>,
-) -> Vec<&'a MonoizeChannel> {
-    if !circuit_breaker_enabled {
-        return channels.collect();
-    }
+/// Share one health snapshot and timestamp across the candidate list.
+fn healthy_channels(state: &Gateway) -> impl Fn(&str, Option<&str>) -> bool + '_ {
     let health = state.lock_health();
     let now = now_ts();
-    let mut eligible = Vec::new();
-    for channel in channels {
-        let allowed = if let Some(model) = model {
-            channel_health_allows_routing(&health, &health_key(&channel.id, Some(model)), now)
-        } else {
-            channel_health_allows_routing(&health, &channel.id, now)
-        };
-        if allowed {
-            eligible.push(channel);
-        }
+    move |id, model| {
+        let scoped = model.map(|model| health_key(id, Some(model)));
+        health.get(scoped.as_deref().unwrap_or(id)).map_or_else(
+            || health.len() < crate::monoize_routing::channel_health_max_entries(),
+            |entry| !entry.is_unhealthy(now),
+        )
     }
-    eligible
 }
 
 fn attempt_health_model(attempt: &MonoizeAttempt) -> Option<&str> {
@@ -496,27 +487,16 @@ fn attempt_health_model(attempt: &MonoizeAttempt) -> Option<&str> {
 }
 
 pub(super) async fn is_attempt_channel_healthy(state: &Gateway, attempt: &MonoizeAttempt) -> bool {
-    if !attempt.circuit_breaker_enabled {
-        return true;
-    }
-    let health = state.lock_health();
-    let now = now_ts();
-    if let Some(model) = attempt_health_model(attempt) {
-        channel_health_allows_routing(&health, &health_key(&attempt.channel_id, Some(model)), now)
-    } else {
-        channel_health_allows_routing(&health, &attempt.channel_id, now)
-    }
+    !attempt.circuit_breaker_enabled
+        || healthy_channels(state)(&attempt.channel_id, attempt_health_model(attempt))
 }
 
-fn channel_health_allows_routing(
-    health: &HashMap<String, ChannelHealthState>,
-    key: &str,
-    now: i64,
-) -> bool {
-    health.get(key).map_or_else(
-        || health.len() < crate::monoize_routing::channel_health_max_entries(),
-        |entry| !entry.is_unhealthy(now),
-    )
+pub(super) fn retain_healthy_attempts(state: &Gateway, attempts: &mut Vec<MonoizeAttempt>) {
+    let healthy = healthy_channels(state);
+    attempts.retain(|attempt| {
+        !attempt.circuit_breaker_enabled
+            || healthy(&attempt.channel_id, attempt_health_model(attempt))
+    });
 }
 
 fn weighted_shuffle_channels(channels: &mut [&MonoizeChannel]) {

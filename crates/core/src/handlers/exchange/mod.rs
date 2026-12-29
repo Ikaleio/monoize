@@ -25,7 +25,7 @@ use crate::keyed_hash::Digest;
 use crate::monoize_routing::DisconnectMode;
 use crate::upstream::reader::{EventReader, Meter};
 use crate::upstream_websocket::{self as sockets, ResponsesWsTurn};
-use crate::urp::{Request, Response, Status, Transcript};
+use crate::urp::{Request, Response, Status, Transcript, compat::Searches};
 pub(in crate::handlers) use codecs::{decode_error, encode_error};
 pub(in crate::handlers) use commit::{
     Framing, Lifetime, OpenStream, StreamCommit, open_stream, stream_response, whole_response,
@@ -84,12 +84,13 @@ pub(in crate::handlers) struct Exchange {
 }
 
 fn admit_search(
-    request: &mut Request,
+    state: &Gateway,
+    searches: Searches<'_>,
     attempts: &mut Vec<MonoizeAttempt>,
     surface: RouteSurface,
-) -> AppResult<()> {
-    let counting = matches!(surface, RouteSurface::CountTokens);
-    urp::compat::admit_search(request, attempts, counting, |attempt| {
+) -> AppResult<bool> {
+    let required = surface == RouteSurface::RequiredSearch;
+    let selected = searches.select(attempts, required, |attempt| {
         let target = urp::Target {
             protocol: attempt.provider_type.wire()?,
             dialect: attempt.chat_dialect,
@@ -99,8 +100,16 @@ fn admit_search(
             attempt.upstream_model.as_str(),
             &attempt.runtime().protocol_tool_rules,
         ))
-    })
-    .map_err(AppError::from)
+    });
+    if required {
+        // A tripped channel still establishes capability. With no healthy routes left, let
+        // normal exhaustion report a temporary outage, not a permanent search refusal.
+        retain_healthy_attempts(state, attempts);
+        if attempts.is_empty() {
+            return Ok(true);
+        }
+    }
+    selected.map_err(AppError::from)
 }
 
 impl Exchange {
@@ -117,15 +126,16 @@ impl Exchange {
         let mut routing =
             build_routing_stub(&incoming.request, session.as_deref(), caller.max_multiplier);
         routing.responses_ws_policy = responses_ws_route_policy(caller.turn.as_ref());
-        let mut attempts = build_attempts(
-            &caller.state,
-            &routing,
-            &caller.auth,
-            RouteSurface::Generation,
-        )
-        .await?;
+        let searches = Searches::of(&incoming.request);
+        let surface = if searches.required(incoming.request.tool_choice.as_ref()) {
+            RouteSurface::RequiredSearch
+        } else {
+            RouteSurface::Generation
+        };
+        let mut attempts = build_attempts(&caller.state, &routing, &caller.auth, surface).await?;
         let sockets = SocketIdentity::of(&caller, session.as_deref(), &incoming.request, &attempts);
         attach_client_session_id(&mut attempts, session, Some(&incoming));
+        let keep_search = admit_search(&caller.state, searches, &mut attempts, surface)?;
         if let Some(turn) = &caller.turn
             && !socket::admit_turn(turn, &mut attempts)?
         {
@@ -136,11 +146,9 @@ impl Exchange {
         let history = responses_history::HistoryContext::new(&caller.state, &incoming, turn);
         let call = Call::new(caller, &mut incoming, sockets, commit).await;
         // Responses echoes the caller's declarations even when no channel can use a tool.
-        admit_search(
-            &mut incoming.request,
-            &mut attempts,
-            RouteSurface::Generation,
-        )?;
+        if !keep_search {
+            Searches::omit(&mut incoming.request, false);
+        }
         let warmup = call.turn.as_ref().is_some_and(|turn| turn.warmup);
         let record = call
             .state

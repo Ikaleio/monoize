@@ -74,11 +74,14 @@ pub(in crate::handlers) async fn count_tokens(
     .await?;
     attach_client_session_id(&mut attempts, session, Some(&incoming));
     bind_media_request_routes(&mut incoming.request, &mut attempts, caller.client)?;
-    admit_search(
-        &mut incoming.request,
+    if !admit_search(
+        &caller.state,
+        Searches::of(&incoming.request),
         &mut attempts,
         RouteSurface::CountTokens,
-    )?;
+    )? {
+        Searches::omit(&mut incoming.request, true);
+    }
     let call = Call::new(caller, &mut incoming, SocketIdentity::default(), None).await;
     let mut request = Some(incoming.request);
     let mut attempts = AttemptDriver::ignoring_channel_health(attempts);

@@ -6,6 +6,8 @@ use crate::urp::ChatDialect;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::handlers) enum RouteSurface {
     Generation,
+    /// Keep configured channels until the required search has been matched to a route.
+    RequiredSearch,
     /// `/v1/embeddings`, and `embedContent` of Gemini.
     Embeddings,
     /// A native input counter, never a generation request.
@@ -39,7 +41,7 @@ impl RouteSurface {
         (provider_type, _, responses): (ProviderType, Option<ChatDialect>, ResponsesOptions),
     ) -> bool {
         match self {
-            Self::Generation => !provider_type.is_decision_only(),
+            Self::Generation | Self::RequiredSearch => !provider_type.is_decision_only(),
             Self::Embeddings => matches!(
                 provider_type,
                 ProviderType::ChatCompletion

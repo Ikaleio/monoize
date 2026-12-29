@@ -14,4 +14,4 @@ pub mod tools;
 pub mod wire;
 
 pub use builtins::{ProtocolToolRuleSet, ProtocolToolRules, supports_web_search};
-pub(crate) use builtins::{admit_search, is_search};
+pub(crate) use builtins::{Searches, is_search};

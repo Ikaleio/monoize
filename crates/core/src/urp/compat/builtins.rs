@@ -192,7 +192,7 @@ pub(crate) fn is_search(tool: &Tool) -> bool {
 }
 
 #[derive(Default)]
-struct Searches<'a> {
+pub(crate) struct Searches<'a> {
     declarations: Vec<&'a Tool>,
     other_tools: bool,
 }
@@ -206,7 +206,7 @@ impl<'a> Searches<'a> {
         }
     }
 
-    fn of(request: &'a Request) -> Self {
+    pub(crate) fn of(request: &'a Request) -> Self {
         let mut found = Self::default();
         request.tools.iter().for_each(|tool| found.visit(tool));
         for node in request.input.iter() {
@@ -226,29 +226,32 @@ impl<'a> Searches<'a> {
         }
         found
     }
-}
 
-fn needs_search(request: &Request, searches: &Searches<'_>) -> bool {
-    // An auxiliary search request often uses auto. Without any other tool, a plain answer
-    // could then be mistaken for an actual lookup.
-    if !searches.other_tools {
-        return true;
-    }
-    let names_search = |reference: &ToolRef| {
-        matches!(
-            reference,
-            ToolRef::Builtin {
-                tool: BuiltinTool::WebSearch,
-                ..
-            }
-        )
-    };
-    match &request.tool_choice {
-        Some(ToolChoice::Tool { tool }) => names_search(tool),
-        Some(ToolChoice::Allowed { tools, .. }) => {
-            !tools.is_empty() && tools.iter().all(names_search)
+    pub(crate) fn required(&self, choice: Option<&ToolChoice>) -> bool {
+        if self.declarations.is_empty() {
+            return false;
         }
-        _ => false,
+        // An auxiliary search request often uses auto. Without any other tool, a plain answer
+        // could then be mistaken for an actual lookup.
+        if !self.other_tools {
+            return true;
+        }
+        let names_search = |reference: &ToolRef| {
+            matches!(
+                reference,
+                ToolRef::Builtin {
+                    tool: BuiltinTool::WebSearch,
+                    ..
+                }
+            )
+        };
+        match choice {
+            Some(ToolChoice::Tool { tool }) => names_search(tool),
+            Some(ToolChoice::Allowed { tools, .. }) => {
+                !tools.is_empty() && tools.iter().all(names_search)
+            }
+            _ => false,
+        }
     }
 }
 
@@ -299,40 +302,43 @@ fn unavailable() -> Refused {
     )
 }
 
-/// Decide once, not on the last attempt: otherwise even a cache-only tool on a request that
-/// never uses it would reverse channel priority and break affinity.
-pub(crate) fn admit_search<C>(
-    request: &mut Request,
-    candidates: &mut Vec<C>,
-    counting: bool,
-    route: impl Fn(&C) -> Option<(Target, &str, &ProtocolToolRules)>,
-) -> Result<(), Refused> {
-    let searches = Searches::of(request);
-    if searches.declarations.is_empty() {
-        return Ok(());
+impl Searches<'_> {
+    /// Select search-capable channels before the dispatch budget or socket warmup is decided.
+    /// Returns whether the original controls should be kept when forwarding the request.
+    pub(crate) fn select<C>(
+        &self,
+        candidates: &mut Vec<C>,
+        required: bool,
+        route: impl Fn(&C) -> Option<(Target, &str, &ProtocolToolRules)>,
+    ) -> Result<bool, Refused> {
+        if candidates.is_empty() || self.declarations.is_empty() {
+            return Ok(true);
+        }
+        // A remote gateway makes its own choice of channel.
+        let capable = |candidate: &C| {
+            route(candidate).is_none_or(|(target, model, rules)| {
+                self.declarations
+                    .iter()
+                    .all(|tool| can_search(tool, target, model, rules))
+            })
+        };
+        if candidates.iter().any(capable) {
+            // An incompatible channel must not consume the provider's dispatch budget.
+            candidates.retain(capable);
+            return Ok(true);
+        }
+        if required {
+            return Err(unavailable());
+        }
+        Ok(false)
     }
-    // A remote gateway makes its own choice of channel.
-    let capable = |candidate: &C| {
-        route(candidate).is_none_or(|(target, model, rules)| {
-            searches
-                .declarations
-                .iter()
-                .all(|tool| can_search(tool, target, model, rules))
-        })
-    };
-    if candidates.iter().any(capable) {
-        // An incompatible channel must not consume the provider's dispatch budget.
-        candidates.retain(capable);
-        return Ok(());
+
+    pub(crate) fn omit(request: &mut Request, counting: bool) {
+        retain(request, |tool, _| !is_search(tool));
+        let mut losses = Losses::default();
+        cleanup(request, &[BuiltinTool::WebSearch], &mut losses);
+        tracing::warn!(model = %request.model, ?losses, counting, "no channel supports the requested web search; omitted tool");
     }
-    if !counting && needs_search(request, &searches) {
-        return Err(unavailable());
-    }
-    retain(request, |tool, _| !is_search(tool));
-    let mut losses = Losses::default();
-    cleanup(request, &[BuiltinTool::WebSearch], &mut losses);
-    tracing::warn!(model = %request.model, ?losses, counting, "no channel supports the requested web search; omitted tool");
-    Ok(())
 }
 
 /// Removes the provider tools that do not reach the target, and what the choice says about them.
