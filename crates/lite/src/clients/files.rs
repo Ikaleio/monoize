@@ -88,7 +88,7 @@ pub(super) struct ClientFile {
 pub(super) fn read(path: &Path) -> Result<ClientFile, Error> {
     let path = resolve(path).map_err(|e| failure(path, e))?;
     if path.to_str().is_none() {
-        return Err(invalid(&format!(
+        return Err(invalid(format!(
             "Use a UTF-8 name for {} and its folders.",
             path.display()
         )));
@@ -167,7 +167,7 @@ pub(super) fn journal() -> Result<Journal, Error> {
     let Some(text) = contents(&path)? else {
         return Ok(Journal::default());
     };
-    serde_json::from_str(&text).map_err(|_| invalid(&format!(
+    serde_json::from_str(&text).map_err(|_| invalid(format!(
         "Cannot read {}. Fix the file or move it aside and restore the previous client settings manually.",path.display()
     )))
 }

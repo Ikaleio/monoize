@@ -50,11 +50,11 @@ impl Journal {
                 journal.records.insert(pending.client, pending.record);
             } else {
                 rollback(&pending.writes)?;
-                if !journal.records.contains_key(&pending.client) {
+                journal.records.entry(pending.client).or_insert_with(|| {
                     let mut record = pending.record;
                     record.files.clear();
-                    journal.records.insert(pending.client, record);
-                }
+                    record
+                });
             }
             files::save(&journal)?;
         }

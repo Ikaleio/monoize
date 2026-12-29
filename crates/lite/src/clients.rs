@@ -1,3 +1,4 @@
+mod agent;
 mod catalog;
 mod claude;
 mod codex;
@@ -5,6 +6,8 @@ mod detect;
 mod files;
 mod journal;
 mod keys;
+mod omp;
+mod pi;
 mod roles;
 mod settings;
 
@@ -33,7 +36,7 @@ struct Client {
     configure: fn(&mut Plan<'_>) -> Result<(), Error>,
 }
 
-const CLIENTS: &[Client] = &[claude::CLIENT, codex::CLIENT];
+const CLIENTS: &[Client] = &[claude::CLIENT, codex::CLIENT, omp::CLIENT, pi::CLIENT];
 
 pub(super) fn id(kind: ClientKind) -> String {
     serde_json::to_value(kind).unwrap().as_str().unwrap().into()

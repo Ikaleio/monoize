@@ -10,6 +10,7 @@ use toml_edit::{DocumentMut, Item, Table, TableLike};
 pub(super) enum Format {
     Json,
     Toml,
+    Yaml,
     Private,
 }
 
@@ -44,6 +45,7 @@ impl Format {
                     + 1;
                 invalid(format!("Fix the TOML at line {line}."))
             })?,
+            Self::Yaml => yaml_values(&text_or_empty(&source)?)?,
             Self::Private => return Ok(text.into()),
         };
         if !value.is_object() {
@@ -66,10 +68,61 @@ impl Format {
                 set_toml(doc.as_table_mut(), patch)?;
                 doc.to_string()
             }
+            Self::Yaml => {
+                let doc = text_or_empty(&text)?;
+                let root = doc.as_mapping().ok_or_else(malformed)?;
+                set_yaml(&root, patch)?;
+                doc.to_string()
+            }
             Self::Private => return Ok(patch.as_str().unwrap().to_owned()),
         };
         Ok(formatted(source, result))
     }
+}
+
+fn text_or_empty(text: &str) -> Result<yaml_edit::Document, Error> {
+    if text.trim().is_empty() {
+        return Ok(yaml_edit::Document::new_mapping());
+    }
+    text.parse()
+        .map_err(|_| invalid("Fix the YAML and try again."))
+}
+
+fn yaml_values(doc: &yaml_edit::Document) -> Result<Value, Error> {
+    let mut data = json!({});
+    if let Some(map) = doc.get_mapping("modelRoles") {
+        data["modelRoles"] = json!({});
+        for key in map.keys() {
+            let key = key.as_scalar().ok_or_else(malformed)?.as_string();
+            let value = map.get(key.as_str()).ok_or_else(malformed)?;
+            data["modelRoles"][key] = value
+                .as_scalar()
+                .map(|s| s.as_string())
+                .unwrap_or_else(|| value.to_string())
+                .into();
+        }
+    }
+    Ok(data)
+}
+
+fn set_yaml(map: &yaml_edit::Mapping, patch: &Value) -> Result<(), Error> {
+    for (key, value) in patch.as_object().ok_or_else(malformed)? {
+        let key = key.as_str();
+        if value.is_null() {
+            map.remove(key);
+        } else if let Some(text) = value.as_str() {
+            map.set(key, text);
+        } else if let Some(child) = map.get_mapping(key) {
+            set_yaml(&child, value)?;
+        } else if !map.contains_key(key) {
+            let child = yaml_edit::Mapping::new();
+            set_yaml(&child, value)?;
+            map.set(key, child);
+        } else {
+            return Err(malformed());
+        }
+    }
+    Ok(())
 }
 
 fn input(value: &Value) -> CstInputValue {
