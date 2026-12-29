@@ -236,7 +236,12 @@ forwarding = { allowed = ["provider"], blocked = ["metadata"] }
 | `downstream_wire` | 表 | — | 返回给客户端的格式，优先于全局设置 |
 | `transforms` | 表数组 | `[]` | 变换规则 |
 | `reasoning_envelope` | 布尔 | 用 `[inbound]` 的值 | 同上 |
+| `portable_reasoning` | 布尔 | `false` | 用原厂接口调用原厂模型时保留原始推理签名。Lite 给客户端创建的密钥默认开启。 |
 | `responses_ws_mode` | 字符串 | 用 `[inbound]` 的值 | 同上 |
+
+开启 `portable_reasoning` 后，通过 Monoize 开始的会话可以用客户端自己的账号接着聊，反过来也一样。代价是 Monoize 无法再分辨一段隐藏推理来自同一厂商的哪个模型。如果上游拒绝了旧推理，Monoize 会去掉它再试一次。换账号或厂商后，直接启动客户端仍可能打不开旧会话，尤其是 Codex。这时请通过 Monoize 重新打开。
+
+如果同时设置 `reasoning_envelope = false`，即使跨厂商也不标记来源模型，但仍会在上游拒绝旧推理时重试。
 
 `[inbound.gate]`：
 

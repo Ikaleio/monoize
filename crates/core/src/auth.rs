@@ -30,6 +30,8 @@ pub struct AuthResult {
     pub ip_whitelist: Vec<String>,
     pub sub_account_enabled: bool,
     pub reasoning_envelope_enabled: bool,
+    /// Preserve native signatures and recover from a rejected reasoning history.
+    pub portable_reasoning: bool,
     pub request_capture_mode: RequestCaptureMode,
     pub request_capture_retention: RequestCaptureRetention,
     pub responses_ws_mode: ResponsesWsMode,

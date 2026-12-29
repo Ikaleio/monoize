@@ -53,6 +53,7 @@ pub(crate) struct KeyConfig {
     pub downstream_wire: DownstreamWireOptions,
     pub transforms: Vec<TransformRuleConfig>,
     pub reasoning_envelope: Option<bool>,
+    pub portable_reasoning: bool,
     pub responses_ws_mode: Option<ResponsesWsMode>,
 }
 
@@ -115,6 +116,7 @@ impl KeyConfig {
             media_policy: self.media_policy.clone(),
             downstream_wire: self.downstream_wire.clone(),
             reasoning_envelope_enabled: self.reasoning_envelope.unwrap_or(reasoning),
+            portable_reasoning: self.portable_reasoning,
             responses_ws_mode: self.responses_ws_mode.unwrap_or(ws_mode),
             request_capture_mode: Default::default(),
             request_capture_retention: Default::default(),

@@ -236,7 +236,12 @@ The console lists short keys without a name. Changing one moves it to `[[inbound
 | `downstream_wire` | table | — | Format of replies to the client. Takes precedence over the global setting |
 | `transforms` | array of tables | `[]` | Transform rules |
 | `reasoning_envelope` | boolean | value in `[inbound]` | Same as above |
+| `portable_reasoning` | boolean | `false` | Keep the original reasoning signatures for a vendor’s own models on its native API. Lite enables this for keys it creates for clients. |
 | `responses_ws_mode` | string | value in `[inbound]` | Same as above |
+
+With `portable_reasoning = true`, you can start a session through Monoize and continue it with the client’s own account, or go the other way. Monoize can no longer tell which model from the same vendor produced a hidden thought. If the upstream rejects the saved reasoning, Monoize tries once without it. The plain client can still fail when you switch accounts or vendors, especially in Codex. In that case, reopen the session through Monoize.
+
+`reasoning_envelope = false` turns off model labels even across vendors. It does not turn off the retry.
 
 `[inbound.gate]`:
 

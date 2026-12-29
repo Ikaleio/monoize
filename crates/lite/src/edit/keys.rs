@@ -99,6 +99,7 @@ fn write(
         media_policy => Default::default(),
         downstream_wire => Default::default(),
         reasoning_envelope => None,
+        portable_reasoning => false,
         responses_ws_mode => None,
     );
     Ok(())

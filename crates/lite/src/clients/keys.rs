@@ -22,6 +22,7 @@ impl Lease {
     pub fn new(view: &View, client: &Client) -> (Self, KeyConfig) {
         let created = Timestamp::now();
         let mut key = edit::keys::issue(client.name.into(), created);
+        key.portable_reasoning = true;
         let search_links = (client.kind == ClientKind::Codex).then_some(true);
         key.downstream_wire.responses_search_links = search_links;
         let lease = Self {
@@ -91,6 +92,7 @@ impl Lease {
             name: self.name.clone(),
             enabled: true,
             created_at: Some(self.created),
+            portable_reasoning: true,
             redirects: self.roles.expected().cloned().collect(),
             ..Default::default()
         };
