@@ -10,6 +10,7 @@ mod media;
 mod reply;
 mod request;
 mod response;
+mod search;
 mod stream_decode;
 mod stream_encode;
 mod tools;

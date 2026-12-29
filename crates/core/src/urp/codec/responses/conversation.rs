@@ -20,10 +20,11 @@ pub(super) struct Conversation {
 
 /// `layout` is that of the request, or `None` for a request of another protocol.
 pub(super) fn write(
-    transcript: Transcript,
+    mut transcript: Transcript,
     layout: Option<&Layout>,
     losses: &mut Losses,
 ) -> Result<Conversation, Unsupported> {
+    super::search::join(&mut transcript.nodes);
     let native: Vec<bool> = transcript
         .nodes
         .iter()
@@ -72,6 +73,7 @@ pub(super) fn write_output(
     losses: &mut Losses,
 ) -> Result<Vec<Value>, Unsupported> {
     output.nodes = join_reasoning(output.nodes);
+    super::search::join(&mut output.nodes);
     let native: Vec<bool> = output
         .nodes
         .iter()

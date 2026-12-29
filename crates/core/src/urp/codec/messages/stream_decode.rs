@@ -260,6 +260,7 @@ impl StreamDecoder {
                 }
                 node
             });
+        let complete = complete.or_else(|| super::search::complete(self.assembly.node(node)));
         self.assembly.close(node, complete);
         Some(())
     }

@@ -81,6 +81,21 @@ pub(in crate::handlers) struct Exchange {
     attempts: AttemptDriver,
 }
 
+fn admit_search(request: &mut Request, attempts: &[MonoizeAttempt]) -> AppResult<()> {
+    let channels = attempts.iter().map(|attempt| {
+        let target = urp::Target {
+            protocol: attempt.provider_type.wire()?,
+            dialect: attempt.chat_dialect,
+        };
+        Some((
+            target,
+            attempt.upstream_model.as_str(),
+            &attempt.runtime().protocol_tool_rules,
+        ))
+    });
+    urp::compat::admit_search(request, channels).map_err(AppError::from)
+}
+
 impl Exchange {
     /// Finds the channels and admits the request. `None` for a warmup that no upstream can prepare:
     /// the connection of the client answers it alone, without a log entry or a charge.
@@ -110,6 +125,7 @@ impl Exchange {
             return Ok(None);
         }
         bind_media_request_routes(&mut incoming.request, &mut attempts, caller.client)?;
+        admit_search(&mut incoming.request, &attempts)?;
         let turn = caller.turn.as_ref();
         let history = responses_history::HistoryContext::new(&caller.state, &incoming, turn);
         let call = Call::new(caller, &mut incoming, sockets, commit).await;

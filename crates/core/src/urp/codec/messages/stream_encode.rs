@@ -144,8 +144,17 @@ impl StreamEncoder {
             | EventKind::Usage { .. }
             | EventKind::MessageStart { .. }
             | EventKind::MessageDone { .. } => {}
-            // Only another provider sends these late, and its sources have no form here.
-            EventKind::NodeAmend { .. } => {}
+            EventKind::NodeAmend { citations, .. } => {
+                if self
+                    .open
+                    .as_ref()
+                    .is_some_and(|open| open.track.shape == Shape::Text)
+                {
+                    for citation in citations.into_iter().filter_map(citations::write) {
+                        self.delta_frame("citations_delta", "citation", citation);
+                    }
+                }
+            }
         }
     }
 
@@ -222,7 +231,9 @@ impl StreamEncoder {
 
     /// Puts a node into the line for the wire.
     fn enqueue(&mut self, index: Option<u32>, mut node: Node, done: bool) {
-        self.seen.add(&node.kind);
+        if done || !matches!(node.kind, Kind::BuiltinCall(_)) {
+            self.seen.add(&node.kind);
+        }
         let carrier = carrier(&mut node).map(Track::carrier);
         let leads = matches!(node.kind, Kind::ToolCall(_));
         let continues = matches!(&node.kind, Kind::Reasoning(thought) if thought.continues);
@@ -267,6 +278,9 @@ impl StreamEncoder {
     }
 
     fn node_done(&mut self, index: u32, mut node: Node) {
+        if matches!(node.kind, Kind::BuiltinCall(_)) {
+            self.seen.add(&node.kind);
+        }
         let leads = matches!(node.kind, Kind::ToolCall(_));
         let carrier = carrier(&mut node).map(Track::carrier);
         if let Some(open) = &self.open
@@ -335,6 +349,12 @@ impl StreamEncoder {
 
     fn open(&mut self, mut track: Track) {
         let mut value = match (track.head.take(), track.shape) {
+            (Some(node), _) if super::search::translated(&node) => {
+                if let Some([call, result]) = super::search::blocks(node) {
+                    self.search_blocks(call, result);
+                }
+                return;
+            }
             (Some(node), _) => {
                 let side = Side::Client {
                     issuer: self.envelopes.then_some(&self.answered),
@@ -363,6 +383,37 @@ impl StreamEncoder {
             self.start_block(value, track, Some(text));
         } else {
             self.start_block(value, track, None);
+        }
+    }
+
+    fn search_blocks(&mut self, mut call: Value, result: Value) {
+        if let Some(open) = self.close()
+            && !open.done
+        {
+            self.waiting.push_front(open.paused());
+        }
+        let input = std::mem::replace(&mut call["input"], json!({}));
+        for (value, input) in [(call, Some(input)), (result, None)] {
+            let index = self.next_index;
+            self.next_index += 1;
+            self.frame(
+                "content_block_start",
+                Object::from_iter([
+                    ("index".into(), index.into()),
+                    ("content_block".into(), value),
+                ]),
+            );
+            if let Some(input) = input {
+                let delta = json!({"type":"input_json_delta", "partial_json":input.to_string()});
+                self.frame(
+                    DELTA,
+                    Object::from_iter([("index".into(), index.into()), ("delta".into(), delta)]),
+                );
+            }
+            self.frame(
+                "content_block_stop",
+                Object::from_iter([("index".into(), index.into())]),
+            );
         }
     }
 
@@ -530,6 +581,9 @@ impl StreamEncoder {
         let mut delta = Map::new();
         let usage = write_end(end, self.seen, &own, &mut delta, &mut self.losses);
         self.usage = usage.or(self.usage.take());
+        if layout.is_empty() {
+            super::search::count(self.seen.searches, &mut self.usage);
+        }
         let mut object = Map::new();
         if layout.is_empty() {
             let context = self.late.shift_remove("context_management");

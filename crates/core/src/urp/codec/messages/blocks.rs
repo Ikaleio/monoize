@@ -3,9 +3,9 @@
 use super::{ORIGIN, builtin_tool, citations, image, tools};
 use crate::media::scope;
 use crate::urp::{
-    BuiltinCall, BuiltinResult, Caller, Citation, Compaction, ConfigUpdate, Executor, FileScope,
-    Kind, Media, MediaUse, Medium, Node, OpaqueLevel, Reader, Reasoning, ReasoningText, Role, Slot,
-    Source, Spelling, Text, ToolCall, ToolResult, ToolStatus, ToolSyntax,
+    BuiltinCall, BuiltinResult, BuiltinTool, Caller, Citation, Compaction, ConfigUpdate, Executor,
+    FileScope, Kind, Media, MediaUse, Medium, Node, OpaqueLevel, Reader, Reasoning, ReasoningText,
+    Role, Slot, Source, Spelling, Text, ToolCall, ToolResult, ToolStatus, ToolSyntax,
     codec::media::base64,
     codec::value::{Parsed, filled, is_filled, json_text, sealed, string, token, truth},
     codec::{cache_control, opaque},
@@ -119,6 +119,7 @@ fn kind(name: &str, owner: &Role, reader: &mut Reader) -> Option<Kind> {
             detached: false,
         }),
         "server_tool_use" if assistant && has("name") => Kind::BuiltinCall(BuiltinCall {
+            search: super::search::read_input(reader),
             tool: builtin_tool(&reader.take_spelled("name", token)?),
             executor: Executor::Provider,
             call_id: reader.take("id", filled),
@@ -130,6 +131,7 @@ fn kind(name: &str, owner: &Role, reader: &mut Reader) -> Option<Kind> {
         }),
         "mcp_tool_use" if assistant && has("name") => Kind::BuiltinCall(BuiltinCall {
             tool: builtin_tool("mcp"),
+            search: None,
             executor: Executor::Provider,
             call_id: reader.take("id", filled),
             name: reader.take("name", filled),
@@ -153,13 +155,23 @@ fn kind(name: &str, owner: &Role, reader: &mut Reader) -> Option<Kind> {
                 ..ConfigUpdate::default()
             }))
         }
-        name if assistant && name.ends_with("_tool_result") => Kind::BuiltinResult(BuiltinResult {
-            tool: builtin_tool(name),
-            executor: Executor::Provider,
-            call_id: reader.take("tool_use_id", filled),
-            is_error: reader.take("is_error", truth).is_some(),
-            caller: caller(reader),
-        }),
+        name if assistant && name.ends_with("_tool_result") => {
+            let tool = builtin_tool(name);
+            let search = tool == BuiltinTool::WebSearch;
+            let failed = search && super::search::failed(reader.peek("content"));
+            Kind::BuiltinResult(BuiltinResult {
+                tool,
+                sources: if search {
+                    crate::urp::codec::search::sources(reader, "content", ORIGIN)
+                } else {
+                    Vec::new()
+                },
+                executor: Executor::Provider,
+                call_id: reader.take("tool_use_id", filled),
+                is_error: reader.take("is_error", truth).is_some() || failed,
+                caller: caller(reader),
+            })
+        }
         _ => return None,
     })
 }

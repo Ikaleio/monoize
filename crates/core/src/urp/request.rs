@@ -454,6 +454,11 @@ pub enum ToolSpec {
 /// Where a search tool looks, and how much it brings back.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SearchOptions {
+    /// False permits only cached results, never a live request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_web_access: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub indexed_web_access: Option<bool>,
     /// How much of the results goes into the context, which decides the price.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_size: Option<String>,

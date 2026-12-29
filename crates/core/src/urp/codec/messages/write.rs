@@ -56,8 +56,17 @@ pub(super) fn content(
     {
         return Ok(Some(Value::String(std::mem::take(text))));
     }
+    if matches!(side, Side::Provider) {
+        super::search::retain_signed(&mut nodes, losses);
+    }
     let mut blocks = Vec::with_capacity(nodes.len());
     for node in nodes {
+        if matches!(side, Side::Client { .. }) && super::search::translated(&node) {
+            if let Some(pair) = super::search::blocks(node) {
+                blocks.extend(pair);
+            }
+            continue;
+        }
         blocks.extend(block(node, side, losses)?);
     }
     Ok((!blocks.is_empty()).then_some(Value::Array(blocks)))
@@ -87,7 +96,12 @@ pub(super) fn block(
     let object = match kind {
         // The provider rejects an empty text block.
         Kind::Text(text) if !native && text.text.is_empty() => return Ok(None),
-        Kind::Text(text) => text_block(text, losses),
+        Kind::Text(mut text) => {
+            if matches!(side, Side::Provider) {
+                text.citations.retain(super::search::signed);
+            }
+            text_block(text, losses)
+        }
         Kind::Refusal(refusal) => text_block(
             Text {
                 text: refusal.text,
@@ -327,6 +341,7 @@ fn tool_result(
 fn builtin_call(call: BuiltinCall, layout: &Layout) -> Result<Object, Unsupported> {
     let BuiltinCall {
         tool,
+        search,
         executor: _,
         call_id,
         name,
@@ -346,7 +361,11 @@ fn builtin_call(call: BuiltinCall, layout: &Layout) -> Result<Object, Unsupporte
         object.put("name", token.unwrap_or(tool.as_str()));
     }
     object.put_some("id", call_id);
-    object.put_some("input", input(arguments, true)?);
+    if let Some(search) = search {
+        object.put_some("input", super::search::input(*search));
+    } else {
+        object.put_some("input", input(arguments, true)?);
+    }
     object.put_some("caller", write_caller(caller, true, layout));
     Ok(object)
 }
@@ -354,6 +373,7 @@ fn builtin_call(call: BuiltinCall, layout: &Layout) -> Result<Object, Unsupporte
 fn builtin_result(result: BuiltinResult, layout: &Layout) -> Object {
     let BuiltinResult {
         tool,
+        sources,
         executor: _,
         call_id,
         is_error,
@@ -365,7 +385,13 @@ fn builtin_result(result: BuiltinResult, layout: &Layout) -> Object {
         None => typed(&format!("{}_tool_result", tool.as_str())),
     };
     object.put_some("tool_use_id", call_id);
-    if is_error {
+    if !sources.is_empty() {
+        object.put(
+            "content",
+            crate::urp::codec::search::write_sources(sources, ORIGIN),
+        );
+    }
+    if is_error && (tool != BuiltinTool::WebSearch || layout.is_typed("is_error")) {
         object.put("is_error", true);
     }
     object.put_some("caller", write_caller(caller, true, layout));

@@ -66,8 +66,9 @@ pub(super) fn read_citations(
     candidate: &mut Reader,
     answer: &Answer<'_>,
     chunks: &mut Vec<Value>,
+    search: &mut Option<crate::urp::Node>,
 ) -> Vec<(u32, Citation)> {
-    let mut found = grounding::read(candidate, answer, chunks);
+    let mut found = grounding::read(candidate, answer, chunks, search);
     candidate.group(&candidate.name("citationMetadata"), |metadata| {
         metadata.list(&metadata.name("citationSources"), |source| {
             let (node, citation) = read_source(source, answer)?;
@@ -150,6 +151,7 @@ pub(super) struct Cited<'a> {
 /// Writes citations into a candidate. `layout` is how that one arrived.
 pub(super) fn write_citations(
     cited: Vec<Cited<'_>>,
+    searches: super::search::Searches,
     layout: Option<&Layout>,
     chunks: &mut Vec<Value>,
     candidate: &mut Object,
@@ -160,8 +162,8 @@ pub(super) fn write_citations(
         .partition(|cited| grounding::is_support(&cited.citation));
     let nested = |name: &'static str| layout.and_then(|layout| layout.nested(&layout.name(name)));
     let metadata = nested("groundingMetadata");
-    if !supports.is_empty() || metadata.is_some() {
-        let written = grounding::write(supports, metadata, chunks);
+    if !supports.is_empty() || metadata.is_some() || !searches.is_empty() {
+        let written = grounding::write(supports, metadata, chunks, searches);
         candidate.put("groundingMetadata", written);
     }
     let mut written = Vec::with_capacity(sources.len());

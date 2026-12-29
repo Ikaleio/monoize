@@ -1,8 +1,57 @@
 //! Search options, which Messages, Responses and Chat write almost alike.
 
-use super::value::{Object, Put, exactly, string, strings};
-use crate::urp::{Location, Reader, SearchOptions};
+use super::value::{Object, Put, exactly, filled, is_filled, sealed, string, strings};
+use crate::urp::{Location, Native, Protocol, Reader, SearchOptions, SearchSource, Slot, Spelling};
 use serde_json::{Map, Value};
+
+pub(super) fn sources(reader: &mut Reader, key: &str, origin: Protocol) -> Vec<SearchSource> {
+    reader
+        .list(key, |value| {
+            if !is_filled(value.get("url")) {
+                return Err(value);
+            }
+            let Value::Object(object) = value else {
+                return Err(value);
+            };
+            let mut source = Reader::new(object);
+            let encrypted = (origin == Protocol::Messages)
+                .then(|| source.take("encrypted_content", sealed(origin)))
+                .flatten();
+            let source = SearchSource {
+                url: source.take("url", filled).unwrap_or_default(),
+                title: source.take("title", string),
+                encrypted,
+                native: Some(Native::new(origin, source.finish())),
+            };
+            Ok((source, Slot::Typed(Spelling::Plain)))
+        })
+        .unwrap_or_default()
+}
+
+pub(super) fn write_sources(sources: Vec<SearchSource>, target: Protocol) -> Vec<Value> {
+    sources
+        .into_iter()
+        .map(|source| {
+            let layout = source.native.and_then(|native| native.into_layout(target));
+            let mut object = Map::new();
+            if layout.is_none() {
+                let kind = if target == Protocol::Messages {
+                    "web_search_result"
+                } else {
+                    "url"
+                };
+                object.put("type", kind);
+            }
+            if target == Protocol::Messages {
+                let sealed = source.encrypted.filter(|state| state.origin == target);
+                object.put_some("encrypted_content", sealed.map(|state| state.value));
+            }
+            object.put("url", source.url);
+            object.put_some("title", source.title);
+            Value::Object(layout.unwrap_or_default().fill(object))
+        })
+        .collect()
+}
 
 /// Reads `allowed_domains` and `blocked_domains`.
 pub(super) fn read_domains(reader: &mut Reader, options: &mut SearchOptions) {

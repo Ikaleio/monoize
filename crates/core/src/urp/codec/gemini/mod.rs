@@ -13,6 +13,7 @@ mod partial_args;
 mod parts;
 mod request;
 mod response;
+mod search;
 mod tools;
 mod usage;
 mod write;

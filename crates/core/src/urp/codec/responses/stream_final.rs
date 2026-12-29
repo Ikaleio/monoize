@@ -104,7 +104,7 @@ impl StreamEncoder {
             };
             let part = track.map_or(u64::MAX, |track| track.part);
             if let Some(track) = track.filter(|track| !track.native) {
-                if missing(&track.node, &mut node).is_none() {
+                if super::search::separate(&node) || missing(&track.node, &mut node).is_none() {
                     // The client got it as something else, such as a summary as a text.
                     node = track.node.clone();
                 }

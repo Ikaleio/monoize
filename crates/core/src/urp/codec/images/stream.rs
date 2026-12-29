@@ -188,6 +188,7 @@ fn call() -> Node {
         Role::Assistant,
         Kind::BuiltinCall(BuiltinCall {
             tool: BuiltinTool::ImageGeneration,
+            search: None,
             executor: Executor::Provider,
             call_id: None,
             name: None,

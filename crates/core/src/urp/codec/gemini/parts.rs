@@ -371,6 +371,7 @@ fn executable_code(reader: &mut Reader) -> Option<Kind> {
     reader.object(&reader.name("executableCode"), |code| {
         Kind::BuiltinCall(BuiltinCall {
             tool: BuiltinTool::CodeExecution,
+            search: None,
             executor: Executor::Provider,
             call_id: code.take("id", filled),
             name: None,
@@ -392,6 +393,7 @@ fn code_result(reader: &mut Reader) -> Option<Kind> {
         let outcome = result.take_spelled("outcome", token);
         Kind::BuiltinResult(BuiltinResult {
             tool: BuiltinTool::CodeExecution,
+            sources: Vec::new(),
             executor: Executor::Provider,
             call_id: result.take("id", filled),
             is_error: outcome.is_some_and(|outcome| is_failure(&outcome)),
@@ -406,6 +408,7 @@ fn builtin_call(reader: &mut Reader) -> Option<Kind> {
     reader.object(&name, |call| {
         Kind::BuiltinCall(BuiltinCall {
             tool: take_tool_type(call),
+            search: None,
             executor: Executor::Provider,
             call_id: call.take("id", filled),
             name: None,
@@ -423,6 +426,7 @@ fn builtin_result(reader: &mut Reader) -> Option<Kind> {
     reader.object(&name, |result| {
         Kind::BuiltinResult(BuiltinResult {
             tool: take_tool_type(result),
+            sources: Vec::new(),
             executor: Executor::Provider,
             call_id: result.take("id", filled),
             is_error: false,

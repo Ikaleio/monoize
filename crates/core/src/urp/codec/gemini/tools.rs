@@ -281,6 +281,7 @@ fn write_search(
         allowed_domains,
         mut blocked_domains,
         location,
+        ..
     } = options;
     // Only the endpoints of the enterprise platform accept the member.
     if native && !blocked_domains.is_empty() {

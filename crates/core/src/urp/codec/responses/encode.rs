@@ -229,6 +229,7 @@ pub(super) fn write(
     if !metadata.is_empty() {
         object.put("metadata", metadata);
     }
+    let sources = !native && tools.iter().any(crate::urp::compat::is_search);
     let tools = tools::write_all(tools, losses)?;
     let any = !tools.is_empty();
     if any {
@@ -246,7 +247,7 @@ pub(super) fn write(
         .as_ref()
         .is_some_and(|reasoning| reasoning.encrypted == Some(true));
     write_reasoning(reasoning, &layout, &mut object);
-    write_include(encrypted, logprobs, &layout, &mut object);
+    write_include(encrypted, logprobs, sources, &layout, &mut object);
     write_text(response_format, verbosity, &layout, &mut object);
     if native && let Some(session) = session {
         object.put("client_metadata", json!({"session_id": session}));
@@ -279,6 +280,7 @@ fn write_reasoning(reasoning: Option<ReasoningConfig>, layout: &Layout, object: 
 fn write_include(
     encrypted: bool,
     logprobs: Option<LogprobConfig>,
+    sources: bool,
     layout: &Layout,
     object: &mut Object,
 ) {
@@ -287,7 +289,11 @@ fn write_include(
         None => (false, None),
     };
     object.put_some("top_logprobs", top);
-    let wanted = [(ENCRYPTED, encrypted), (LOGPROBS, enabled)];
+    let wanted = [
+        (ENCRYPTED, encrypted),
+        (LOGPROBS, enabled),
+        ("web_search_call.action.sources", sources),
+    ];
     let mut names: Vec<&str> = layout
         .tokens("include")
         .filter(|name| wanted.contains(&(name, true)))

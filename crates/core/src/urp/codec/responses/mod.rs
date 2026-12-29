@@ -14,6 +14,7 @@ mod parts;
 mod repeats;
 mod request;
 mod response;
+mod search;
 mod stream_decode;
 mod stream_encode;
 mod stream_final;

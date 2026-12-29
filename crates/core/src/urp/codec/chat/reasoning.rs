@@ -189,6 +189,7 @@ fn detail_kind(reader: &mut Reader) -> Option<Kind> {
             let tool = reader.take_spelled("tool_name", token)?;
             Kind::BuiltinCall(BuiltinCall {
                 tool: builtin_tool(&tool),
+                search: None,
                 executor: Executor::Provider,
                 call_id: reader.take("tool_call_id", filled),
                 name: None,

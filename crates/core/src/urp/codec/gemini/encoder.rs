@@ -84,6 +84,7 @@ struct Batch {
     /// The last part only says that a thought started.
     blank: bool,
     citations: Vec<(u32, Citation)>,
+    searches: super::search::Searches,
     logprobs: Vec<TokenLogprob>,
     usage: Option<Usage>,
     end: Option<End>,
@@ -298,6 +299,9 @@ impl StreamEncoder {
         let Some(sent) = self.nodes.get_mut(&index) else {
             return Ok(());
         };
+        if batch.searches.take(&mut node.kind) {
+            return Ok(());
+        }
         let native = node.layout(ORIGIN).is_some();
         let signature = node.signature.take_if(|_| !native);
         match &mut node.kind {
@@ -408,13 +412,17 @@ impl StreamEncoder {
             last: _,
             blank: _,
             citations,
+            searches,
             logprobs,
             mut usage,
             end,
         } = batch;
         if layout.is_none() {
             self.usage = usage.take().or(self.usage.take());
-            let silent = parts.is_empty() && citations.is_empty() && logprobs.is_empty();
+            let silent = parts.is_empty()
+                && citations.is_empty()
+                && logprobs.is_empty()
+                && searches.is_empty();
             if silent && (end.is_none() || self.finished) {
                 return None;
             }
@@ -445,6 +453,7 @@ impl StreamEncoder {
         });
         annotations::write_citations(
             cited.collect(),
+            searches,
             own,
             &mut self.chunks,
             &mut candidate,

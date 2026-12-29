@@ -1,8 +1,9 @@
 //! Which provider tools an operator lets through, by their native type names.
 
+use super::request::Refused;
 use crate::urp::{
-    BuiltinTool, ChatDialect, ConfigUpdate, Kind, Losses, Owner, Protocol, Request, Target, Tool,
-    ToolChange, ToolChoice, ToolEntry, ToolRef, ToolSpec,
+    AllowedMode, BuiltinTool, ChatDialect, ConfigUpdate, Kind, Losses, Owner, Protocol, Request,
+    Target, Tool, ToolChange, ToolChoice, ToolEntry, ToolRef, ToolSpec,
 };
 use serde::{Deserialize, Serialize};
 
@@ -180,15 +181,114 @@ fn has_counterpart(kind: &BuiltinTool, target: Protocol) -> bool {
     }
 }
 
+pub(crate) fn is_search(tool: &Tool) -> bool {
+    matches!(
+        tool.spec,
+        ToolSpec::Builtin {
+            tool: BuiltinTool::WebSearch,
+            ..
+        }
+    )
+}
+
+fn needs_search(request: &Request) -> bool {
+    let names_search = |reference: &ToolRef| {
+        matches!(
+            reference,
+            ToolRef::Builtin {
+                tool: BuiltinTool::WebSearch,
+                ..
+            }
+        )
+    };
+    match &request.tool_choice {
+        Some(ToolChoice::Tool { tool }) => names_search(tool),
+        Some(ToolChoice::Required) => request.tools.iter().all(is_search),
+        Some(ToolChoice::Allowed {
+            mode: AllowedMode::Required,
+            tools,
+        }) => tools.iter().all(names_search),
+        _ => false,
+    }
+}
+
+/// Never turn a cache-only or index-only request into a live search, or a domain restriction
+/// into an unrestricted search. Only Responses can select a non-live source.
+fn can_search(tool: &Tool, target: Target, model: &str, rules: &ProtocolToolRules) -> bool {
+    let ToolSpec::Builtin {
+        tool: BuiltinTool::WebSearch,
+        origin,
+        search,
+        ..
+    } = &tool.spec
+    else {
+        return true;
+    };
+    if !rules.let_through(tool, &BuiltinTool::WebSearch, *origin, target.protocol) {
+        return false;
+    }
+    if target.protocol == *origin || target.protocol == Protocol::Responses {
+        return true;
+    }
+    if !supports_web_search(target, model) {
+        return false;
+    }
+    let Some(options) = search else { return true };
+    if options.external_web_access == Some(false) || options.indexed_web_access == Some(true) {
+        return false;
+    }
+    let domains = !options.allowed_domains.is_empty() || !options.blocked_domains.is_empty();
+    !domains || target.protocol == Protocol::Messages || target.dialect == ChatDialect::OpenRouter
+}
+
+fn unavailable() -> Refused {
+    Refused::incapable(
+        "unsupported_web_search",
+        "No hosted web search is available with the requested access and domain restrictions",
+    )
+}
+
+/// Decide once, not on the last attempt: otherwise even a cache-only tool on a request that
+/// never uses it would reverse channel priority and break affinity.
+pub(crate) fn admit_search<'a>(
+    request: &mut Request,
+    mut candidates: impl Iterator<Item = Option<(Target, &'a str, &'a ProtocolToolRules)>>,
+) -> Result<(), Refused> {
+    if !request.tools.iter().any(is_search) {
+        return Ok(());
+    }
+    // A remote gateway makes its own choice of channel.
+    if candidates.any(|candidate| {
+        candidate.is_none_or(|(target, model, rules)| {
+            request
+                .tools
+                .iter()
+                .all(|tool| can_search(tool, target, model, rules))
+        })
+    }) {
+        return Ok(());
+    }
+    if needs_search(request) {
+        return Err(unavailable());
+    }
+    request.tools.retain(|tool| !is_search(tool));
+    let mut losses = Losses::default();
+    cleanup(request, &[BuiltinTool::WebSearch], &mut losses);
+    tracing::warn!(model = %request.model, ?losses, "no channel supports the requested web search; omitted optional tool");
+    Ok(())
+}
+
 /// Removes the provider tools that do not reach the target, and what the choice says about them.
 pub(super) fn filter(
     request: &mut Request,
-    target: Protocol,
+    target: Target,
     rules: &ProtocolToolRules,
     losses: &mut Losses,
-) {
+) -> Result<(), Refused> {
     let mut filter = Filter {
         target,
+        model: &request.model,
+        unavailable: false,
         rules,
         gone: Vec::new(),
     };
@@ -210,11 +310,18 @@ pub(super) fn filter(
             ToolEntry::Enable(_) => true,
         });
     }
-    let gone = filter.gone;
+    if filter.unavailable {
+        return Err(unavailable());
+    }
+    cleanup(request, &filter.gone, losses);
+    Ok(())
+}
+
+fn cleanup(request: &mut Request, gone: &[BuiltinTool], losses: &mut Losses) {
     if gone.is_empty() {
         return;
     }
-    for kind in &gone {
+    for kind in gone {
         losses.add(Owner::Tool, None, kind.as_str());
     }
     let left = |kind: &BuiltinTool| {
@@ -236,7 +343,9 @@ pub(super) fn filter(
 }
 
 struct Filter<'a> {
-    target: Protocol,
+    target: Target,
+    model: &'a str,
+    unavailable: bool,
     rules: &'a ProtocolToolRules,
     gone: Vec<BuiltinTool>,
 }
@@ -258,7 +367,13 @@ impl Filter<'_> {
         else {
             return true;
         };
-        let keeps = self.rules.let_through(tool, kind, *origin, self.target);
+        if *kind == BuiltinTool::WebSearch {
+            self.unavailable |= !can_search(tool, self.target, self.model, self.rules);
+            return true;
+        }
+        let keeps = self
+            .rules
+            .let_through(tool, kind, *origin, self.target.protocol);
         if !keeps {
             self.gone.push(kind.clone());
         }

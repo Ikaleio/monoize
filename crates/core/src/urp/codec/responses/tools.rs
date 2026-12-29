@@ -103,6 +103,8 @@ fn custom_format(value: Value) -> Result<(CustomFormat, Slot), Value> {
 
 fn search_options(reader: &mut Reader) -> Option<Box<SearchOptions>> {
     let mut options = SearchOptions {
+        external_web_access: reader.take("external_web_access", boolean),
+        indexed_web_access: reader.take("indexed_web_access", boolean),
         context_size: reader.take("search_context_size", filled),
         location: search::read_location(reader),
         ..SearchOptions::default()
@@ -412,7 +414,9 @@ fn write(tool: Tool, losses: &mut Losses) -> Result<Option<Value>, Unsupported> 
             object
         }
     };
-    object.put_some("name", name);
+    if native || object.get("type").is_none_or(|kind| kind != "web_search") {
+        object.put_some("name", name);
+    }
     object.put_some("description", description);
     if !callers.is_empty() {
         let names = callers.into_iter().map(|caller| match caller {
@@ -428,11 +432,15 @@ fn write(tool: Tool, losses: &mut Losses) -> Result<Option<Value>, Unsupported> 
 
 fn write_search(options: SearchOptions, object: &mut Object) {
     let SearchOptions {
+        external_web_access,
+        indexed_web_access,
         context_size,
         allowed_domains,
         blocked_domains,
         location,
     } = options;
+    object.put_some("external_web_access", external_web_access);
+    object.put_some("indexed_web_access", indexed_web_access);
     object.put_some("search_context_size", context_size);
     object.put_some("user_location", location.map(search::write_location));
     let mut filters = Map::new();

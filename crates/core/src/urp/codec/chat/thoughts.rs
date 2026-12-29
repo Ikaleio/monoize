@@ -314,6 +314,7 @@ fn own_entry(
 pub(super) fn server_call(call: BuiltinCall, id: Option<String>, layout: Layout) -> Value {
     let BuiltinCall {
         tool,
+        search: _,
         // Only the provider runs these, and it reports nothing else about them.
         executor: _,
         call_id,

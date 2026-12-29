@@ -762,6 +762,7 @@ fn implied_thought(id: Option<String>) -> Told {
 fn implied_image(id: Option<String>) -> Told {
     let call = BuiltinCall {
         tool: BuiltinTool::ImageGeneration,
+        search: None,
         executor: Executor::Provider,
         call_id: None,
         name: None,

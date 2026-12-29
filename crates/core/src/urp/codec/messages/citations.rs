@@ -96,13 +96,12 @@ pub(super) fn write(citation: Citation) -> Option<Value> {
     let mut object = Map::new();
     match source {
         CitationSource::Opaque { origin, body } => return (origin == ORIGIN).then_some(body),
-        // The web form needs an `encrypted_index` that only its provider can issue.
-        CitationSource::Url { url, title } if native.is_some() => {
+        CitationSource::Url { url, title } => {
             object.put("type", WEB);
             object.put("url", url);
             object.put_some("title", title);
         }
-        CitationSource::Url { .. } | CitationSource::File { .. } => return None,
+        CitationSource::File { .. } => return None,
         CitationSource::Document {
             index,
             unit,
@@ -120,6 +119,8 @@ pub(super) fn write(citation: Citation) -> Option<Value> {
         }
     }
     object.put_some("cited_text", cited_text);
-    let layout = native.and_then(|native| native.into_layout(ORIGIN))?;
+    let layout = native
+        .and_then(|native| native.into_layout(ORIGIN))
+        .unwrap_or_default();
     Some(Value::Object(layout.fill(object)))
 }

@@ -10,8 +10,9 @@
 use super::ORIGIN;
 use super::annotations::{Answer, Cited, bytes_of, chars_of};
 use super::names::{ProtoNames, fill, snake_case};
+use super::search::{self, Searches};
 use crate::urp::{
-    Citation, CitationSource, Layout, Native, Protocol, Reader, Slot, Span, Spelling,
+    Citation, CitationSource, Layout, Native, Node, Protocol, Reader, Slot, Span, Spelling,
     codec::value::{Object, Put, filled, is_filled, string},
 };
 use serde_json::{Map, Value, json};
@@ -26,16 +27,18 @@ const KINDS: [(&str, &str); 4] = [
 ];
 
 /// Reads the supports that point into the answer. `chunks` holds those of earlier frames, and gets
-/// the new ones. A source that no support cites stays in the layout.
+/// the new ones. Uncited web results belong to the search that returned them.
 pub(super) fn read(
     candidate: &mut Reader,
     answer: &Answer<'_>,
     chunks: &mut Vec<Value>,
+    call: &mut Option<Node>,
 ) -> Vec<(u32, Citation)> {
     let mut found = Vec::new();
     candidate.group(&candidate.name("groundingMetadata"), |metadata| {
         let own = metadata.name("groundingChunks");
         let mut index = chunks.len();
+        let mut search = search::read(metadata);
         if let Some(Value::Array(list)) = metadata.peek(&own) {
             chunks.extend(list.iter().cloned());
         }
@@ -59,11 +62,18 @@ pub(super) fn read(
         });
         metadata.list(&own, |chunk| {
             index += 1;
+            if let Some(search) = &mut search
+                && let Some(source) = search::source(&chunk, index - 1)
+            {
+                search.sources.push(source);
+                return Ok(((), Slot::Typed(Spelling::Plain)));
+            }
             match cited.contains(&(index - 1)) {
                 true => Ok(((), Slot::Typed(Spelling::Plain))),
                 false => Err(chunk),
             }
         });
+        *call = search.map(search::node);
     });
     found
 }
@@ -236,9 +246,11 @@ pub(super) fn write(
     cited: Vec<Cited<'_>>,
     layout: Option<&Layout>,
     known: &mut Vec<Value>,
+    searches: Searches,
 ) -> Object {
     let mut supports: Vec<Support> = Vec::new();
-    let mut fresh: Vec<(Option<usize>, Value)> = Vec::new();
+    let mut fresh = searches.chunks;
+    fresh.retain(|(index, chunk)| find(known, *index, chunk).is_none());
     for cited in cited {
         let Some(Link { chunk, support }) = write_link(cited) else {
             continue;
@@ -283,6 +295,9 @@ pub(super) fn write(
     typed.extend(fresh.inspect(|chunk| known.push(chunk.clone())));
 
     let mut metadata = Map::new();
+    if !searches.queries.is_empty() {
+        metadata.put("webSearchQueries", searches.queries);
+    }
     if !typed.is_empty() {
         metadata.put("groundingChunks", typed);
     }

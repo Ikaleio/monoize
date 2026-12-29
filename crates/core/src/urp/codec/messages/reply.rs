@@ -41,7 +41,8 @@ pub fn encode_response(
     if written.is_some() || layout.get("content").is_none() || layout.is_typed("content") {
         object.put("content", written.unwrap_or_else(|| json!([])));
     }
-    let usage = write_end(end, seen, &layout, &mut object, losses);
+    let mut usage = write_end(end, seen, &layout, &mut object, losses);
+    super::search::count(seen.searches, &mut usage);
     if let Some(usage) = usage.or_else(|| layout.is_empty().then(Usage::default)) {
         object.put("usage", usage::write(usage, losses));
     }
@@ -128,12 +129,17 @@ pub(super) fn write_head(head: Head, model: String) -> (Object, Option<Layout>, 
 /// Content that decides the stop reason when the upstream names none that this protocol has.
 #[derive(Debug, Default, Clone, Copy)]
 pub(super) struct Seen {
+    pub searches: u64,
     called: bool,
     refused: bool,
 }
 
 impl Seen {
     pub fn add(&mut self, kind: &Kind) {
+        if matches!(kind, Kind::BuiltinCall(call) if call.search.as_ref().is_some_and(|search| search.status == Some(crate::urp::ToolStatus::Completed)))
+        {
+            self.searches += 1;
+        }
         self.called |= matches!(kind, Kind::ToolCall(_));
         self.refused |= matches!(kind, Kind::Refusal(_));
     }

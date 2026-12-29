@@ -89,7 +89,7 @@ pub fn prepare(
     if route.foreign_client {
         limit_sampling(request, caps, losses);
     }
-    builtins::filter(request, protocol, route.tool_rules, losses);
+    builtins::filter(request, route.target, route.tool_rules, losses)?;
     if let Some(wire) = caps.system_role_wire {
         conversation::name_system_role(&mut request.input.nodes, wire);
     }

@@ -67,7 +67,9 @@ impl ItemWriter<'_> {
             Kind::ToolCall(call) => tool_call(call, native),
             Kind::ToolResult(result) => self.tool_result(result, native, &layout)?,
             Kind::Media(media) => media::write_generated(*media, &layout)?,
-            Kind::BuiltinCall(call) if native => builtin_call(call, &layout)?,
+            Kind::BuiltinCall(call) if native || call.tool == BuiltinTool::WebSearch => {
+                builtin_call(call, &layout)?
+            }
             Kind::BuiltinResult(result) if native => builtin_result(result, &layout),
             Kind::BuiltinCall(BuiltinCall {
                 tool: BuiltinTool::ImageGeneration,
@@ -324,6 +326,7 @@ pub(super) fn identify(item: &mut Object) {
         "custom_tool_call" => "ctc",
         "custom_tool_call_output" => "ctco",
         "image_generation_call" => "ig",
+        "web_search_call" => "ws",
         "compaction" => "cmp",
         _ => "item",
     };
@@ -411,6 +414,7 @@ fn tool_call(call: ToolCall, native: bool) -> Object {
 fn builtin_call(call: BuiltinCall, layout: &Layout) -> Result<Object, Unsupported> {
     let BuiltinCall {
         tool,
+        search,
         // Another member of the item says it.
         executor: _,
         call_id,
@@ -425,7 +429,11 @@ fn builtin_call(call: BuiltinCall, layout: &Layout) -> Result<Object, Unsupporte
         Some(token) => typed(token),
         None => typed(&format!("{}_call", tool.as_str())),
     };
-    object.put_some("call_id", call_id);
+    if tool == BuiltinTool::WebSearch && layout.is_empty() {
+        object.put_some("id", call_id.map(|id| format!("ws_{id}")));
+    } else {
+        object.put_some("call_id", call_id);
+    }
     object.put_some(operation_member(&tool), name);
     object.put_some("server_label", server);
     match arguments {
@@ -434,9 +442,13 @@ fn builtin_call(call: BuiltinCall, layout: &Layout) -> Result<Object, Unsupporte
                 .map_err(|_| unsupported("a tool search with incomplete arguments"))?;
             object.put("arguments", arguments);
         }
+        _ if tool == BuiltinTool::WebSearch && layout.is_empty() => {}
         arguments => object.put_some("arguments", arguments),
     }
-    put_status(is_error, layout, &mut object);
+    match search {
+        Some(search) => super::search::write(*search, layout, &mut object),
+        None => put_status(is_error, layout, &mut object),
+    }
     object.put_some("caller", caller.map(write_caller));
     Ok(object)
 }
@@ -444,6 +456,7 @@ fn builtin_call(call: BuiltinCall, layout: &Layout) -> Result<Object, Unsupporte
 fn builtin_result(result: BuiltinResult, layout: &Layout) -> Object {
     let BuiltinResult {
         tool,
+        sources: _,
         executor: _,
         call_id,
         is_error,

@@ -99,9 +99,13 @@ fn write(citation: Citation) -> Option<Value> {
     let layout = native.and_then(|native| native.into_layout(ORIGIN));
     let mut object = match source {
         CitationSource::Opaque { origin, body } => return (origin == ORIGIN).then_some(body),
-        // A client marks the range in the answer, so a link without one is of no use to it.
-        CitationSource::Url { url, title } if layout.is_some() || answer.is_some() => {
+        CitationSource::Url { url, title } => {
             let mut object = typed("url_citation");
+            // A point marks a source for the block without attributing particular words to it.
+            if layout.is_none() && answer.is_none() {
+                object.put("start_index", 0);
+                object.put("end_index", 0);
+            }
             object.put("url", url);
             object.put_some("title", title);
             object
@@ -124,7 +128,7 @@ fn write(citation: Citation) -> Option<Value> {
             object.put_some("container_id", container_id);
             object
         }
-        CitationSource::Url { .. } | CitationSource::Document { .. } => return None,
+        CitationSource::Document { .. } => return None,
     };
     if let Some(Span { start, end }) = answer {
         object.put("start_index", start);

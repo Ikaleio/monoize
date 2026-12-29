@@ -229,7 +229,16 @@ impl StreamEncoder {
         let item = self.add_item(id, Body::Nodes(Vec::new()));
         self.track(index, node, item);
         let draws = type_of(&object) == "image_generation_call";
+        let searches = type_of(&object) == "web_search_call";
+        if searches {
+            object.put("status", "in_progress");
+            object.shift_remove("action");
+        }
         self.item_frame(events::ITEM_ADDED, item, object);
+        if searches {
+            self.node_frame("web_search_call.in_progress", index, Map::new());
+            self.node_frame("web_search_call.searching", index, Map::new());
+        }
         if draws {
             for step in ["in_progress", "generating"] {
                 self.node_frame(&format!("{}.{step}", events::DRAWING), index, Map::new());
@@ -298,6 +307,13 @@ impl StreamEncoder {
             .signature
             .take_if(|_| !matches!(node.kind, Kind::ToolCall(_)));
         let object = self.item_object(node)?;
+        if type_of(&object) == "web_search_call"
+            && object
+                .get("status")
+                .is_some_and(|status| status == "completed")
+        {
+            self.node_frame("web_search_call.completed", index, Map::new());
+        }
         self.items[item].done = true;
         self.item_frame(events::ITEM_DONE, item, object);
         if late.is_some() {

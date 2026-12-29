@@ -363,6 +363,7 @@ fn write(tool: Tool, losses: &mut Losses) -> Option<Value> {
                     allowed_domains,
                     blocked_domains,
                     location,
+                    ..
                 } = *options;
                 if context_size.is_some() {
                     lose("search.context_size");

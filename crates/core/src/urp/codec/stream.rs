@@ -98,6 +98,25 @@ impl Assembly {
         index
     }
 
+    /// A provider can report a completed search next to the text it grounded. Report it before
+    /// the parts in this frame without closing any text continued from a previous frame.
+    pub fn before_parts(&mut self, node: Node) -> u32 {
+        let start = self.events.iter().position(|event| {
+            matches!(
+                event.kind,
+                EventKind::NodeStart { .. }
+                    | EventKind::NodeDelta { .. }
+                    | EventKind::NodeAmend { .. }
+            )
+        });
+        let index = self.open(node);
+        self.close(index, None);
+        if let Some(start) = start {
+            self.events[start..].rotate_right(2);
+        }
+        index
+    }
+
     /// The node as it stands, for a decoder that has to compare or complete it.
     pub fn node(&self, index: u32) -> &Node {
         &self.nodes[index as usize].value

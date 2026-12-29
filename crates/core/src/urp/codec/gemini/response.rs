@@ -197,7 +197,8 @@ fn read_candidate(candidate: &mut Reader) -> Transcript {
             });
         }
     }
-    let citations = annotations::read_citations(candidate, &answer, &mut Vec::new());
+    let mut search = None;
+    let citations = annotations::read_citations(candidate, &answer, &mut Vec::new(), &mut search);
     let logprobs = annotations::read_logprobs(candidate, &answer);
     for (node, citation) in citations {
         if let Kind::Text(text) = &mut transcript.nodes[node as usize].kind {
@@ -208,6 +209,9 @@ fn read_candidate(candidate: &mut Reader) -> Transcript {
         if let Kind::Text(text) = &mut transcript.nodes[node as usize].kind {
             text.logprobs = scores;
         }
+    }
+    if let Some(node) = search {
+        transcript.nodes.insert(0, node.into());
     }
     transcript
 }
@@ -439,6 +443,7 @@ fn write_answer(
         nodes,
     } = output;
     let mut parts = Vec::with_capacity(nodes.len());
+    let mut searches = super::search::Searches::default();
     let mut texts: Vec<Written> = Vec::new();
     let mut logprobs: Vec<TokenLogprob> = Vec::new();
     let mut before = 0;
@@ -446,6 +451,9 @@ fn write_answer(
         issuer: client.issuer(client.model),
     };
     for (index, mut node) in (0..).zip(nodes.into_iter().map(Shared::into_inner)) {
+        if searches.take(&mut node.kind) {
+            continue;
+        }
         let length = match &mut node.kind {
             Kind::Text(text) => {
                 logprobs.append(&mut text.logprobs);
@@ -485,7 +493,7 @@ fn write_answer(
         })
     });
     let cited = cited.collect();
-    annotations::write_citations(cited, layout, &mut Vec::new(), candidate, losses);
+    annotations::write_citations(cited, searches, layout, &mut Vec::new(), candidate, losses);
     annotations::write_logprobs(&logprobs, layout, candidate);
     Ok(())
 }

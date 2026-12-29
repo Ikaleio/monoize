@@ -534,6 +534,7 @@ fn attach(call_id: Option<&str>, media: &mut [Value], response: &mut Object) {
 fn builtin_call(call: BuiltinCall, layout: &Layout) -> Result<Object, Unsupported> {
     let BuiltinCall {
         tool,
+        search: _,
         executor: _,
         call_id,
         // Members that a tool of this provider does not have.
@@ -563,6 +564,7 @@ fn tool_type<'a>(tool: &'a BuiltinTool, member: &'static str, layout: &'a Layout
 fn builtin_result(result: BuiltinResult, layout: &Layout) -> Object {
     let BuiltinResult {
         tool,
+        sources: _,
         executor: _,
         call_id,
         is_error,

@@ -288,7 +288,10 @@ impl StreamEncoder {
             Kind::Empty => return Ok(false),
             // The image follows, and the client sees until then that the model draws.
             Kind::BuiltinCall(call) if foreign => {
-                return Ok(call.tool == BuiltinTool::ImageGeneration);
+                return Ok(matches!(
+                    call.tool,
+                    BuiltinTool::ImageGeneration | BuiltinTool::WebSearch
+                ));
             }
             Kind::BuiltinResult(_) if foreign => return Ok(false),
             Kind::Opaque(opaque) if opaque.origin == ORIGIN => false,
@@ -347,7 +350,12 @@ impl StreamEncoder {
 
     pub(super) fn close(&mut self, index: u32, mut node: Node) -> Result<(), Unsupported> {
         let Some(track) = self.nodes.get(&index) else {
-            return self.close_compaction(index, node);
+            return match node.kind {
+                Kind::BuiltinResult(result) if result.tool == BuiltinTool::WebSearch => {
+                    self.search_result(result)
+                }
+                _ => self.close_compaction(index, node),
+            };
         };
         for delta in missing(&track.node, &mut node).unwrap_or_default() {
             self.delta(index, delta);
@@ -363,6 +371,10 @@ impl StreamEncoder {
         }
         let signature = node.signature.take_if(|_| parts::is_part(&track.node));
         let waits = matches!(node.kind, Kind::Reasoning(_)) && node.layout(ORIGIN).is_none();
+        if super::search::separate(&node) {
+            track.node = node;
+            return Ok(());
+        }
         track.is_done = true;
         track.node = node;
         if !matches!(self.items[item].body, Body::Message { .. }) {

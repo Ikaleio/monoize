@@ -311,6 +311,7 @@ pub(super) fn call_id_member(tool: &BuiltinTool) -> &'static str {
 
 fn builtin_call(name: &str, reader: &mut Reader) -> BuiltinCall {
     let tool = builtin_tool(name);
+    let search = (name == "web_search_call").then(|| super::search::read(reader));
     let local = reader
         .peek("environment")
         .is_some_and(|environment| environment.get("type").is_some_and(|kind| kind == "local"));
@@ -331,7 +332,11 @@ fn builtin_call(name: &str, reader: &mut Reader) -> BuiltinCall {
             }),
             _ => reader.take("arguments", string),
         },
-        is_error: reader.take("status", exactly("failed")).is_some(),
+        is_error: match &search {
+            Some(search) => search.status == Some(ToolStatus::Failed),
+            None => reader.take("status", exactly("failed")).is_some(),
+        },
+        search,
         caller: caller(reader),
         tool,
     }
@@ -345,6 +350,7 @@ fn builtin_result(name: &str, side: Side, reader: &mut Reader) -> BuiltinResult 
         _ => false,
     };
     BuiltinResult {
+        sources: Vec::new(),
         executor: executor(reader, runs_here),
         call_id: reader.take(call_id_member(&tool), filled),
         is_error: reader.take("status", exactly("failed")).is_some(),

@@ -403,11 +403,53 @@ pub enum Executor {
     Client,
 }
 
-/// Names a built-in call, so that filters, logs and billing need no native names. The payload
-/// has no meaning for another protocol and stays in the layout of the node.
+/// A provider search. The call owns inline results, or a separate result names its call id.
+#[derive(Debug, Clone, Default, PartialEq, Hash, Serialize, Deserialize)]
+pub struct WebSearch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<SearchAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<ToolStatus>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<SearchSource>,
+}
+
+#[derive(Debug, Clone, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchAction {
+    Search {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        queries: Vec<String>,
+    },
+    OpenPage {
+        url: String,
+    },
+    FindInPage {
+        url: String,
+        pattern: String,
+    },
+}
+
+/// A result need not be cited. A citation on a text node points to its URL.
+#[derive(Debug, Clone, PartialEq, Hash, Serialize, Deserialize)]
+pub struct SearchSource {
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encrypted: Option<Sealed>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native: Option<Native>,
+}
+
+/// Names a built-in call, so that filters, logs and billing need no native names.
 #[derive(Debug, Clone, PartialEq, Hash, Serialize, Deserialize)]
 pub struct BuiltinCall {
     pub tool: BuiltinTool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search: Option<Box<WebSearch>>,
     pub executor: Executor,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call_id: Option<String>,
@@ -431,6 +473,8 @@ pub struct BuiltinCall {
 #[derive(Debug, Clone, PartialEq, Hash, Serialize, Deserialize)]
 pub struct BuiltinResult {
     pub tool: BuiltinTool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<SearchSource>,
     pub executor: Executor,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call_id: Option<String>,
