@@ -56,6 +56,9 @@ pub enum ClientKind {
     Opencode,
     Fx,
     Agy,
+    Kimi,
+    Zcode,
+    Dsh,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
