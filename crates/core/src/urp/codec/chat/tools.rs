@@ -1,9 +1,10 @@
 //! Tool definitions and the tool choice.
 
-use super::{BREAKPOINT, CACHE_CONTROL, Form, ORIGIN, builtin_tool, marker};
+use super::{BREAKPOINT, CACHE_CONTROL, Form, ORIGIN, builtin_tool, marker, unsupported};
 use crate::urp::{
     AllowedMode, BuiltinTool, CacheBreakpoint, ChatDialect, CustomFormat, Layout, Losses, Native,
     Owner, Reader, SearchOptions, Slot, Spelling, Tool, ToolChoice, ToolRef, ToolSpec, ToolSyntax,
+    Unsupported,
     codec::value::{Object, Parsed, Put, boolean, filled, is_filled, json_schema, string, token},
     codec::{schema, search},
 };
@@ -291,7 +292,7 @@ pub(super) fn write_all(
     layout: &Layout,
     object: &mut Object,
     losses: &mut Losses,
-) {
+) -> Result<(), Unsupported> {
     let Selection {
         tools,
         choice,
@@ -319,6 +320,8 @@ pub(super) fn write_all(
             foreign && form.dialect != ChatDialect::OpenRouter && form.model.contains("-search");
         if search && (by_model || (!foreign && !has("type"))) {
             object.put(SEARCH, write_search(tool, losses));
+        } else if search && foreign && form.dialect != ChatDialect::OpenRouter {
+            return Err(unsupported("web search on this model"));
         } else if legacy {
             functions.push(write_function(tool, &form, losses));
         } else {
@@ -333,19 +336,20 @@ pub(super) fn write_all(
     }
     // Without tools, the provider rejects what a client of another protocol may say about them.
     if !any && layout.is_empty() {
-        return;
+        return Ok(());
     }
     object.put_some("parallel_tool_calls", parallel);
-    let Some(choice) = choice else { return };
+    let Some(choice) = choice else { return Ok(()) };
     if layout.is_typed("function_call") {
         object.put("function_call", write_legacy_choice(choice, losses));
-        return;
+        return Ok(());
     }
     let same = |name: &str| mode_of(name).as_ref() == Some(&choice);
     match layout.token("tool_choice", same) {
         Some(name) => object.put("tool_choice", name),
         None => object.put("tool_choice", write_choice(choice, losses)),
     }
+    Ok(())
 }
 
 /// Writes one definition, also for a message that adds tools. `None` for a tool that the upstream
