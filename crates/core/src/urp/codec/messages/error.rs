@@ -92,17 +92,46 @@ fn write_with_status(error: ApiError) -> (u16, Object) {
         Some(Reason::TooLong) => (400, "invalid_request_error".to_owned()),
         Some(Reason::Quota | Reason::RateLimit) => (429, "rate_limit_error".to_owned()),
         Some(Reason::Overload) => (529, "overloaded_error".to_owned()),
+        None if status == Some(503) => (529, "overloaded_error".to_owned()),
         None => (
             status.unwrap_or(BAD_GATEWAY),
             translate(class, code, status),
         ),
     };
     object.put("type", class);
-    object.put("message", message.unwrap_or_default());
+    let mut message = message.unwrap_or_default();
+    if reason == Some(Reason::TooLong) {
+        message = overflow(message);
+    }
+    object.put("message", message);
     if reason == Some(Reason::Quota) {
         object.put(DETAILS, details("enforced_spend_limit_reached"));
     }
     (status, object)
+}
+
+/// Messages clients use the excess to decide how far back to trim when even the summary
+/// request overflows. Never substitute a requested output budget for the actual input size.
+fn overflow(message: String) -> String {
+    use regex::Regex;
+    use std::sync::LazyLock;
+    static INPUT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)(?:input token count \(|messages resulted in |input has )([0-9]+)")
+            .unwrap()
+    });
+    static LIMIT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)(?:maximum number of tokens allowed \(|maximum context length is |maximum input token limit (?:of )?)([0-9]+)").unwrap()
+    });
+    if message.starts_with("prompt is too long") {
+        return message;
+    }
+    let number = |pattern: &Regex| pattern.captures(&message)?[1].parse::<u64>().ok();
+    match (number(&INPUT), number(&LIMIT)) {
+        (Some(input), Some(limit)) if input > limit => {
+            format!("prompt is too long: {input} tokens > {limit} maximum. {message}")
+        }
+        _ => format!("prompt is too long: {message}"),
+    }
 }
 
 fn translate(class: Option<String>, code: Option<String>, status: Option<u16>) -> String {

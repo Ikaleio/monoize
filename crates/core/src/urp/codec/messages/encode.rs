@@ -31,7 +31,7 @@ pub fn encode_request(
         .as_ref()
         .is_some_and(|native| native.origin() == ORIGIN);
     if !native {
-        adapt::fold_config_updates(&mut request, ORIGIN);
+        adapt::fold_config_updates(&mut request, ORIGIN, upstream, losses);
         adapt::settle_message_markers(&mut request.input, ORIGIN);
         let explicit = upstream.capabilities.supports_explicit_cache_breakpoints;
         adapt::translate_markers(&mut request, explicit.then_some(&MARKER_TTLS), losses);
@@ -98,6 +98,7 @@ fn write(
         cache,
         service,
         compaction,
+        context_edits,
         background,
         moderation,
         session,
@@ -177,6 +178,7 @@ fn write(
     write_history(history, &layout, &mut object, losses);
     write_fallback(fallback, &mut object);
     write_compaction(compaction, &mut object);
+    super::context::write(context_edits, &layout, &mut object);
     let mut body = layout.fill(object);
     body.extend(extra);
     Ok(Value::Object(body))

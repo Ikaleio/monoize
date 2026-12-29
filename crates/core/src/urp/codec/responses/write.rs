@@ -86,7 +86,9 @@ impl ItemWriter<'_> {
             }
             Kind::ConfigUpdate(update) => {
                 let mut object = tools::write_update(*update, &layout, self.losses)?;
-                if layout.is_typed("role") {
+                if !native {
+                    object.put("role", "developer");
+                } else if layout.is_typed("role") {
                     object.put("role", role.as_str());
                 }
                 object

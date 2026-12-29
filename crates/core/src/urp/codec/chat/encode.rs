@@ -22,7 +22,7 @@ pub fn encode_request(
     let origin = request.native.as_ref().map(|native| native.origin());
     let native = origin == Some(ORIGIN);
     if !native {
-        adapt::fold_config_updates(&mut request, ORIGIN);
+        adapt::fold_config_updates(&mut request, ORIGIN, upstream, losses);
         if upstream.dialect != ChatDialect::Vercel {
             adapt::settle_message_markers(&mut request.input, ORIGIN);
         }
@@ -101,6 +101,7 @@ fn write(
         cache,
         service,
         compaction,
+        context_edits: _, // Already applied to the input.
         background,
         moderation,
         session,
@@ -159,12 +160,7 @@ fn write(
         controls::write(reasoning, &layout, upstream, &mut object, losses)?;
     }
     write_modalities(output_modalities, native, &mut object);
-    if let Some(options) = image_generation {
-        let config = write_image_options(options, losses);
-        let known = !config.is_empty() || layout.is_typed("image_config");
-        let config = known.then_some(config);
-        put_known("image_config", config, routes, &mut object, losses);
-    }
+    write_image_config(image_generation, &layout, routes, &mut object, losses);
     object.put_some("audio", audio.map(write_audio));
     write_cache(cache, dialect, &layout, &mut object, losses);
     write_service(service, &layout, &mut object, losses);
@@ -185,6 +181,26 @@ fn write(
         body.extend(extra);
     }
     Ok(body)
+}
+
+fn write_image_config(
+    options: Option<ImageGenerationOptions>,
+    layout: &Layout,
+    routes: bool,
+    object: &mut Object,
+    losses: &mut Losses,
+) {
+    if let Some(options) = options {
+        let config = write_image_options(options, losses);
+        let known = !config.is_empty() || layout.is_typed("image_config");
+        put_known(
+            "image_config",
+            known.then_some(config),
+            routes,
+            object,
+            losses,
+        );
+    }
 }
 
 /// A client may send a single text instead of a list.

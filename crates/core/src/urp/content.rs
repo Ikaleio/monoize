@@ -506,6 +506,31 @@ pub struct ConfigUpdate {
     pub turn_only: bool,
 }
 
+impl ConfigUpdate {
+    /// A client-side search result enables one named tool at this position.
+    pub(crate) fn tool_reference(&self) -> Option<&str> {
+        let ToolChange::Edit { add, remove } = self.tools.as_ref()? else {
+            return None;
+        };
+        match add.as_slice() {
+            [
+                ToolEntry::Enable(ToolRef::Client {
+                    name,
+                    namespace: None,
+                    syntax: ToolSyntax::Function,
+                }),
+            ] if remove.is_empty()
+                && !self.turn_only
+                && self.reasoning.is_none()
+                && self.response_format.is_none() =>
+            {
+                Some(name)
+            }
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolChange {

@@ -72,6 +72,9 @@ pub struct Request {
     pub service: Service,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compaction: Option<Compact>,
+    /// History edits expressed in turns or calls, independent of the provider's tokenizer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub context_edits: Vec<ContextEdit>,
     /// The client collects the response later instead of waiting for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<bool>,
@@ -94,6 +97,29 @@ pub struct Request {
     pub extra: Map<String, Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native: Option<Native>,
+}
+
+/// Content to clear from the prompt, not the client's copy of the conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextEdit {
+    ClearThinking {
+        keep: Option<ThinkingHistory>,
+    },
+    ClearTools {
+        after_calls: u64,
+        keep: Option<u64>,
+        clear_inputs: Option<bool>,
+        exclude: Option<Vec<String>>,
+    },
+}
+
+/// Turns include the assistant turn in progress, even before its first thought.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThinkingHistory {
+    All,
+    Turns(u64),
 }
 
 impl Request {

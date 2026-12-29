@@ -15,6 +15,7 @@ pub fn builtin_capability_rules() -> Vec<ModelCapabilityRule> {
     let mut rules = Vec::new();
     messages_rules(&mut rules);
     gemini_rules(&mut rules);
+    responses_rules(&mut rules);
 
     for (protocol, dialect) in [
         (Protocol::ChatCompletion, Some(ChatDialect::OpenAi)),
@@ -91,6 +92,77 @@ fn rule(
         matcher,
         patch,
         description: None,
+    }
+}
+
+fn responses_rules(rules: &mut Vec<ModelCapabilityRule>) {
+    let mut add = |name, priority, matcher, patch| {
+        rules.push(rule(Protocol::Responses, name, priority, matcher, patch));
+    };
+    let gpt = |version| RuleMatcher {
+        family: Some("gpt".into()),
+        min_version: Some(version),
+        ..Default::default()
+    };
+    for (version, name, efforts) in [
+        ((5, 0), "gpt-5", &[Minimal, Low, Medium, High][..]),
+        ((5, 1), "gpt-5.1", &[Effort::None, Low, Medium, High]),
+        ((5, 2), "gpt-5.2", &[Effort::None, Low, Medium, High, XHigh]),
+        (
+            (5, 6),
+            "gpt-5.6",
+            &[Effort::None, Low, Medium, High, XHigh, Max],
+        ),
+    ] {
+        add(
+            name,
+            version.1 as i32,
+            gpt(version),
+            CapabilityPatch {
+                supported_efforts: Some(efforts.to_vec()),
+                ..Default::default()
+            },
+        );
+    }
+    add(
+        "gpt-5.4-tools",
+        0,
+        gpt((5, 4)),
+        CapabilityPatch {
+            supports_tool_search: Some(true),
+            supports_priority: Some(true),
+            ..Default::default()
+        },
+    );
+    add(
+        "daybreak-tools",
+        0,
+        RuleMatcher {
+            glob_pattern: Some("gpt-daybreak-*-latest".into()),
+            ..Default::default()
+        },
+        CapabilityPatch {
+            supports_tool_search: Some(true),
+            ..Default::default()
+        },
+    );
+    for (pattern, levels) in [
+        ("gpt-5.4-pro*", &[Medium, High, XHigh][..]),
+        ("gpt-5.5-pro*", &[Medium, High, XHigh]),
+        ("gpt-6*astra*", COMMON_REASONING_EFFORTS),
+    ] {
+        add(
+            pattern,
+            10,
+            RuleMatcher {
+                glob_pattern: Some(pattern.into()),
+                ..Default::default()
+            },
+            CapabilityPatch {
+                supported_efforts: Some(levels.to_vec()),
+                ..Default::default()
+            },
+        );
     }
 }
 
@@ -282,8 +354,47 @@ fn gemini_rules(rules: &mut Vec<ModelCapabilityRule>) {
         max_version_exclusive,
         ..Default::default()
     };
-    // Older APIs differ in media and tool support. Effort levels are
-    // protocol-wide and the upstream decides which ones a model accepts.
+    for (pattern, levels) in [
+        ("gemini-3-pro*", &[Low, High][..]),
+        ("gemini-3.1-pro*", &[Low, Medium, High]),
+        ("gemini-3*flash*", &[Minimal, Low, Medium, High]),
+        ("gemini-3.8-flash*", &[Low, Medium, High]),
+        ("gemini-3.1-flash-lite-image*", &[Minimal, High]),
+        ("gemini-4-carbon*", &[Low, Medium, High]),
+        ("gemini-4-neon*", &[Low, Medium, High, XHigh]),
+        ("gemini-4-hydrogen*", &[Low, Medium, High, XHigh]),
+        ("gemini-helium*", &[Minimal, Low, Medium, High, XHigh]),
+        ("gemini-nano-banana-*", &[Minimal, Medium, High]),
+    ] {
+        add(
+            pattern,
+            0,
+            matcher(pattern, None, None),
+            CapabilityPatch {
+                supported_efforts: Some(levels.to_vec()),
+                disabled_thinking_wire: Some(DisabledThinkingWire::Omit),
+                ..Default::default()
+            },
+        );
+    }
+    for (pattern, min, max) in [
+        ("gemini-2.5-flash*", 0, 24576),
+        ("gemini-2.5-pro*", 128, 32768),
+    ] {
+        add(
+            pattern,
+            0,
+            matcher(pattern, None, None),
+            CapabilityPatch {
+                reasoning_style: Some(ReasoningStyle::Budget),
+                supported_efforts: Some(Vec::new()),
+                budget_can_disable: Some(min == 0),
+                budget_min: Some(min),
+                budget_max: Some(max),
+                ..Default::default()
+            },
+        );
+    }
     for (name, matcher) in [
         ("legacy-media", matcher("gemini-*", None, Some((3, 0)))),
         ("gemma-media", matcher("gemma*", None, None)),
@@ -377,6 +488,8 @@ pub(super) fn protocol_baseline(
         rejects_forced_tool_choice_with_adaptive: false,
         default_max_tokens: None,
         supports_explicit_cache_breakpoints: false,
+        supports_tool_search: false,
+        supports_priority: false,
         requires_call_signatures: false,
         supports_media_resolution: false,
         image_output: false,

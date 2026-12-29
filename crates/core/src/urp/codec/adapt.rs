@@ -19,7 +19,26 @@ pub(super) fn is_native(transcript: &Transcript, node: &Node, protocol: Protocol
 
 /// Applies config updates of other protocols to the request itself, and removes their nodes. The
 /// model then has the final tools from the start of the conversation.
-pub(super) fn fold_config_updates(request: &mut Request, target: Protocol) {
+pub(super) fn fold_config_updates(
+    request: &mut Request,
+    target: Protocol,
+    upstream: &super::Upstream<'_>,
+    losses: &mut Losses,
+) {
+    super::context::apply(request);
+    let messages = request
+        .native
+        .as_ref()
+        .is_some_and(|n| n.origin() == Protocol::Messages);
+    let incremental =
+        messages && target == Protocol::Responses && upstream.capabilities.supports_tool_search;
+    fold_updates(request, target, incremental);
+    if messages {
+        super::deferred::load(request, incremental, losses);
+    }
+}
+
+fn fold_updates(request: &mut Request, target: Protocol, incremental: bool) {
     let nodes = &request.input.nodes;
     let foreign = |node: &Node| {
         matches!(node.kind, Kind::ConfigUpdate(_))
@@ -29,11 +48,17 @@ pub(super) fn fold_config_updates(request: &mut Request, target: Protocol) {
     if !request.input.iter().any(foreign) {
         return;
     }
+    // A later removal must win; additional_tools can add but cannot revoke a definition.
+    let append = incremental
+        && request.input.iter().all(|node| {
+            !matches!(&node.kind, Kind::ConfigUpdate(update)
+            if matches!(&update.tools, Some(ToolChange::Edit { remove, .. }) if !remove.is_empty()))
+        });
     let marks: Vec<bool> = request.input.iter().map(foreign).collect();
     let last_answer = nodes.iter().rposition(|node| node.role == Role::Assistant);
     let nodes = std::mem::take(&mut request.input.nodes);
     for (index, (node, mark)) in nodes.into_iter().zip(marks).enumerate() {
-        if !mark {
+        if !mark || (append && super::deferred::is_addition(&node)) {
             request.input.nodes.push(node);
             continue;
         }
@@ -156,6 +181,12 @@ pub(super) fn settle_message_markers(transcript: &mut Transcript, target: Protoc
             transcript.nodes[index].cache.get_or_insert(cache);
         }
     }
+}
+
+/// Called once, on the block or chunk that introduces the call. The client echoes this id on
+/// both the call and its result, including parallel calls to the same function.
+pub(super) fn client_call_id(id: Option<String>, native: bool) -> Option<String> {
+    id.or_else(|| (!native).then(|| format!("call_{}", uuid::Uuid::new_v4().simple())))
 }
 
 /// Gives each call an id that `valid` accepts, and its results the same one. The ids depend only on

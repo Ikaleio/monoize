@@ -479,9 +479,10 @@ pub(super) fn write_update(
         && matches!(&tools, Some(ToolChange::Edit { add, remove })
             if remove.is_empty() && add.iter().all(|entry| matches!(entry, ToolEntry::Define(_))));
     if added_only
-        && layout
-            .token("type", |kind| kind == "additional_tools")
-            .is_some()
+        && (layout.is_empty()
+            || layout
+                .token("type", |kind| kind == "additional_tools")
+                .is_some())
         && let Some(ToolChange::Edit { add, .. }) = tools
     {
         let mut object = typed("additional_tools");

@@ -1,6 +1,6 @@
 //! Reads a request.
 
-use super::{ORIGIN, blocks, tools};
+use super::{ORIGIN, blocks, context, tools};
 use crate::urp::{
     CachePlacement, Compact, ConfigUpdate, Effort, Fallback, FallbackModel, Kind, Message, Native,
     Node, Place, Reader, ReasoningConfig, ReasoningMode, Request, ResponseFormat, Role, Slot,
@@ -37,9 +37,9 @@ pub fn decode_request(body: Value) -> Result<Request, Malformed> {
         tool_choice,
         parallel_tool_calls,
         fallback: fallback(&mut reader),
-        compaction: compaction(&mut reader),
         ..Request::default()
     };
+    request.compaction = compaction(&mut reader, &mut request.context_edits);
     request.service.tier = reader.take_spelled("service_tier", |value| {
         token(value).map(|(name, spelling)| (Tier::read(ORIGIN, &name), spelling))
     });
@@ -219,7 +219,7 @@ fn fallback(reader: &mut Reader) -> Option<Fallback> {
 /// The type of the context edit that summarizes a long conversation.
 pub(super) const COMPACT_EDIT: &str = "compact_20260112";
 
-fn compaction(reader: &mut Reader) -> Option<Compact> {
+fn compaction(reader: &mut Reader, edits: &mut Vec<crate::urp::ContextEdit>) -> Option<Compact> {
     if reader
         .peek("compaction")
         .is_some_and(|value| value.get("type").is_some_and(|kind| kind == "summarize"))
@@ -231,18 +231,26 @@ fn compaction(reader: &mut Reader) -> Option<Compact> {
             }
         });
     }
-    let edits = reader
-        .group("context_management", |context| {
-            let mut seen = false;
-            context.list("edits", |edit| read_compact_edit(edit, &mut seen))
-        })
-        .flatten()?;
-    edits.into_iter().next()
+    let mut compact = None;
+    reader.group("context_management", |context| {
+        let _ = context.list("edits", |edit| {
+            if edit.get("type").is_some_and(|kind| kind == COMPACT_EDIT) {
+                let (action, slot) = read_compact_edit(edit, compact.is_some())?;
+                compact = Some(action);
+                Ok(((), slot))
+            } else {
+                let (action, slot) = context::read(edit)?;
+                edits.push(action);
+                Ok(((), slot))
+            }
+        });
+    });
+    compact
 }
 
-/// Reads the first compact edit. Any other edit stays in the layout.
-fn read_compact_edit(edit: Value, seen: &mut bool) -> Result<(Compact, Slot), Value> {
-    let readable = edit.get("type").is_some_and(|kind| kind == COMPACT_EDIT)
+/// Reads the first compact edit. A second one stays in the layout.
+fn read_compact_edit(edit: Value, seen: bool) -> Result<(Compact, Slot), Value> {
+    let readable = !seen
         && edit.get("trigger").is_none_or(|trigger| {
             trigger
                 .get("type")
@@ -250,9 +258,9 @@ fn read_compact_edit(edit: Value, seen: &mut bool) -> Result<(Compact, Slot), Va
                 && trigger.get("value").is_some_and(Value::is_u64)
         });
     match edit {
-        Value::Object(object) if readable && !std::mem::replace(seen, true) => {
+        Value::Object(object) if readable => {
             let mut edit = Reader::new(object);
-            let _ = edit.take("type", exactly(COMPACT_EDIT));
+            let _ = edit.take_spelled("type", token);
             let input_tokens = edit.object("trigger", |trigger| {
                 let _ = trigger.take("type", exactly("input_tokens"));
                 trigger.take("value", unsigned)

@@ -29,12 +29,13 @@ const NAMES: [(&str, Reason); 10] = [
 ];
 
 /// How Messages and Gemini say [`Reason::TooLong`], for which they have no code.
-const TOO_LONG: [&str; 5] = [
+const TOO_LONG: [&str; 6] = [
     "context window",
     "context length",
     "prompt is too long",
     "input is too long",
     "exceeds the maximum number of tokens",
+    "exceeds the maximum input token limit",
 ];
 
 impl Reason {
@@ -50,10 +51,9 @@ impl Reason {
             let refused = matches!(error.status, None | Some(400 | 413));
             (refused && TOO_LONG.iter().any(|text| message.contains(text))).then_some(Self::TooLong)
         };
-        match &error.code {
-            Some(_) => named(&error.code).or_else(|| named(&error.class)),
-            None => is_too_long().or_else(|| named(&error.class)),
-        }
+        named(&error.code)
+            .or_else(|| named(&error.class))
+            .or_else(is_too_long)
     }
 }
 

@@ -2,6 +2,7 @@
 
 mod blocks;
 mod citations;
+mod context;
 mod conversation;
 mod encode;
 mod error;
@@ -29,6 +30,24 @@ pub use stream_encode::StreamEncoder;
 use crate::urp::{BuiltinTool, Protocol};
 
 const ORIGIN: Protocol = Protocol::Messages;
+
+/// A Messages client needs an HTTP error rather than an error inside a successful response.
+pub(crate) fn response_error(response: &crate::urp::Response) -> Option<crate::urp::ApiError> {
+    use crate::urp::Kind;
+    if let Some(error) = reply::failure(&response.end) {
+        return Some(error);
+    }
+    let empty = response.output.iter().all(|node| match &node.kind {
+        Kind::Empty => true,
+        Kind::Text(text) => text.text.is_empty(),
+        _ => false,
+    });
+    if empty {
+        reply::missing_answer(&response.end)
+    } else {
+        None
+    }
+}
 
 pub(super) fn checkpoint(node: crate::urp::Node) -> Option<serde_json::Value> {
     write::block(

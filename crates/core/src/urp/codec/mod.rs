@@ -21,6 +21,8 @@
 
 mod adapt;
 pub mod chat;
+mod context;
+mod deferred;
 mod effort;
 mod failure;
 pub mod gemini;

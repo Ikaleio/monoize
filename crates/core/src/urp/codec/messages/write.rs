@@ -137,6 +137,14 @@ pub(super) fn block(
             losses.add(Owner::Node, None, tool.as_str());
             return Ok(None);
         }
+        Kind::ConfigUpdate(update) if role == Role::Tool => {
+            let name = update
+                .tool_reference()
+                .ok_or_else(|| unsupported("a tool reference"))?;
+            let mut object = typed("tool_reference");
+            object.put("tool_name", name);
+            object
+        }
         Kind::ConfigUpdate(update) => match update.tools {
             Some(change) => tools::write_change(change, losses)?,
             None => return Ok(None),
@@ -274,7 +282,10 @@ fn tool_use(call: ToolCall, native: bool, layout: &Layout) -> Result<Object, Uns
         return Err(unsupported("a tool call with free text"));
     }
     let mut object = typed("tool_use");
-    object.put_some("id", call_id);
+    object.put_some(
+        "id",
+        crate::urp::codec::adapt::client_call_id(call_id, native),
+    );
     object.put("name", name);
     object.put_some("input", input(arguments, native)?);
     object.put_some("toolset_name", namespace);

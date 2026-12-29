@@ -26,7 +26,7 @@ pub fn encode_request(
     // The provider finds the reusable part of a prompt by itself.
     adapt::translate_markers(&mut request, None, losses);
     if !native {
-        adapt::fold_config_updates(&mut request, ORIGIN);
+        adapt::fold_config_updates(&mut request, ORIGIN, upstream, losses);
         adapt::settle_message_markers(&mut request.input, ORIGIN);
         let nodes = std::mem::take(&mut request.input.nodes);
         request.input.nodes = adapt::join_reasoning(nodes);
@@ -73,6 +73,7 @@ fn write(
         cache,
         service,
         compaction,
+        context_edits: _, // Already applied to the input.
         background,
         moderation,
         session,

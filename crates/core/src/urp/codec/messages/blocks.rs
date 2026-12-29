@@ -148,6 +148,9 @@ fn kind(name: &str, owner: &Role, reader: &mut Reader) -> Option<Kind> {
             caller: None,
         }),
         "tool_result" if !assistant && has("tool_use_id") => tool_result(reader),
+        "tool_reference" if *owner == Role::Tool && has("tool_name") => {
+            tools::reference(reader.take("tool_name", filled)?)
+        }
         "compaction" if assistant => Kind::Compaction(Compaction {
             summary: reader.take("content", string),
             sealed: reader.take("encrypted_content", sealed(ORIGIN)),

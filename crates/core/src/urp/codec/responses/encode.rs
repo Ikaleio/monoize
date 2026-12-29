@@ -6,9 +6,9 @@ use super::{ORIGIN, conversation, image_tool, tools, typed, unsupported};
 use crate::urp::{
     CachePlacement, Compact, Effort, Kind, Layout, LogprobConfig, Losses, Modality, Node, Owner,
     Protocol, ReasoningConfig, ReasoningMode, Request, ResponseFormat, Role, ServerHistory,
-    Service, Unsupported,
+    Service, Tier, Unsupported,
     capabilities::ReasoningStyle,
-    codec::effort::effort_for,
+    codec::effort::{effort_for, supported},
     codec::openai::{write_prompt_cache, write_reasoning_config, write_tier},
     codec::value::{Object, Put},
     codec::{Upstream, adapt},
@@ -27,7 +27,7 @@ pub fn encode_request(
         .as_ref()
         .is_some_and(|native| native.origin() == ORIGIN);
     if !native {
-        adapt::fold_config_updates(&mut request, ORIGIN);
+        adapt::fold_config_updates(&mut request, ORIGIN, upstream, losses);
         adapt::settle_message_markers(&mut request.input, ORIGIN);
         translate_cache(&mut request, upstream, losses);
         request.input.nodes = adapt::join_reasoning(std::mem::take(&mut request.input.nodes));
@@ -35,7 +35,17 @@ pub fn encode_request(
             return Err(unsupported(what));
         }
         image_tool::prepare(&mut request, losses)?;
-        translate_reasoning(&mut request, upstream);
+        translate_reasoning(&mut request, upstream, losses);
+        if upstream.capabilities.supports_priority
+            && request.service.speed.as_deref() == Some("fast")
+            && matches!(
+                request.service.tier,
+                None | Some(Tier::Auto | Tier::Priority)
+            )
+        {
+            request.service.tier = Some(Tier::Priority);
+            request.service.speed = None;
+        }
         // The client has no way to continue a stored response.
         request.history.store.get_or_insert(false);
     }
@@ -58,10 +68,25 @@ fn has_foreign_call_id(node: &Node) -> bool {
 /// Fits the cache options of another protocol to the lifetimes of this one and to the model.
 fn translate_cache(request: &mut Request, upstream: &Upstream<'_>, losses: &mut Losses) {
     let explicit = upstream.capabilities.supports_explicit_cache_breakpoints;
+    let messages = request
+        .native
+        .as_ref()
+        .is_some_and(|n| n.origin() == Protocol::Messages);
+    if messages
+        && request.cache.key.is_none()
+        && let Some(identity) = request.session.as_ref().or(request.user.as_ref())
+        && (request.cache.placement.is_some()
+            || request.tools.iter().any(|t| t.cache.is_some())
+            || request.input.iter().any(|n| n.cache.is_some()))
+    {
+        // Markers move and tools can be discovered on later turns. Neither should move the
+        // conversation to a different cache shard. A TTL in Messages is not a 24h opt-in.
+        let id = xxhash_rust::xxh3::xxh3_128(identity.as_bytes());
+        request.cache.key = Some(format!("mzpc_{id:032x}"));
+    }
     adapt::translate_markers(request, explicit.then_some(&MARKER_TTLS), losses);
     place_markers(request, losses);
-    let origin = request.native.as_ref().map(|native| native.origin());
-    if origin == Some(Protocol::Messages) && has_marker(request) {
+    if messages && explicit && has_marker(request) {
         // Messages caches only what the client marks. This provider would add its own markers.
         let placement = &mut request.cache.placement;
         placement.get_or_insert(CachePlacement::Explicit);
@@ -113,9 +138,12 @@ fn place_markers(request: &mut Request, losses: &mut Losses) {
 
 /// Turns budgets and switches of another protocol into an effort, and asks for the encrypted form
 /// of each thought, because the client brings the conversation back on its own.
-fn translate_reasoning(request: &mut Request, upstream: &Upstream<'_>) {
+fn translate_reasoning(request: &mut Request, upstream: &Upstream<'_>, losses: &mut Losses) {
     let caps = upstream.capabilities;
     if caps.reasoning_style == ReasoningStyle::Unsupported {
+        if request.reasoning.take().is_some() {
+            losses.add(Owner::Request, None, "reasoning");
+        }
         return;
     }
     let config = request.reasoning.get_or_insert_default();
@@ -124,15 +152,22 @@ fn translate_reasoning(request: &mut Request, upstream: &Upstream<'_>) {
         config.mode,
         Some(ReasoningMode::Enabled | ReasoningMode::Adaptive)
     );
-    if config.is_disabled() {
+    let disabled = config.is_disabled();
+    if disabled {
         config.effort = Some(Effort::None);
     } else if config.effort.is_none() {
         let tiers = caps.effort_budgets.as_ref().unwrap_or(upstream.budgets);
         config.effort = config.budget_tokens.map(|budget| effort_for(budget, tiers));
+        if switched && config.effort.is_none() && caps.supported_efforts.contains(&Effort::None) {
+            config.effort = Some(Effort::Medium);
+        }
+    }
+    if let Some(effort) = config.effort.take() {
+        config.effort = Some(supported(effort, &caps.supported_efforts));
     }
     let hidden = config.returned == Some(false) || config.display.as_deref() == Some("omitted");
     let shown = config.returned == Some(true) || config.display.is_some() || switched;
-    if config.summary.is_none() && shown && !hidden && !config.is_disabled() {
+    if config.summary.is_none() && shown && !hidden && !disabled {
         config.summary = Some("auto".to_owned());
     }
     // `standard` and `pro` name variants of a model, and the others only exist elsewhere.
@@ -179,6 +214,7 @@ pub(super) fn write(
         cache,
         service,
         compaction,
+        context_edits: _, // Already applied to the input.
         background,
         moderation,
         session,

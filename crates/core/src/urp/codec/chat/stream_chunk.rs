@@ -356,7 +356,7 @@ fn write_call(call: Call, layout: Option<&Layout>, native: bool) -> Value {
         _ => arguments,
     };
     if let Some((id, name)) = start {
-        object.put_some("id", id);
+        object.put_some("id", crate::urp::codec::adapt::client_call_id(id, native));
         if layout.is_none_or(|layout| layout.is_typed("type")) {
             object.put("type", member);
         }

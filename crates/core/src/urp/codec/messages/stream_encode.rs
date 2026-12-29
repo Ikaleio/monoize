@@ -595,6 +595,12 @@ impl StreamEncoder {
             return;
         }
         let layout = self.take_native("message_delta").unwrap_or_default();
+        if self.next_index == 0
+            && layout.is_empty()
+            && let Some(error) = super::reply::missing_answer(&end)
+        {
+            return self.error(error);
+        }
         let own = layout.nested("delta").cloned().unwrap_or_default();
         let mut delta = Map::new();
         let usage = write_end(end, self.seen, &own, &mut delta, &mut self.losses);

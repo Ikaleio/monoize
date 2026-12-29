@@ -240,11 +240,12 @@ impl Report {
 
     /// A node inside another node.
     fn part(&mut self, place: &str, node: &Node, role: &Role) {
-        let plain = matches!(node.kind, Kind::Text(_) | Kind::Media(_) | Kind::Opaque(_));
+        let plain = matches!(node.kind, Kind::Text(_) | Kind::Media(_) | Kind::Opaque(_))
+            || (*role == Role::Tool && matches!(node.kind, Kind::ConfigUpdate(_)));
         self.rule(
             plain,
             place,
-            "only text, media and opaque nodes can be a part",
+            "only text, media, tool references and opaque nodes can be a part",
         );
         self.rule(node.role == *role, place, "has another role than its owner");
         self.rule(
@@ -363,7 +364,8 @@ fn role_fits(node: &Node) -> bool {
         | Kind::ToolCall(_)
         | Kind::BuiltinCall(_)
         | Kind::Compaction(_) => *role == Role::Assistant,
-        Kind::ConfigUpdate(_) => !matches!(role, Role::Assistant | Role::Tool),
+        Kind::ConfigUpdate(update) if *role == Role::Tool => update.tool_reference().is_some(),
+        Kind::ConfigUpdate(_) => *role != Role::Assistant,
         Kind::Text(_) | Kind::Media(_) | Kind::Empty | Kind::Opaque(_) => true,
     }
 }

@@ -88,6 +88,10 @@ pub struct CapabilityPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supports_explicit_cache_breakpoints: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_tool_search: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_priority: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requires_call_signatures: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supports_media_resolution: Option<bool>,
@@ -161,6 +165,8 @@ macro_rules! apply_capability_scalars {
                 budget_can_disable,
                 rejects_forced_tool_choice_with_adaptive,
                 supports_explicit_cache_breakpoints,
+                supports_tool_search,
+                supports_priority,
                 requires_call_signatures,
                 supports_media_resolution,
                 image_output,
@@ -440,6 +446,10 @@ pub struct ResolvedModelCapabilities {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_max_tokens: Option<u64>,
     pub supports_explicit_cache_breakpoints: bool,
+    #[serde(default)]
+    pub supports_tool_search: bool,
+    #[serde(default)]
+    pub supports_priority: bool,
     pub requires_call_signatures: bool,
     pub supports_media_resolution: bool,
     pub image_output: bool,

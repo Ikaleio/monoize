@@ -3,14 +3,29 @@
 use super::write::unsupported;
 use super::{ORIGIN, builtin_tool};
 use crate::urp::{
-    AllowedMode, BuiltinTool, Layout, Losses, Native, Owner, Reader, SearchOptions, Slot, Spelling,
-    Tool, ToolCaller, ToolChange, ToolChoice, ToolEntry, ToolRef, ToolSpec, ToolSyntax,
-    Unsupported,
+    AllowedMode, BuiltinTool, ConfigUpdate, Kind, Layout, Losses, Native, Owner, Reader,
+    SearchOptions, Slot, Spelling, Tool, ToolCaller, ToolChange, ToolChoice, ToolEntry, ToolRef,
+    ToolSpec, ToolSyntax, Unsupported,
     codec::adapt::refers_to,
     codec::value::{Object, Parsed, Put, boolean, filled, is_filled, json_schema, string, token},
     codec::{cache_control, schema, search, write_cache_control},
 };
 use serde_json::{Map, Value, json};
+
+pub(super) fn reference(name: String) -> Kind {
+    let reference = ToolRef::Client {
+        name,
+        namespace: None,
+        syntax: ToolSyntax::Function,
+    };
+    Kind::ConfigUpdate(Box::new(ConfigUpdate {
+        tools: Some(ToolChange::Edit {
+            add: vec![ToolEntry::Enable(reference)],
+            remove: Vec::new(),
+        }),
+        ..ConfigUpdate::default()
+    }))
+}
 
 /// Messages calls a tool with a schema `custom`, or gives it no type.
 pub(super) fn read(value: Value) -> Parsed<Tool> {

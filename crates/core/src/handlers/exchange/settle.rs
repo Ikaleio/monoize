@@ -129,6 +129,12 @@ impl Call {
             }
             response
         };
+        if self.client == DownstreamProtocol::AnthropicMessages
+            && !self.client.is_same_family(attempt.provider_type)
+            && let Some(error) = urp::codec::messages::response_error(&response)
+        {
+            return Err(errors::reported_failure(&error, arrival.response, self.mask).error);
+        }
         if self.client == DownstreamProtocol::Images
             && let Some(error) = missing_image(&response)
         {

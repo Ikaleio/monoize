@@ -163,7 +163,7 @@ pub(super) fn write_input(
         medium,
         source,
         media_type,
-        filename,
+        mut filename,
         title,
         // The caller writes it as a text of its own.
         context: _,
@@ -210,6 +210,19 @@ pub(super) fn write_input(
                         true => media_type,
                         false => Some(known_type(media_type, &data, filename.as_deref())?),
                     };
+                    if !native
+                        && medium == Medium::Document
+                        && filename.is_none()
+                        && media_type.as_deref() == Some("application/pdf")
+                    {
+                        filename = Some(match title.as_ref() {
+                            Some(title) if title.to_ascii_lowercase().ends_with(".pdf") => {
+                                title.clone()
+                            }
+                            Some(title) => format!("{title}.pdf"),
+                            None => "document.pdf".to_owned(),
+                        });
+                    }
                     data_url(media_type.as_deref(), data)
                 }
             };

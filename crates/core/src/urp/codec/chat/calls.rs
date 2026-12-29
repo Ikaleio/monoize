@@ -130,7 +130,10 @@ pub(super) fn write(
     let empty = Layout::default();
     let inner = layout.nested(member).unwrap_or(&empty);
     let (call_id, body) = write_body(call, native, inner, losses);
-    object.put_some("id", call_id);
+    object.put_some(
+        "id",
+        crate::urp::codec::adapt::client_call_id(call_id, native),
+    );
     let known = |kind: &str| kind == member;
     if !native || layout.is_typed("type") {
         object.put("type", layout.token("type", known).unwrap_or(member));

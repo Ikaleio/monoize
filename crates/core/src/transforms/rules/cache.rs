@@ -498,7 +498,14 @@ impl PromptKey {
             // Markers move from turn to turn, and a layout only holds spelling.
             key.add(&(&node.role, &node.kind))?;
         }
+        let messages = request
+            .native
+            .as_ref()
+            .is_some_and(|n| n.origin() == Protocol::Messages);
         for tool in &request.tools {
+            if messages && tool.deferred == Some(true) {
+                continue;
+            }
             key.add(&(&tool.name, &tool.description, &tool.spec))?;
         }
         key.add(&request.response_format)?;
