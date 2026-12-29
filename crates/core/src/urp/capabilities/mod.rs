@@ -1,5 +1,6 @@
 mod builtin;
 mod chat_wire;
+mod discovery;
 mod normalize;
 mod resolve;
 mod rules;

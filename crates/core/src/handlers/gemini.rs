@@ -274,7 +274,7 @@ async fn get_models_inner(state: &Gateway, request: Request) -> AppResult<Respon
         .map(|tail| visible_model(&models, &parse_model(tail)?))
         .transpose()?;
     let selected = detail.map(std::slice::from_ref).unwrap_or(&models);
-    let profiles = model_discovery::profiles(state, selected.iter(), access).await?;
+    let profiles = model_discovery::generation(state, selected.iter(), access).await?;
     let mut descriptors = profiles
         .into_iter()
         .map(|(model, profile)| model_descriptor(&model.id, profile));
@@ -291,14 +291,14 @@ async fn get_models_inner(state: &Gateway, request: Request) -> AppResult<Respon
     .into_response())
 }
 
-fn model_descriptor(id: &str, profile: ModelProfile) -> Value {
+fn model_descriptor(id: &str, profile: model_discovery::Generation) -> Value {
     let mut model = json!({
         "name": format!("models/{id}"),
         "displayName": id,
         "supportedGenerationMethods": ["generateContent", "streamGenerateContent", "countTokens"],
     });
-    if let Some(levels) = profile.reasoning_levels {
-        model["thinking"] = json!(!levels.is_empty());
+    if let Some(thinking) = profile.thinking {
+        model["thinking"] = json!(thinking);
     }
     if let Some(limit) = profile.input_limit {
         model["inputTokenLimit"] = json!(limit);

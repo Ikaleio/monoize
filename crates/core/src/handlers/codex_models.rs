@@ -190,9 +190,6 @@ fn codex_model_descriptor(model_id: &str, priority: usize, profile: &ModelProfil
         modalities.push("image");
     }
     let native = profile.protocol == Some(ProviderType::Responses);
-    if native && profile.canonical == "gpt-6.3-astra" {
-        modalities.push("audio");
-    }
     let mut descriptor = json!({
         "slug": model_id,
         "display_name": model_id,
@@ -207,7 +204,7 @@ fn codex_model_descriptor(model_id: &str, priority: usize, profile: &ModelProfil
         "service_tiers": tiers,
         "supports_reasoning_summary_parameter": supports_reasoning,
         "default_reasoning_summary": if supports_reasoning { "auto" } else { "none" },
-        "support_verbosity": native && (profile.canonical.starts_with("gpt-5") || profile.canonical.starts_with("gpt-6")),
+        "support_verbosity": profile.verbosity,
         "apply_patch_tool_type": "freeform",
         "web_search_tool_type": if native && profile.original_detail { "text_and_image" } else { "text" },
         "truncation_policy": {

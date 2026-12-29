@@ -9,8 +9,7 @@ use crate::monoize_routing::{
 use crate::urp::{
     Effort,
     capabilities::{
-        COMMON_REASONING_EFFORTS, CapabilityCatalog, ParsedModelId, ReasoningStyle,
-        ResolvedModelCapabilities,
+        COMMON_REASONING_EFFORTS, CapabilityResolution, ReasoningStyle, ResolvedModelCapabilities,
     },
 };
 
@@ -34,6 +33,7 @@ pub struct ModelProfile {
     pub(crate) tool_search: Option<bool>,
     pub(crate) priority: Option<bool>,
     pub(crate) original_detail: bool,
+    pub(crate) verbosity: bool,
     pub(crate) restrict_efforts: bool,
     /// An empty list means that the model does not support reasoning levels.
     pub reasoning_levels: Option<Vec<Effort>>,
@@ -84,10 +84,13 @@ pub async fn model_profile(
             ..Default::default()
         };
         apply_configured_model_redirects_to_model(&state, &mut request.model, &mut auth, None);
-        if !auth.allows_model(&request.model) || !routes.contains_model(&request.model) {
+        if !auth.allows_model(&request.model) {
             return Err(model_not_found());
         }
         resolve_model_suffix(&state, &mut request).await?;
+        if !routes.contains_model(&request.model) {
+            return Err(model_not_found());
+        }
         explicit = VisibleModel {
             id: Arc::from(id),
             target: Arc::from(request.model),
@@ -121,6 +124,68 @@ pub(super) async fn profiles<'a>(
     selected: impl ExactSizeIterator<Item = &'a VisibleModel>,
     ctx: Access,
 ) -> AppResult<Vec<(&'a VisibleModel, ModelProfile)>> {
+    project(
+        state,
+        selected,
+        ctx,
+        |route, resolution, image_output| route.describe(state, resolution, image_output),
+        ModelProfile::apply_limits,
+    )
+    .await
+}
+
+/// Gemini lists do not need a tool profile, wire transport or a list of effort levels.
+#[derive(Default)]
+pub(super) struct Generation {
+    pub input_limit: Option<i64>,
+    pub output_limit: Option<i64>,
+    pub thinking: Option<bool>,
+}
+
+pub(super) async fn generation<'a>(
+    state: &Gateway,
+    selected: impl ExactSizeIterator<Item = &'a VisibleModel>,
+    ctx: Access,
+) -> AppResult<Vec<(&'a VisibleModel, Generation)>> {
+    project(
+        state,
+        selected,
+        ctx,
+        |route, resolution, _| {
+            let caps = resolution.capabilities;
+            let defaults = resolution.parsed.discovery();
+            Generation {
+                input_limit: defaults.input.or(defaults.context),
+                output_limit: caps
+                    .default_max_tokens
+                    .and_then(|n| i64::try_from(n).ok())
+                    .or(defaults.output),
+                thinking: (route.protocol != ProviderType::Urp)
+                    .then(|| !supported_efforts(&caps).is_empty()),
+            }
+        },
+        |generation, metadata| {
+            generation.input_limit = metadata
+                .max_input_tokens
+                .or(metadata.max_tokens)
+                .filter(|&n| n > 0)
+                .or(generation.input_limit);
+            generation.output_limit = metadata
+                .max_output_tokens
+                .filter(|&n| n > 0)
+                .or(generation.output_limit);
+        },
+    )
+    .await
+}
+
+async fn project<'a, T: Default>(
+    state: &Gateway,
+    selected: impl ExactSizeIterator<Item = &'a VisibleModel>,
+    ctx: Access,
+    describe: impl Fn(Upstream<'_>, CapabilityResolution, Option<bool>) -> T,
+    apply_limits: impl Fn(&mut T, &ModelTokenLimits),
+) -> AppResult<Vec<(&'a VisibleModel, T)>> {
     let routing_catalog = request_catalog(state).await?;
     let capability_catalog = state
         .request_config()
@@ -167,10 +232,22 @@ pub(super) async fn profiles<'a>(
         let (upstream, profile) = match primary {
             Some(route) => {
                 let upstream = resolve_upstream_model(target, &route.channel.models[target]);
-                let profile = route.describe(state, capability_catalog, target, &upstream);
-                (Some(upstream), profile)
+                let patch = route.channel.model_capability_patch(target);
+                let resolution = capability_catalog.resolve_for_channel(
+                    route.protocol.wire(),
+                    route.dialect,
+                    &upstream,
+                    target,
+                    [
+                        &state.request_config().runtime.global_capability_overrides,
+                        &route.provider.capability_overrides,
+                    ],
+                    patch.as_ref(),
+                );
+                let profile = describe(route, resolution, patch.and_then(|p| p.image_output));
+                ((upstream != target).then_some(upstream), profile)
             }
-            None => (None, ModelProfile::default()),
+            None => (None, T::default()),
         };
         resolved.push((visible, upstream, profile));
     }
@@ -198,9 +275,8 @@ pub(super) async fn profiles<'a>(
                 .get(visible.target.as_ref())
                 .or_else(|| upstream.as_deref().and_then(|id| limits.get(id)));
             if let Some(metadata) = metadata {
-                profile.apply_limits(metadata);
+                apply_limits(&mut profile, metadata);
             }
-            profile.upstream = upstream.filter(|name| name != &profile.canonical);
             (visible, profile)
         })
         .collect())
@@ -272,49 +348,23 @@ impl Upstream<'_> {
     fn describe(
         &self,
         state: &Gateway,
-        catalog: &CapabilityCatalog,
-        target: &str,
-        upstream: &str,
+        resolution: CapabilityResolution,
+        image_output: Option<bool>,
     ) -> ModelProfile {
         use ProviderType::*;
         let protocol = self.protocol;
-        let patch = self.channel.model_capability_patch(target);
-        let resolution = catalog.resolve_for_channel(
-            protocol.wire(),
-            self.dialect,
-            upstream,
-            target,
-            [
-                &state.request_config().runtime.global_capability_overrides,
-                &self.provider.capability_overrides,
-            ],
-            patch.as_ref(),
-        );
         let caps = resolution.capabilities;
         let model = resolution.parsed;
-        let overrides = &state.request_config().runtime.global_capability_overrides;
-        let mut restrict_efforts = caps.reasoning_style == ReasoningStyle::Unsupported;
-        let mut catalog_efforts = !restrict_efforts;
-        let mut catalog_output = true;
-        for rule in catalog.matched_patches(&resolution.matched_rule_ids) {
-            catalog_efforts &= rule.supported_efforts.is_none() && rule.reasoning_style.is_none();
-            catalog_output &= rule.default_max_tokens.is_none();
-        }
-        let mut tool_search = caps.supports_tool_search.then_some(true);
-        let mut priority = caps.supports_priority.then_some(true);
-        for rule in overrides
-            .iter()
-            .chain(&self.provider.capability_overrides)
-            .filter(|rule| rule.matches_model(target))
-            .map(|rule| &rule.patch)
-            .chain(&patch)
-        {
-            restrict_efforts |= rule.supported_efforts.is_some();
-            catalog_efforts &= rule.supported_efforts.is_none() && rule.reasoning_style.is_none();
-            catalog_output &= rule.default_max_tokens.is_none();
-            tool_search = rule.supports_tool_search.or(tool_search);
-            priority = rule.supports_priority.or(priority);
-        }
+        let restrict_efforts =
+            caps.reasoning_style == ReasoningStyle::Unsupported || caps.declared.restrict_efforts;
+        let catalog_efforts =
+            !restrict_efforts && !caps.has_effort_rule() && !caps.declared.reasoning;
+        let catalog_output = !caps.declared.output;
+        let tool_search = caps
+            .declared
+            .tool_search
+            .then_some(caps.supports_tool_search);
+        let priority = caps.declared.priority.then_some(caps.supports_priority);
         let websocket = match protocol {
             Responses if self.responses.transport != ResponsesTransport::Http => {
                 effective_websocket_supported(state, self.channel)
@@ -330,56 +380,41 @@ impl Upstream<'_> {
         let image_only = matches!(protocol, OpenaiImage | OpenrouterImage | Replicate)
             || caps.responses_image_tool_model_passthrough
             || (protocol == Gemini && caps.image_output);
-        let vision = match model.family.as_str() {
-            "gpt" => model.version >= Some((5, 0)) || model.canonical.starts_with("gpt-4o"),
-            "gpt-daybreak-blue" | "gpt-daybreak-red" | "codex-auto-review" => true,
-            "gemini-pro" | "gemini-flash" | "gemini-flash-lite" => true,
-            family if family.starts_with("claude-") => model.version >= Some((3, 0)),
-            _ => false,
-        };
         let image_generation = match protocol {
             OpenaiImage | OpenrouterImage => Some(true),
             Messages => Some(false),
             _ if caps.image_output || caps.responses_image_tool_model_passthrough => Some(true),
-            _ => patch.as_ref().and_then(|patch| patch.image_output),
+            _ => image_output,
         };
         let web_search = protocol.wire().map(|protocol| {
             let wire = urp::Target {
                 protocol,
                 dialect: self.dialect.unwrap_or(urp::ChatDialect::Generic),
             };
-            urp::compat::supports_web_search(wire, upstream)
+            urp::compat::supports_web_search(wire, &model.raw)
         });
-        let context_window = context_window(&model);
-        // The public Gemini Pro price changes beyond 200k. Modern Claude models with
-        // a native 1M window use the same rate throughout. Unknown bands use the
-        // gateway's historical working size, never an invented hard model limit.
-        let working = match model.family.as_str() {
-            "gemini-pro" => Some(200_000),
-            family if family.starts_with("claude-") => context_window,
-            _ => None,
-        };
+        let defaults = model.discovery();
         ModelProfile {
             protocol: Some(protocol),
-            context_window,
-            working,
-            input_limit: context_window,
+            context_window: defaults.context,
+            working: defaults.working,
+            input_limit: defaults.input.or(defaults.context),
             output_limit: caps
                 .default_max_tokens
                 .and_then(|n| i64::try_from(n).ok())
-                .or_else(|| output_limit(&model)),
+                .or(defaults.output),
             reasoning_levels: (protocol != Urp).then(|| reasoning_levels(&caps)),
-            image_input: (vision || image_only || caps.supports_media_resolution).then_some(true),
+            image_input: (defaults.image || image_only || caps.supports_media_resolution)
+                .then_some(true),
             image_only,
             original_detail: caps.supports_media_resolution
-                || (protocol == Responses
-                    && model.family == "gpt"
-                    && model.version >= Some((5, 4))),
+                || (protocol == Responses && defaults.original_detail),
+            verbosity: protocol == Responses && defaults.verbosity,
             restrict_efforts,
             tool_search: tool_search.or(matches!(protocol, Messages | Gemini).then_some(true)),
             priority,
+            upstream: (model.raw != model.canonical).then_some(model.raw),
             canonical: model.canonical,
-            upstream: None,
             catalog_efforts,
             catalog_output,
             websocket,
@@ -475,58 +510,18 @@ fn select_primary_channel<'a>(
     best.map(|(.., upstream)| upstream)
 }
 
-fn long_context_gpt(model: &ParsedModelId) -> bool {
-    matches!(
-        model.canonical.as_str(),
-        "gpt-5.4"
-            | "gpt-5.5"
-            | "gpt-5.6-luna"
-            | "gpt-5.6-terra"
-            | "gpt-5.6-sol"
-            | "gpt-6-luna"
-            | "gpt-6-sol"
-            | "gpt-6-astra"
-            | "gpt-6.1-terra"
-            | "gpt-6.1-sol"
-            | "gpt-6.2-astra"
-            | "gpt-6.2-sol"
-            | "gpt-6.3-astra"
-    )
-}
-
-fn output_limit(model: &ParsedModelId) -> Option<i64> {
-    if long_context_gpt(model) {
-        return Some(128_000);
-    }
-    match model.family.as_str() {
-        "gemini-pro" | "gemini-flash" | "gemini-flash-lite" if model.version >= Some((2, 5)) => {
-            Some(65_536)
-        }
-        _ => None,
-    }
-}
-
-/// Published model limits, used only when the host has no more specific route metadata.
-fn context_window(model: &ParsedModelId) -> Option<i64> {
-    let version = model.version?;
-    match model.family.as_str() {
-        "gpt" if long_context_gpt(model) => Some(1_050_000),
-        "claude-sonnet" | "claude-opus" if version >= (4, 6) => Some(1_000_000),
-        "claude-fable" | "claude-mythos" | "claude-haiku" if version >= (5, 0) => Some(1_000_000),
-        "claude-sonnet" | "claude-opus" | "claude-haiku" if version >= (3, 0) => Some(200_000),
-        "gemini-pro" | "gemini-flash" | "gemini-flash-lite" if version >= (2, 5) => Some(1_048_576),
-        _ => None,
-    }
-}
-
-fn reasoning_levels(caps: &ResolvedModelCapabilities) -> Vec<Effort> {
-    let raw: &[Effort] = match caps.reasoning_style {
+fn supported_efforts(caps: &ResolvedModelCapabilities) -> &[Effort] {
+    match caps.reasoning_style {
         ReasoningStyle::Unsupported => &[],
         ReasoningStyle::Budget if caps.supported_efforts.is_empty() => COMMON_REASONING_EFFORTS,
         ReasoningStyle::Effort | ReasoningStyle::AdaptiveEffort | ReasoningStyle::Budget => {
             &caps.supported_efforts
         }
-    };
+    }
+}
+
+fn reasoning_levels(caps: &ResolvedModelCapabilities) -> Vec<Effort> {
+    let raw = supported_efforts(caps);
     let mut efforts = Vec::with_capacity(raw.len());
     for effort in raw {
         if !efforts.contains(effort) {

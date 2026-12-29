@@ -114,6 +114,16 @@ impl Host for LiteRuntime {
         &self,
         ids: &[&str],
     ) -> Result<HashMap<String, ModelTokenLimits>, String> {
+        // Lite has no registry. Only an operator rule can set a Responses output limit;
+        // discovery already resolves each model against its actual channel.
+        if !self
+            .snapshot()
+            .capability_rules
+            .iter()
+            .any(|rule| rule.enabled && rule.patch.default_max_tokens.is_some())
+        {
+            return Ok(HashMap::new());
+        }
         let catalog = self.capabilities.catalog();
         let mut limits = HashMap::new();
         for &id in ids {

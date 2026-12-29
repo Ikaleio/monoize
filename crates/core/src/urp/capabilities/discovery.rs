@@ -1,0 +1,67 @@
+//! Conservative defaults for discovery when neither the operator nor models.dev has data.
+//! These are not generation overrides (in particular, not a request for max output tokens).
+
+use super::ParsedModelId;
+
+#[derive(Default)]
+pub(crate) struct Discovery {
+    pub context: Option<i64>,
+    pub input: Option<i64>,
+    pub output: Option<i64>,
+    pub working: Option<i64>,
+    pub image: bool,
+    pub original_detail: bool,
+    pub verbosity: bool,
+}
+
+impl ParsedModelId {
+    /// Offline defaults for familiar families; never apply a vendor's limit just because the
+    /// channel happens to speak its protocol.
+    pub(crate) fn discovery(&self) -> Discovery {
+        let mut info = Discovery::default();
+        let Some(version) = self.version else {
+            info.image = self.canonical.starts_with("gpt-4o");
+            return info;
+        };
+        match self.family.as_str() {
+            "gpt" if version >= (5, 0) => {
+                info.image = true;
+                info.verbosity = true;
+                info.original_detail = version >= (5, 4);
+                if ((5, 4)..=(6, 3)).contains(&version)
+                    && !self.tags.iter().any(|tag| {
+                        matches!(tag.as_str(), "mini" | "nano")
+                            || (version.0 == 5 && tag == "cyber")
+                    })
+                {
+                    info.context = Some(1_050_000);
+                    info.input = Some(922_000);
+                    info.output = Some(128_000);
+                    info.working = Some(272_000);
+                }
+            }
+            "gemini-pro" | "gemini-flash" | "gemini-flash-lite" if version >= (2, 5) => {
+                info.image = true;
+                info.context = Some(1_048_576);
+                info.output = Some(65_536);
+                // Pro has a context price step. A client may still opt into the full window.
+                info.working = if self.family == "gemini-pro" {
+                    Some(200_000)
+                } else {
+                    info.context
+                };
+            }
+            family if family.starts_with("claude-") && version >= (3, 0) => {
+                info.image = true;
+                info.context = Some(if version >= (4, 6) {
+                    1_000_000
+                } else {
+                    200_000
+                });
+                info.working = info.context;
+            }
+            _ => {}
+        }
+        info
+    }
+}
