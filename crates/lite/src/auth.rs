@@ -53,7 +53,6 @@ struct Gate {
 pub struct CompiledLiteInbound {
     pub(super) stealth: bool,
     pub(super) secrets: Vec<String>,
-    pub(super) client_key: Result<Option<String>, String>,
     path_prefix: Option<String>,
     gate: Option<Gate>,
     pub(crate) keys: Arc<Keys>,
@@ -109,7 +108,6 @@ impl LiteInboundConfig {
             .take()
             .map(|g| g.compile(&mut secrets))
             .transpose()?;
-        let first_key = secrets.len();
         let path_prefix = self.path_prefix.take().map(normalize_prefix).transpose()?;
         let stealth = self
             .stealth
@@ -117,17 +115,8 @@ impl LiteInboundConfig {
         let reasoning = self.reasoning_envelope.unwrap_or(true);
         let local = KeyConfig::default().compile(None, reasoning, self.responses_ws_mode)?;
         let keys = Arc::new(Keys::compile(self, &mut secrets)?);
-        let first = secrets.get(first_key);
-        let client_key = match &gate {
-            _ if !has_fixed_channel => Err("This upstream requires the client's own API key. Configure a fixed upstream key first.".into()),
-            _ if keys.required() && first.is_none() => Err("Create an API key before connecting a client.".into()),
-            Some(g) if !g.allow_key_prefix => Err("The gateway requires a separate authentication header. Enable inbound.gate.allow_key_prefix to connect a client.".into()),
-            Some(_) => Ok(Some(format!("{}:{}", secrets[0], first.map_or("monoize", String::as_str)))),
-            None => Ok(first.cloned()),
-        };
         Ok(CompiledLiteInbound {
             secrets,
-            client_key,
             stealth,
             path_prefix,
             gate,
@@ -439,7 +428,26 @@ impl CompiledLiteInbound {
     }
 
     pub(super) fn client_auth(&self) -> &AuthResult {
-        self.keys.rows.first().map_or(&self.local, |k| &k.auth)
+        &self.local
+    }
+
+    pub(super) fn new_client_auth() -> AuthResult {
+        KeyConfig::default()
+            .compile(None, true, Default::default())
+            .expect("default policy")
+    }
+
+    pub(super) fn client_prefix(&self) -> Result<String, String> {
+        if self.forward_client_key {
+            return Err("Set a fixed upstream key before connecting a client.".into());
+        }
+        match &self.gate {
+            Some(g) if !g.allow_key_prefix => {
+                Err("Enable inbound.gate.allow_key_prefix before connecting a client.".into())
+            }
+            Some(_) => Ok(format!("{}:", self.secrets[0])),
+            None => Ok(String::new()),
+        }
     }
 
     pub fn path_prefix(&self) -> Option<&str> {

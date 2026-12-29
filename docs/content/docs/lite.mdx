@@ -121,6 +121,31 @@ This config only listens on your own machine and has no API key, so the command 
 
 If devices on your local network or the internet need access too, read [Expose Lite to the internet](./lite-public.mdx) first.
 
+## Run a coding client
+
+Start Lite from the desktop app, or run `monoize lite service -c ./monoize-lite.toml` **instead of** the foreground gateway. Use an upstream with its own key, not `forward_client_key`. In **Clients**, pick a starting model if there's more than one. Then run a client in your project directory:
+
+```bash
+monoize lite launch claude_code
+monoize lite launch codex resume
+```
+
+The client names are `claude_code`, `codex`, `omp`, `pi`, `opencode`, `fx`, and `agy`. Everything after the name goes to the client. The standalone program uses `monoize-lite launch` and `monoize-lite undo`. If the service is stopped, `launch` exits rather than charging your personal account.
+
+Launch leaves the normal command alone. Codex gets a separate profile. For fx, add the entry in **Clients** first so it can use the same sessions, skills, and MCP servers. Where supported, **Add to model list** keeps the old default; OpenCode can remember the most recently used model. **Use as default** changes the normal command and any apps using the same file. They may retry for minutes while Lite is stopped.
+
+Close running clients before changing defaults or undoing them. Claude Code can pick up changes immediately. Others can keep the old settings until restarted. Switching a long conversation can refill a cache and count against your quota again.
+
+```bash
+monoize lite undo codex
+monoize lite undo --all
+monoize lite uninstall
+```
+
+Undo works without the service or the client. It restores the original files, preserving later edits. It revokes the client key unless you've edited it in **API Keys**; remove a retained key there yourself. `uninstall` runs undo for every client before disabling the service. It keeps your Lite configuration.
+
+With a ChatGPT login, Codex uses `openai` to keep sessions together. Its base URL includes the client's Lite key. **Codex can show it in the model picker and store it in local logs.** If Lite listens beyond loopback, that key also grants network access. Without a login, Codex uses a separate provider. Its sessions need that provider to resume, even after you sign in later. Reconnect to use the new login. Claude Code can require a copy of a session after an account change. If a saved model is no longer available after undo, select a working model explicitly before resuming.
+
 ## Read the log
 
 The terminal shows one line for each finished request:

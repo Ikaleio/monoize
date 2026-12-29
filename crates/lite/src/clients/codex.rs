@@ -1,164 +1,84 @@
-use super::{Gateway, body, formatted, invalid};
-use crate::edit::Error;
-use monoize_control::ClientConnection;
-use toml_edit::{DocumentMut, InlineTable, Item, Table, Value, value};
+mod bundled;
+use super::{Action, Client, ClientKind, ClientMode, Error, Format, Plan, files, invalid};
+use serde_json::{Value, json};
 
-const PROVIDER: &str = "model_provider";
-const PROVIDERS: &str = "model_providers";
-const TOKEN: &str = "experimental_bearer_token";
-const CATALOG: &str = "model_catalog_url";
-const FIELDS: [&str; 4] = ["base_url", TOKEN, CATALOG, "name"];
+pub(super) const CLIENT: Client = Client {
+    kind: ClientKind::Codex,
+    name: "Codex",
+    bin: "codex",
+    desktop: Some("Codex"),
+    ide: Some("openai.chatgpt-"),
+    modes: &[ClientMode::Launch, ClientMode::Default],
+    options: &["model", "web_search", "reasoning"],
+    configure,
+};
 
-fn parse(source: &str) -> Result<DocumentMut, Error> {
-    let text = body(source);
-    let doc = text.parse::<DocumentMut>().map_err(|e| {
-        let pos = e.span().map(|s| s.start).unwrap_or_default();
-        let line = text.as_bytes()[..pos]
-            .iter()
-            .filter(|&&b| b == b'\n')
-            .count()
-            + 1;
-        invalid(&format!("Fix config.toml at line {line}: {}.", e.message()))
-    })?;
-    if doc.get(PROVIDERS).is_some_and(|p| !p.is_table_like()) {
-        return Err(invalid("Use a table for model_providers in config.toml."));
+fn provider(plan: &Plan<'_>, id: &str) -> Result<Value, Error> {
+    if plan.signed_in {
+        let mut url =
+            reqwest::Url::parse(plan.base).map_err(|_| invalid("Check the gateway URL."))?;
+        url.path_segments_mut()
+            .map_err(|_| invalid("Check the gateway URL."))?
+            .pop_if_empty()
+            .extend(["c", &plan.token, "v1"]);
+        return Ok(json!({"model_provider":"openai","openai_base_url":url.as_str()}));
     }
-    Ok(doc)
-}
-
-pub(super) fn connect(source: &str, gateway: &Gateway<'_>, model: &str) -> Result<String, Error> {
-    let mut doc = parse(source)?;
-    // Current Codex rejects the legacy selector at startup. Keep the named profiles.
-    doc.remove("profile");
-    let parent = doc.entry(PROVIDERS).or_insert_with(|| {
-        let mut table = Table::new();
-        table.set_implicit(true);
-        Item::Table(table)
+    let mut entry = json!({
+        "name":"Monoize", "base_url":format!("{}/v1",plan.base),
+        "experimental_bearer_token":plan.token,"model_catalog_url":format!("{}/v1/models",plan.base),
     });
-    // Do not inherit another provider's headers or credentials, even if it shares our name.
-    let mut id = "monoize".to_owned();
-    let mut i = 1;
-    while parent.get(&id).is_some() {
-        i += 1;
-        id = format!("monoize-{i}");
+    if plan.profile.native_compaction == Some(true) {
+        entry["capabilities"] = json!({"remote_compaction":"v2"});
     }
-    let mut provider = InlineTable::new();
-    provider.insert("name", "Monoize".into());
-    provider.insert("base_url", format!("{}/v1", gateway.base_url).into());
-    provider.insert(TOKEN, gateway.token().into());
-    provider.insert(CATALOG, format!("{}/v1/models", gateway.base_url).into());
-    if let Some(inline) = parent.as_inline_table_mut() {
-        inline.insert(&id, Value::InlineTable(provider));
-    } else {
-        parent[&id] = Item::Table(provider.into_table());
-    }
-    for (key, text) in [("model", model), (PROVIDER, &id)] {
-        if let Some(item) = doc.get_mut(key) {
-            let old = item
-                .as_value_mut()
-                .ok_or_else(|| invalid(&format!("Use a string for {key} in config.toml.")))?;
-            let mut new = Value::from(text);
-            *new.decor_mut() = old.decor().clone();
-            *old = new;
-        } else {
-            doc[key] = value(text);
-        }
-    }
-    Ok(formatted(source, doc.to_string()))
-}
-
-pub(super) fn state(
-    source: &str,
-    written: Option<&str>,
-    gateway: Option<&Gateway<'_>>,
-) -> Result<ClientConnection, Error> {
-    let doc = parse(source)?;
-    let Some(written) = written else {
-        return Ok(ClientConnection::Disconnected);
-    };
-    let Some(id) = doc.get(PROVIDER).and_then(Item::as_str) else {
-        return Ok(ClientConnection::Changed);
-    };
-    let Some(provider) = doc.get(PROVIDERS).and_then(|p| p.get(id)) else {
-        return Ok(ClientConnection::Changed);
-    };
-    let field = |key: &str| provider.get(key).and_then(Item::as_str);
-    if gateway.is_some_and(|gw| {
-        field(TOKEN) != Some(gw.token())
-            || field("base_url") != Some(&format!("{}/v1", gw.base_url))
-    }) {
-        return Ok(ClientConnection::Changed);
-    }
-    let model = doc.get("model").and_then(Item::as_str);
-    if source != written {
-        let last = parse(written)?;
-        // The manual setup guide uses env_key. A user switching to it owns their provider.
-        if doc.contains_key("profile")
-            || provider.get("env_key").is_some()
-            || provider.get("auth").is_some()
-            || Some(id) != last[PROVIDER].as_str()
-            || model != last["model"].as_str()
-            || FIELDS
-                .iter()
-                .any(|key| field(key) != last[PROVIDERS][id][key].as_str())
-        {
-            return Ok(ClientConnection::Changed);
-        }
-    }
-    Ok(ClientConnection::Connected {
-        model: model.unwrap_or_default().into(),
-        small_model: None,
-    })
-}
-
-pub(super) fn restore(
-    source: &str,
-    written: &str,
-    original: Option<&str>,
-) -> Result<Option<String>, Error> {
-    let mut doc = parse(source)?;
-    let last = parse(written)?;
-    let mut before = parse(original.unwrap_or_default())?;
-    let mut changed = false;
-    for key in ["model", PROVIDER, "profile"] {
-        let ours = match last.get(key) {
-            Some(v) => {
-                doc.get(key).and_then(Item::as_str) == v.as_str()
-                    && before.get(key).and_then(Item::as_str) != v.as_str()
-            }
-            None => !doc.contains_key(key) && before.contains_key(key),
-        };
-        if !ours {
-            continue;
-        }
-        if let Some(value) = before.remove(key) {
-            doc[key] = value;
-        } else {
-            doc.remove(key);
-        }
-        changed = true;
-    }
-    let id = last[PROVIDER].as_str().unwrap();
-    if let Some(providers) = doc.get_mut(PROVIDERS).and_then(Item::as_table_like_mut)
-        && let Some(provider) = providers.get_mut(id).and_then(Item::as_table_like_mut)
+    if plan.profile.image_generation == Some(true)
+        || plan.catalog.images.iter().any(|name| name == "gpt-image-2")
     {
-        // A provider with user additions still requires a name to load.
-        for key in FIELDS {
-            if key == "name" && provider.len() > 1 {
-                continue;
-            }
-            if provider.get(key).and_then(Item::as_str) == last[PROVIDERS][id][key].as_str() {
-                provider.remove(key);
-                changed = true;
-            }
-        }
-        if provider.is_empty() {
-            providers.remove(id);
+        entry["http_headers"] = json!({"x-openai-actor-authorization":"monoize"});
+    }
+    Ok(json!({"model_provider":id,"model_providers":{(id):entry}}))
+}
+
+fn configure(plan: &mut Plan<'_>) -> Result<(), Error> {
+    let home = files::directory("CODEX_HOME", ".codex")?;
+    let user = plan.target(&home.join("config.toml"), Format::Toml)?;
+    let id = plan.free(|id| {
+        user.data["model_providers"].get(id).is_some()
+            || user.data["profiles"].get(id).is_some()
+            || plan.occupied(&home.join(format!("{id}.config.toml")))
+    });
+    let path = home.join(format!("{id}.config.toml"));
+    let profile = plan.target(&path, Format::Toml)?;
+    plan.sign_in(&["login", "status"]);
+    let mut patch = provider(plan, &id)?;
+    if let Some(path) = bundled::catalog(plan)? {
+        patch["model_catalog_json"] = json!(path);
+    }
+    patch["model"] = plan.model.into();
+    for (id, key) in [
+        ("web_search", "web_search"),
+        ("reasoning", "model_reasoning_effort"),
+        ("role_review", "review_model"),
+    ] {
+        if let Some(value) = plan.option(id) {
+            patch[key] = value.into();
         }
     }
-    if !changed {
-        return Ok(Some(source.into()));
+    if let Some(value) = plan.option("role_subagent") {
+        patch["agents"]["default_subagent_model"] = value.into();
     }
-    let text = doc.to_string();
-    Ok((original.is_some() || !text.trim().is_empty()).then(|| formatted(source, text)))
+    if plan.default_mode() {
+        plan.add(user, patch.clone())?;
+    }
+    patch["features"] = json!({"unbounded_connection_retries":false});
+    // /model writes the choice into our profile, not into the user's global file.
+    // Subsequent launches must not put the old selection back.
+    if matches!(plan.action, Action::Launch | Action::Refresh) {
+        for key in ["model", "model_reasoning_effort"] {
+            if let Some(value) = profile.data.get(key) {
+                patch[key] = value.clone();
+            }
+        }
+    }
+    plan.launch.args = vec!["--profile".into(), id];
+    plan.add(profile, patch)
 }

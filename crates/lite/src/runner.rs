@@ -58,6 +58,8 @@ pub fn dispatch_cli(
             println!("{}", term::render_use(&profile, &config, ansi));
         }
         LiteCommand::Run(run) => return Ok(Some(run)),
+        LiteCommand::Launch { client, args } => super::install::launch(client, args)?,
+        LiteCommand::Undo(client) => super::install::undo(client)?,
         LiteCommand::Install { config } => super::install::install(&config, standalone)?,
         LiteCommand::Uninstall => super::install::uninstall()?,
         LiteCommand::Status => super::install::status()?,

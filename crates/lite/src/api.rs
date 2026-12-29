@@ -18,7 +18,7 @@ use axum::{
     routing::{get, post, put},
 };
 use futures_util::{StreamExt, stream};
-use monoize_control::{ClientKind, ClientState, Profile, SelectProfile, Service};
+use monoize_control::{ClientKind, ClientSettings, ClientState, Profile, SelectProfile, Service};
 use monoize_core::error::{AppError, AppResult};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -39,12 +39,10 @@ struct SaveProfile {
     providers: Vec<String>,
 }
 
-/// Models written into the selected client's own settings.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ConnectClient {
-    model: String,
-    small_model: Option<String>,
+struct PreviewRevision {
+    revision: Option<String>,
 }
 
 pub(super) fn routes() -> Router<Control> {
@@ -61,8 +59,10 @@ pub(super) fn routes() -> Router<Control> {
             "/profiles/{name}",
             put(update_profile).delete(delete_profile),
         )
-        .route("/clients", get(client_list))
-        .route("/clients/{client}", put(connect).delete(disconnect))
+        .route("/clients", get(client_list).delete(undo_all))
+        .route("/clients/{client}", put(connect).delete(undo))
+        .route("/clients/{client}/preview", post(preview))
+        .route("/clients/{client}/launch", post(launch))
         .route("/settings", get(settings).put(update_settings))
         .method_not_allowed_fallback(not_found)
         .fallback(not_found)
@@ -285,56 +285,69 @@ async fn delete_profile(
     Ok(Json(json!({})))
 }
 
-async fn client_list(State(control): State<Control>) -> Json<Vec<ClientState>> {
+async fn client_list(State(control): State<Control>) -> AppResult<Json<Vec<ClientState>>> {
     let view = control.view();
-    Json(
-        blocking(move || {
-            clients::states(view.access.as_ref().and_then(|a| a.client().ok()).as_ref())
-        })
-        .await,
-    )
+    blocking(move || clients::states(&view))
+        .await
+        .map(Json)
+        .map_err(api_error)
 }
 
 async fn connect(
     State(control): State<Control>,
     Path(client): Path<ClientKind>,
-    Json(input): Json<ConnectClient>,
-) -> AppResult<Json<ClientState>> {
-    client_change(control, client, Some(input)).await
+    Query(rev): Query<PreviewRevision>,
+    Json(input): Json<ClientSettings>,
+) -> AppResult<Json<Value>> {
+    control
+        .client(move |view| {
+            clients::change(view, client, clients::Action::Set(input, rev.revision))
+        })
+        .await
+        .map(Json)
+        .map_err(api_error)
 }
 
-async fn disconnect(
+async fn preview(
     State(control): State<Control>,
     Path(client): Path<ClientKind>,
-) -> AppResult<Json<ClientState>> {
-    client_change(control, client, None).await
+    Json(input): Json<ClientSettings>,
+) -> AppResult<Json<Value>> {
+    let view = control.view();
+    blocking(move || clients::change(&view, client, clients::Action::Preview(input)))
+        .await
+        .map(Json)
+        .map_err(api_error)
 }
 
-async fn client_change(
-    control: Control,
-    client: ClientKind,
-    input: Option<ConnectClient>,
-) -> AppResult<Json<ClientState>> {
-    let view = control.view();
-    blocking(move || {
-        let access = view.access.as_ref().map(|a| a.client());
-        if let Some(input) = input {
-            let gateway = access
-                .as_ref()
-                .ok_or_else(|| edit::invalid("Start the gateway before connecting a client."))?
-                .as_ref()
-                .map_err(Clone::clone)?;
-            clients::connect(gateway, client, &input.model, input.small_model.as_deref())?;
-        } else {
-            clients::disconnect(client)?;
-        }
-        let states = clients::states(access.and_then(Result::ok).as_ref());
-        Ok(Json(
-            states.into_iter().find(|s| s.client == client).unwrap(),
-        ))
-    })
-    .await
-    .map_err(api_error)
+async fn launch(
+    State(control): State<Control>,
+    Path(client): Path<ClientKind>,
+) -> AppResult<Json<Value>> {
+    control
+        .client(move |view| clients::change(view, client, clients::Action::Launch))
+        .await
+        .map(Json)
+        .map_err(api_error)
+}
+
+async fn undo_all(State(control): State<Control>) -> AppResult<Json<Value>> {
+    control
+        .client(|_| Ok(json!(clients::undo(None)?)))
+        .await
+        .map(Json)
+        .map_err(api_error)
+}
+
+async fn undo(
+    State(control): State<Control>,
+    Path(client): Path<ClientKind>,
+) -> AppResult<Json<Value>> {
+    control
+        .client(move |_| Ok(json!(clients::undo(Some(client))?)))
+        .await
+        .map(Json)
+        .map_err(api_error)
 }
 
 async fn settings(State(control): State<Control>) -> Response {

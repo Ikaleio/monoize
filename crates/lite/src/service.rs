@@ -6,8 +6,8 @@ use super::{
     reload::{Trigger, Watcher},
 };
 use crate::edit::{Error, ErrorCode};
-use monoize_control::ClientConnection;
 use monoize_core::resources::Workers;
+use serde_json::Value;
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicBool},
@@ -16,9 +16,11 @@ use tokio::sync::{mpsc, oneshot, watch};
 use toml_edit::DocumentMut;
 
 type Change = Box<dyn FnOnce(&mut DocumentMut, &View) -> Result<edit::Expected, Error> + Send>;
+type ClientChange = Box<dyn FnOnce(&View) -> Result<Value, Error> + Send>;
 
 pub(super) enum Call {
     Edit(Change, oneshot::Sender<Result<Arc<View>, Error>>),
+    Client(ClientChange, oneshot::Sender<Result<Value, Error>>),
     Restart,
 }
 
@@ -30,6 +32,18 @@ pub(super) struct Control {
 }
 
 impl Control {
+    pub async fn client(
+        &self,
+        change: impl FnOnce(&View) -> Result<Value, Error> + Send + 'static,
+    ) -> Result<Value, Error> {
+        let (tx, rx) = oneshot::channel();
+        let offline = || edit::invalid("Lite is stopping.");
+        self.calls
+            .send(Call::Client(Box::new(change), tx))
+            .await
+            .map_err(|_| offline())?;
+        rx.await.map_err(|_| offline())?
+    }
     pub fn view(&self) -> Arc<View> {
         self.state.borrow().clone()
     }
@@ -150,6 +164,15 @@ impl Manager<'_> {
                 _=self.listeners.maintain()=>if restarting && self.listeners.draining.is_empty(){break;},
                 trigger=watcher.tick(self.watch),if !restarting=>self.reload(trigger).await,
                 call=inbox.recv()=>match call {
+                    Some(Call::Client(change,reply))=>{
+                        let view=self.current();
+                        let result=if restarting {Err(edit::invalid("Lite is restarting."))} else {
+                            let result=blocking(move ||change(&view)).await;
+                            self.reload(Trigger::Changed).await;
+                            result
+                        };
+                        let _=reply.send(result);
+                    }
                     Some(Call::Edit(change,reply))=>{
                         let result=if restarting {Err(edit::invalid("Lite is restarting."))}else{self.save(change).await};
                         let _=reply.send(result);
@@ -241,27 +264,17 @@ impl Manager<'_> {
             };
             let access = active.access.clone();
             view.gateway = Some(active.gateway.state.clone());
-            view.access = Some(access.clone());
-            if previous.access.as_ref() != Some(&access) {
-                blocking(move || {
-                    if let Ok(gateway) = access.client() {
-                        follow_gateway(&gateway)
+            view.access = Some(access);
+            if applied {
+                view = blocking(move || {
+                    if let Err(error) = clients::follow_gateway(&view, &previous) {
+                        tracing::warn!(%error.message,"Could not refresh client settings");
                     }
+                    view
                 })
                 .await;
             }
         }
         self.updates.send_replace(Arc::new(view));
-    }
-}
-
-fn follow_gateway(gateway: &clients::Gateway<'_>) {
-    for state in clients::states(None) {
-        if let ClientConnection::Connected { model, small_model } = state.connection
-            && let Err(error) =
-                clients::connect(gateway, state.client, &model, small_model.as_deref())
-        {
-            tracing::warn!(client = ?state.client, %error.message, "could not reconnect client");
-        }
     }
 }

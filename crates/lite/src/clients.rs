@@ -1,195 +1,388 @@
+mod catalog;
 mod claude;
 mod codex;
+mod detect;
 mod files;
+mod journal;
+mod keys;
+mod roles;
+mod settings;
 
-use crate::{
-    edit::{Error, ErrorCode},
-    files::{body, formatted},
+use crate::edit::{self, Error, View, invalid};
+use catalog::Catalog;
+use journal::{Changes, Entry, Journal, Target};
+use keys::Lease;
+use monoize_control::{
+    ClientKind, ClientLaunch, ClientMode, ClientSettings, ClientState, ClientStatus, ClientUndo,
+    Health,
 };
-use monoize_control::{ClientConnection, ClientKind, ClientState};
+use monoize_core::handlers::ModelProfile;
 use serde::{Deserialize, Serialize};
-use std::borrow::Cow;
-use std::collections::HashMap;
-use std::path::PathBuf;
-use std::sync::Mutex;
+use serde_json::{Value, json};
+use settings::Format;
+use std::path::{Path, PathBuf};
 
-pub(super) struct Gateway<'a> {
-    pub base_url: &'a str,
-    pub key: Option<&'a str>,
+struct Client {
+    kind: ClientKind,
+    name: &'static str,
+    bin: &'static str,
+    desktop: Option<&'static str>,
+    ide: Option<&'static str>,
+    modes: &'static [ClientMode],
+    options: &'static [&'static str],
+    configure: fn(&mut Plan<'_>) -> Result<(), Error>,
 }
 
-impl Gateway<'_> {
-    fn token(&self) -> &str {
-        // A credential keeps clients from forwarding personal logins to an open gateway.
-        self.key.unwrap_or("monoize-local")
-    }
-}
+const CLIENTS: &[Client] = &[claude::CLIENT, codex::CLIENT];
 
-static LOCK: Mutex<()> = Mutex::new(());
-type Journal = HashMap<ClientKind, Record>;
+pub(super) fn id(kind: ClientKind) -> String {
+    serde_json::to_value(kind).unwrap().as_str().unwrap().into()
+}
 
 #[derive(Serialize, Deserialize)]
 struct Record {
-    path: PathBuf,
-    mode: Option<u32>,
-    original: Option<String>,
-    written: Option<String>,
-    next: Option<String>,
+    settings: ClientSettings,
+    key: Option<Lease>,
+    signed_in: bool,
+    files: Vec<Entry>,
 }
 
-fn invalid(message: &str) -> Error {
-    Error {
-        code: ErrorCode::Invalid,
-        message: message.into(),
+fn defaults() -> ClientSettings {
+    ClientSettings {
+        mode: ClientMode::Launch,
+        options: Default::default(),
     }
 }
 
-fn journal() -> Result<Journal, Error> {
-    let mut records = files::journal()?;
-    let mut pending = false;
-    for record in records.values_mut() {
-        if let Some(next) = record.next.take() {
-            pending = true;
-            // A rename is atomic, but the user may have edited the new file before recovery.
-            if files::contents(&record.path)? != record.written {
-                record.written = Some(next);
+struct Plan<'a> {
+    base: &'a str,
+    token: String,
+    catalog: &'a Catalog,
+    model: &'a str,
+    profile: &'a ModelProfile,
+    prior: Option<&'a Record>,
+    settings: &'a ClientSettings,
+    action: &'a Action,
+    signed_in: bool,
+    launch: ClientLaunch,
+    changes: Changes,
+}
+
+impl Plan<'_> {
+    fn option(&self, id: &str) -> Option<&str> {
+        self.settings.options.get(id).map(String::as_str)
+    }
+
+    fn previous(&self) -> &[Entry] {
+        self.prior.map_or(&[], |r| r.files.as_slice())
+    }
+
+    fn target(&self, path: &Path, format: Format) -> Result<Target, Error> {
+        Target::open(path, format, self.previous())
+    }
+
+    fn add(&mut self, target: Target, patch: Value) -> Result<(), Error> {
+        self.changes.add(target, patch, &self.token, None)
+    }
+
+    fn add_generated(
+        &mut self,
+        target: Target,
+        content: String,
+        description: String,
+    ) -> Result<(), Error> {
+        self.changes
+            .add(target, content.into(), &self.token, Some(description))
+    }
+
+    fn sign_in(&mut self, args: &[&str]) -> bool {
+        if !matches!(self.action, Action::Refresh)
+            && !(matches!(self.action, Action::Launch) && self.default_mode())
+        {
+            self.signed_in = detect::signed_in(Path::new(&self.launch.program), args);
+        }
+        self.signed_in
+    }
+
+    fn default_mode(&self) -> bool {
+        self.settings.mode == ClientMode::Default
+    }
+
+    fn free(&self, used: impl Fn(&str) -> bool) -> String {
+        let mut id = String::from("monoize");
+        for n in 2.. {
+            if !used(&id) {
+                break;
             }
+            id = format!("monoize-{n}");
+        }
+        id
+    }
+
+    fn occupied(&self, path: &Path) -> bool {
+        path.exists() && !self.previous().iter().any(|e| e.path == path)
+    }
+}
+
+impl Client {
+    fn choices(&self, action: &Action, prior: Option<&Record>) -> Result<ClientSettings, Error> {
+        let settings = match action {
+            Action::Set(s, _) | Action::Preview(s) => s.clone(),
+            _ => prior.map(|r| r.settings.clone()).unwrap_or_else(defaults),
+        };
+        if !self.modes.contains(&settings.mode) {
+            return Err(invalid(
+                "Add this client to the model list before launching it.",
+            ));
+        }
+        Ok(settings)
+    }
+
+    fn state(&self, view: &View, record: Option<&Record>, catalog: &Catalog) -> ClientState {
+        let files: Vec<_> = record
+            .into_iter()
+            .flat_map(|r| &r.files)
+            .map(Entry::state)
+            .collect();
+        let key = record
+            .and_then(|r| r.key.as_ref())
+            .and_then(|k| k.find(view));
+        let active = record.filter(|r| r.key.is_some()).map(|r| r.settings.mode);
+        let status = files
+            .iter()
+            .map(|f| f.status)
+            .max()
+            .unwrap_or(ClientStatus::Current);
+        let status = if active.is_some() && !key.is_some_and(|k| k.active()) {
+            status.max(ClientStatus::Changed)
+        } else {
+            status
+        };
+        ClientState {
+            client: self.kind,
+            name: self.name.into(),
+            apps: detect::apps(self.bin, self.desktop, self.ide),
+            modes: self.modes.to_vec(),
+            active,
+            status,
+            key_id: key.map(|k| k.id().into()),
+            last_used_at: key.and_then(|k| k.response().last_used_at),
+            options: catalog.options(self, record, key),
+            files,
         }
     }
-    if pending {
-        records.retain(|_, r| r.written != r.original);
-        files::save(&records)?;
+
+    fn program(&self, action: &Action, mode: ClientMode) -> Result<PathBuf, Error> {
+        if matches!(action, Action::Refresh) {
+            return Ok(PathBuf::new());
+        }
+        if mode == ClientMode::Default
+            && !matches!(action, Action::Launch)
+            && detect::apps(self.bin, self.desktop, self.ide)
+                .iter()
+                .any(|app| app.installed)
+            && detect::program(self.bin).is_none()
+        {
+            return Ok(PathBuf::new());
+        }
+        detect::require(self.bin)
     }
-    Ok(records)
 }
 
-pub(super) fn states(gateway: Option<&Gateway<'_>>) -> Vec<ClientState> {
-    let _guard = LOCK.lock().expect("client settings lock poisoned");
-    let records = journal();
-    [ClientKind::ClaudeCode, ClientKind::Codex]
-        .into_iter()
+pub(super) fn states(view: &View) -> Result<Vec<ClientState>, Error> {
+    let journal = files::journal()?;
+    let common = Catalog::load(view, None, None, None)?;
+    CLIENTS
+        .iter()
         .map(|client| {
-            let path = files::config(client);
-            let installed = files::installed(client, path.as_deref().ok());
-            let config_path = path
-                .as_ref()
-                .map(|p| p.display().to_string())
-                .unwrap_or_default();
-            let connection = path
-                .and_then(|path| {
-                    let record = records.as_ref().map_err(Clone::clone)?.get(&client);
-                    let file = files::read(&path)?;
-                    if record.is_some_and(|r| r.path != file.path) {
-                        return Ok(ClientConnection::Changed);
-                    }
-                    let written = record.and_then(|r| r.written.as_deref());
-                    let source = file.source.as_deref().unwrap_or_default();
-                    match client {
-                        ClientKind::ClaudeCode => claude::state(source, written, gateway),
-                        ClientKind::Codex => codex::state(source, written, gateway),
-                    }
-                })
-                .unwrap_or_else(|e| ClientConnection::Unreadable { message: e.message });
-            ClientState {
-                client,
-                installed,
-                config_path,
-                connection,
-            }
+            let record = journal.records.get(&client.kind);
+            let key = record
+                .and_then(|r| r.key.as_ref())
+                .and_then(|key| key.find(view));
+            let custom = key
+                .filter(|k| !k.config.allowed_models.is_empty() || !k.config.redirects.is_empty())
+                .map(|k| Catalog::load(view, Some(k), None, None))
+                .transpose()?;
+            Ok(client.state(view, record, custom.as_ref().unwrap_or(&common)))
         })
         .collect()
 }
 
-// Reconnect first undoes the prior connection in memory, preserving intervening user edits.
-fn disconnected<'a>(
-    client: ClientKind,
-    file: &'a files::ClientFile,
-    record: Option<&'a Record>,
-) -> Result<(Option<Cow<'a, str>>, Option<u32>), Error> {
-    let Some(record) = record else {
-        return Ok((file.source.as_deref().map(Cow::Borrowed), file.mode));
-    };
-    if file.source == record.written {
-        return Ok((record.original.as_deref().map(Cow::Borrowed), record.mode));
-    }
-    let Some(current) = file.source.as_deref() else {
-        return Ok((None, None));
-    };
-    let written = record.written.as_deref().unwrap_or_default();
-    let original = record.original.as_deref();
-    let merged = match client {
-        ClientKind::ClaudeCode => claude::restore(current, written, original)?,
-        ClientKind::Codex => codex::restore(current, written, original)?,
-    };
-    // A hand edit may contain a new secret. Never widen permissions on a merged file.
-    Ok((merged.map(Cow::Owned), file.mode))
+pub(super) enum Action {
+    Preview(ClientSettings),
+    Set(ClientSettings, Option<String>),
+    Launch,
+    Refresh,
 }
 
-pub(super) fn connect(
-    gateway: &Gateway<'_>,
-    client: ClientKind,
-    model: &str,
-    small_model: Option<&str>,
-) -> Result<(), Error> {
-    let model = model.trim();
-    if model.is_empty() {
-        return Err(invalid("Choose a model before connecting."));
+pub(super) fn change(view: &View, kind: ClientKind, action: Action) -> Result<Value, Error> {
+    let client = CLIENTS
+        .iter()
+        .find(|c| c.kind == kind)
+        .ok_or_else(|| invalid("Unknown client."))?;
+    let _lock = files::lock()?;
+    let mut journal = Journal::open()?;
+    let prior = journal.records.get(&kind);
+    let mut settings = client.choices(&action, prior)?;
+    let access = view
+        .access
+        .as_ref()
+        .filter(|_| matches!(view.service.health, Health::Running))
+        .ok_or_else(|| invalid("Start a working Lite gateway before connecting a client."))?;
+    let prefix = access.prefix.as_ref().map_err(invalid)?;
+    let prior_lease = prior.and_then(|r| r.key.as_ref());
+    if let Some(lease) = prior_lease {
+        lease.check(view)?;
     }
-    let _guard = LOCK.lock().expect("client settings lock poisoned");
-    let mut records = journal()?;
-    let file = files::read(&files::config(client)?)?;
-    let mut prior = records.remove(&client);
-    if let Some(old) = prior.take_if(|r| r.path != file.path) {
-        restore(client, old)?;
-        files::save(&records)?;
+    let key = prior_lease.and_then(|k| k.find(view));
+    if key.is_some_and(|k| !k.active()) {
+        return Err(invalid(
+            "Enable or renew this client's API key before connecting.",
+        ));
     }
-    let (original, mode) = disconnected(client, &file, prior.as_ref())?;
-    let text = original.as_deref().unwrap_or_default();
-    let next = match client {
-        ClientKind::ClaudeCode => claude::connect(text, gateway, model, small_model)?,
-        ClientKind::Codex => codex::connect(text, gateway, model)?,
+    if matches!(action, Action::Refresh) && key.is_none() {
+        return Ok(Value::Null);
+    }
+    let roles = roles::Rules::plan(kind, prior, key, &mut settings)?;
+    let catalog = Catalog::load(view, key, Some(&settings), Some(&roles))?;
+    catalog.validate(client, &settings)?;
+    let (model, profile) = catalog
+        .select(&settings)
+        .ok_or_else(|| invalid("Choose a starting model in Clients before launching."))?;
+    let (mut lease, new_key) = if let Some(lease) = prior_lease.filter(|_| key.is_some()) {
+        (lease.clone(), None)
+    } else {
+        let (lease, key) = Lease::new(view, client);
+        (lease, Some(key))
     };
-    let written = prior.as_ref().map_or(&file.source, |r| &r.written);
-    if written == &file.source && written.as_ref() == Some(&next) {
-        return Ok(());
-    }
-    records.insert(
-        client,
-        Record {
-            path: file.path.clone(),
-            mode,
-            original: original.map(Cow::into_owned),
-            written: written.clone(),
-            next: Some(next),
+    lease.remember(&roles);
+    let secret = key
+        .and_then(|k| k.config.key.as_deref())
+        .or_else(|| new_key.as_ref()?.key.as_deref())
+        .ok_or_else(|| invalid("This client needs a literal API key."))?;
+    let program = client.program(&action, settings.mode)?;
+    let mut plan = Plan {
+        base: &access.base_url,
+        token: format!("{prefix}{secret}"),
+        catalog: &catalog,
+        model,
+        profile,
+        prior,
+        settings: &settings,
+        action: &action,
+        signed_in: prior.is_some_and(|r| r.signed_in),
+        launch: ClientLaunch {
+            program: program.display().to_string(),
+            ..Default::default()
         },
-    );
-    files::save(&records)?;
-    let mode = gateway.key.map(|_| 0o600).or(file.mode);
-    if let Err(error) = file.replace(records[&client].next.as_deref(), mode) {
-        records.remove(&client);
-        if let Some(old) = prior {
-            records.insert(client, old);
+        changes: Default::default(),
+    };
+    (client.configure)(&mut plan)?;
+    plan.changes
+        .remove_obsolete(prior.map_or(&[], |r| r.files.as_slice()))?;
+    match &action {
+        Action::Preview(_) => {
+            return Ok(json!(plan.changes.preview(&view.service.revision, prior)));
         }
-        files::save(&records)?;
-        return Err(error);
+        Action::Set(_, Some(revision))
+            if plan.changes.preview(&view.service.revision, prior).revision != *revision =>
+        {
+            return Err(edit::stale());
+        }
+        _ => {}
     }
-    let record = records.get_mut(&client).unwrap();
-    record.written = record.next.take();
-    files::save(&records)
+    let preferences = matches!(action, Action::Set(..))
+        && settings.mode == ClientMode::Launch
+        && prior_lease.is_none();
+    let Plan {
+        changes,
+        launch,
+        signed_in,
+        ..
+    } = plan;
+    let record = Record {
+        settings,
+        key: (!preferences).then_some(lease),
+        signed_in,
+        files: vec![],
+    };
+    let mut next = None;
+    if preferences {
+        journal.records.insert(kind, record);
+        files::save(&journal)?;
+    } else {
+        journal.apply(kind, changes, record, || {
+            next = roles.save(view, key, new_key)?;
+            Ok(())
+        })?;
+    }
+    if matches!(action, Action::Launch) {
+        return Ok(json!(launch));
+    }
+    if matches!(action, Action::Refresh) {
+        return Ok(Value::Null);
+    }
+    let view = next.as_ref().map_or(view, |p| &p.view);
+    Ok(json!(client.state(
+        view,
+        journal.records.get(&kind),
+        &catalog
+    )))
 }
 
-pub(super) fn disconnect(client: ClientKind) -> Result<(), Error> {
-    let _guard = LOCK.lock().expect("client settings lock poisoned");
-    let mut records = journal()?;
-    if let Some(record) = records.remove(&client) {
-        restore(client, record)?;
-        files::save(&records)?;
+pub(super) fn follow_gateway(view: &View, previous: &View) -> Result<(), Error> {
+    let journal = files::journal()?;
+    for (kind, record) in journal.records {
+        let Some(lease) = &record.key else {
+            continue;
+        };
+        let catalog = kind == ClientKind::Codex && record.settings.mode == ClientMode::Default;
+        if !catalog && previous.access.is_none() {
+            continue;
+        }
+        if !catalog
+            && previous.access == view.access
+            && lease.find(previous).map(|k| k.id()) == lease.find(view).map(|k| k.id())
+        {
+            continue;
+        }
+        if record
+            .files
+            .iter()
+            .any(|f| f.state().status != ClientStatus::Current)
+        {
+            continue;
+        }
+        if let Err(error) = change(view, kind, Action::Refresh) {
+            tracing::warn!(client=?kind, %error.message, "Could not update client settings");
+        }
     }
     Ok(())
 }
 
-fn restore(client: ClientKind, record: Record) -> Result<(), Error> {
-    let file = files::read(&record.path)?;
-    let (text, mode) = disconnected(client, &file, Some(&record))?;
-    file.replace(text.as_deref(), mode)
+pub(super) fn undo(kind: Option<ClientKind>) -> Result<ClientUndo, Error> {
+    let _lock = files::lock()?;
+    let mut journal = Journal::open()?;
+    let mut result = ClientUndo::default();
+    journal.records.retain(|client, record| {
+        if kind.is_some_and(|k| k != *client) {
+            return true;
+        }
+        record.files.retain(|entry| match entry.undo() {
+            Ok(()) => false,
+            Err(error) => {
+                result.errors.push(error.message);
+                true
+            }
+        });
+        if let Some(key) = &record.key
+            && let Err(error) = key.remove(&mut result)
+        {
+            result.errors.push(error.message);
+            return true;
+        }
+        !record.files.is_empty()
+    });
+    files::save(&journal)?;
+    Ok(result)
 }

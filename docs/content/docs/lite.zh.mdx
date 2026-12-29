@@ -121,6 +121,31 @@ curl http://127.0.0.1:40550/v1/chat/completions \
 
 想让局域网或公网上的设备也能用，先看[把 Lite 放到公网](./lite-public.mdx)。
 
+## 启动编程客户端
+
+用桌面应用启动 Lite，或者把上面的前台网关换成 `monoize lite service -c ./monoize-lite.toml`，不要同时运行。上游要有自己的密钥，不能用 `forward_client_key`。能选的模型不止一个时，先在「客户端」里选好启动模型。然后在项目目录里运行：
+
+```bash
+monoize lite launch claude_code
+monoize lite launch codex resume
+```
+
+客户端名称有 `claude_code`、`codex`、`omp`、`pi`、`opencode`、`fx` 和 `agy`。名字后面的参数原样交给客户端。独立版用 `monoize-lite launch` 和 `monoize-lite undo`。服务没开时，`launch` 会直接退出，不会偷偷切回你的账号扣费。
+
+这样启动不改变平时的命令。Codex 会多一个独立的配置文件。fx 要先在「客户端」里添加连接，才能沿用原来的会话、技能和 MCP 服务。支持「添加到模型列表」的客户端可以保留原来的默认模型，不过 OpenCode 可能记住上次用过的模型。「设为默认」会影响平时的命令，也会影响共用配置的应用。关掉 Lite 后，它们可能重试几分钟才报错。
+
+改默认值或撤销前，请先关闭正在运行的客户端。Claude Code 可能马上读到新配置，其他客户端则可能到重启才换过来。长对话换线路后，重新建立缓存可能再扣一次额度。
+
+```bash
+monoize lite undo codex
+monoize lite undo --all
+monoize lite uninstall
+```
+
+服务没开、客户端已经卸载，都能撤销。撤销会还原文件，保留你后来改过的内容，并撤掉专用密钥。你在「API 密钥」里改过的条目会留下，需要时再手动删除。`uninstall` 先撤销全部客户端，再取消登录时启动，保留 Lite 配置。
+
+已登录 ChatGPT 时，Codex 沿用 `openai`，原来的会话还能一起列出来。它的网关地址里带有专用密钥，**Codex 可能在模型选择器和本地日志里显示这个地址**。如果 Lite 还监听本机以外的地址，持有密钥的人也能从网络访问。没登录时用的是单独的提供商，以后即使登录了，要续聊这些会话仍需要原来的提供商。重新连接可切换到新登录的账号。Claude Code 换账号后可能只能复制旧会话。撤销后，如果保存的模型已经不能用，续聊时请明确指定一个可用的模型。
+
 ## 看日志
 
 每个请求结束后，终端会打印一行：

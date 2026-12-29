@@ -9,6 +9,8 @@ Usage: monoize lite [run] [FILE.toml] [OPTIONS]
        monoize lite profiles [-c FILE]
        monoize lite check [-c FILE]
        monoize lite init [-c FILE] [--force]
+       monoize lite launch CLIENT [CLIENT ARGUMENTS...]
+       monoize lite undo CLIENT|--all
        monoize lite install [-c FILE]   Start Lite now and at login
        monoize lite uninstall           Stop Lite and remove it from login
        monoize lite status              Check the background service
@@ -84,13 +86,30 @@ pub struct LiteRunArgs {
 #[derive(Debug)]
 pub enum LiteCommand {
     Run(LiteRunArgs),
-    Install { config: PathBuf },
+    Install {
+        config: PathBuf,
+    },
+    Launch {
+        client: monoize_control::ClientKind,
+        args: Vec<String>,
+    },
+    Undo(Option<monoize_control::ClientKind>),
     Uninstall,
     Status,
-    Use { config: PathBuf, profile: String },
-    Profiles { config: PathBuf },
-    Check { config: PathBuf },
-    Init { config: PathBuf, force: bool },
+    Use {
+        config: PathBuf,
+        profile: String,
+    },
+    Profiles {
+        config: PathBuf,
+    },
+    Check {
+        config: PathBuf,
+    },
+    Init {
+        config: PathBuf,
+        force: bool,
+    },
     Help,
 }
 
@@ -127,8 +146,37 @@ fn default_init_config() -> PathBuf {
     env_path("MONOIZE_LITE_CONFIG").unwrap_or_else(|| PathBuf::from("monoize-lite.toml"))
 }
 
+fn client_command(mut args: impl Iterator<Item = String>) -> Result<LiteCommand, String> {
+    let command = args.next().unwrap();
+    let id = args
+        .next()
+        .ok_or_else(|| format!("lite {command} requires a client"))?;
+    if id == "--help" || id == "-h" {
+        return Ok(LiteCommand::Help);
+    }
+    if command == "undo" && args.next().is_some() {
+        return Err("Choose one client or use undo --all.".into());
+    }
+    if command == "undo" && id == "--all" {
+        return Ok(LiteCommand::Undo(None));
+    }
+    let client = serde_json::from_value(id.into())
+        .map_err(|_| "Choose claude_code, codex, omp, pi, opencode, fx or agy.")?;
+    Ok(if command == "launch" {
+        LiteCommand::Launch {
+            client,
+            args: args.collect(),
+        }
+    } else {
+        LiteCommand::Undo(Some(client))
+    })
+}
+
 pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<LiteCommand, String> {
     let mut args = args.into_iter().peekable();
+    if matches!(args.peek().map(String::as_str), Some("launch" | "undo")) {
+        return client_command(args);
+    }
     let command = match args.peek().map(String::as_str) {
         Some(
             "run" | "use" | "profiles" | "check" | "init" | "install" | "uninstall" | "status"

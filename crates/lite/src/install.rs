@@ -1,5 +1,5 @@
 use super::{config::DEFAULT_LISTEN, profiles::write_config, term};
-use monoize_control::{Health, Service};
+use monoize_control::{ClientKind, ClientLaunch, ClientUndo, Health, Service};
 use std::io;
 use std::path::Path;
 #[cfg(unix)]
@@ -23,7 +23,7 @@ fn command(program: &str, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().into())
 }
 
-async fn status_request() -> io::Result<Service> {
+async fn request<T: serde::de::DeserializeOwned>(method: &str, url: &str) -> io::Result<T> {
     let path = monoize_control::endpoint()?;
     #[cfg(unix)]
     let stream = tokio::net::UnixStream::connect(path).await?;
@@ -34,25 +34,100 @@ async fn status_request() -> io::Result<Service> {
             .await
             .map_err(io::Error::other)?;
     tokio::spawn(connection);
-    let request = hyper::Request::get("/api/dashboard/service")
+    let request = hyper::Request::builder()
+        .method(method)
+        .uri(url)
         .header("host", "localhost")
         .body(axum::body::Body::empty())
         .unwrap();
     let reply = send.send_request(request).await.map_err(io::Error::other)?;
+    let status = reply.status();
     let body = axum::body::to_bytes(axum::body::Body::new(reply.into_body()), 16 * 1024 * 1024)
         .await
         .map_err(io::Error::other)?;
+    if !status.is_success() {
+        let data: serde_json::Value = serde_json::from_slice(&body)?;
+        let message = data["error"]["message"]
+            .as_str()
+            .unwrap_or("Lite rejected this request.");
+        return Err(io::Error::other(message.to_owned()));
+    }
     Ok(serde_json::from_slice(&body)?)
 }
 
-fn query(timeout: Duration) -> Result<Service, String> {
+fn call<T: serde::de::DeserializeOwned>(
+    method: &str,
+    url: &str,
+    timeout: Duration,
+) -> io::Result<T> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        .build()
-        .map_err(|e| e.to_string())?;
-    rt.block_on(async { tokio::time::timeout(timeout, status_request()).await })
-        .map_err(|_| "Lite did not answer in time.")?
+        .build()?;
+    rt.block_on(async { tokio::time::timeout(timeout, request(method, url)).await })
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "Lite did not answer in time."))?
+}
+
+fn query(timeout: Duration) -> Result<Service, String> {
+    call("GET", "/api/dashboard/service", timeout)
         .map_err(|e| format!("Cannot contact Monoize Lite: {e}"))
+}
+
+fn offline(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+    )
+}
+
+pub(super) fn launch(client: ClientKind, args: Vec<String>) -> Result<(), String> {
+    let url = format!(
+        "/api/dashboard/clients/{}/launch",
+        super::clients::id(client)
+    );
+    let spec: ClientLaunch = call("POST", &url, Duration::from_secs(30)).map_err(|e| {
+        if offline(&e) {
+            "Start Monoize Lite before launching a client.".into()
+        } else {
+            e.to_string()
+        }
+    })?;
+    let mut command = Command::new(&spec.program);
+    command.args(spec.args).args(args).envs(spec.env);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        Err(format!("{}: {}", spec.program, command.exec()))
+    }
+    #[cfg(windows)]
+    {
+        let status = command
+            .status()
+            .map_err(|e| format!("{}: {e}", spec.program))?;
+        std::process::exit(status.code().unwrap_or(1));
+    }
+}
+
+pub(super) fn undo(client: Option<ClientKind>) -> Result<(), String> {
+    let mut url = String::from("/api/dashboard/clients");
+    if let Some(kind) = client {
+        url.push('/');
+        url.push_str(&super::clients::id(kind));
+    }
+    let result: ClientUndo = match call("DELETE", &url, Duration::from_secs(30)) {
+        Ok(result) => result,
+        Err(e) if offline(&e) => super::clients::undo(client).map_err(|e| e.message)?,
+        Err(e) => return Err(e.to_string()),
+    };
+    for id in result.kept_keys {
+        eprintln!("Kept edited API key {id}. Remove it in API Keys if no longer needed.");
+    }
+    if !result.errors.is_empty() {
+        return Err(result.errors.join("\n"));
+    }
+    println!(
+        "Client settings restored. Restart running clients; sessions saved with a removed provider may need Monoize or another model."
+    );
+    Ok(())
 }
 
 pub(super) fn current_path() -> Option<std::path::PathBuf> {
@@ -108,6 +183,7 @@ pub(super) fn install(config: &Path, standalone: bool) -> Result<(), String> {
 }
 
 pub(super) fn uninstall() -> Result<(), String> {
+    undo(None)?;
     platform::uninstall()?;
     println!(
         "{}",

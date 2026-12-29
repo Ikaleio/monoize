@@ -1,5 +1,4 @@
-use super::{CompiledLiteSnapshot, clients, edit, history::History, runner::Gateway};
-use crate::edit::Error;
+use super::{CompiledLiteSnapshot, history::History, runner::Gateway};
 use monoize_control::Health;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
@@ -67,7 +66,7 @@ impl Active {
 #[derive(PartialEq)]
 pub(super) struct Access {
     pub base_url: String,
-    key: Result<Option<String>, String>,
+    pub prefix: Result<String, String>,
 }
 
 impl Access {
@@ -81,15 +80,7 @@ impl Access {
         }
         Arc::new(Self {
             base_url: format!("http://{address}{prefix}"),
-            key: snapshot.inbound.client_key.clone(),
-        })
-    }
-
-    pub(super) fn client(&self) -> Result<clients::Gateway<'_>, Error> {
-        let key = self.key.as_ref().map_err(edit::invalid)?;
-        Ok(clients::Gateway {
-            base_url: &self.base_url,
-            key: key.as_deref(),
+            prefix: snapshot.inbound.client_prefix(),
         })
     }
 }

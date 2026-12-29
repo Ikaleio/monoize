@@ -144,6 +144,16 @@ pub fn render_root_help(ansi: bool) -> String {
             "Create a starter monoize-lite.toml configuration file",
         ),
         ("lite install", "[-c FILE]", "Start Lite now and at login"),
+        (
+            "lite launch",
+            "CLIENT [ARGS...]",
+            "Run a coding client through Lite",
+        ),
+        (
+            "lite undo",
+            "CLIENT|--all",
+            "Restore client settings, even offline",
+        ),
         ("lite uninstall", "", "Stop Lite and remove it from login"),
         ("lite status", "", "Check the background service"),
     ] {
@@ -247,6 +257,8 @@ pub fn render_help(ansi: bool) -> String {
         ("monoize lite profiles", "[-c FILE]"),
         ("monoize lite check", "[-c FILE]"),
         ("monoize lite init", "[-c FILE] [--force]"),
+        ("monoize lite launch", "CLIENT [ARGS...]"),
+        ("monoize lite undo", "CLIENT|--all"),
         ("monoize lite install", "[-c FILE]   Start now and at login"),
         ("monoize lite uninstall", "Stop and remove from login"),
         ("monoize lite status", "Check the background service"),
