@@ -131,7 +131,7 @@ impl Call {
         };
         if self.client == DownstreamProtocol::AnthropicMessages
             && !self.client.is_same_family(attempt.provider_type)
-            && let Some(error) = urp::codec::messages::response_error(&response)
+            && let Some(error) = urp::codec::messages::failure(&response.end)
         {
             return Err(errors::reported_failure(&error, arrival.response, self.mask).error);
         }

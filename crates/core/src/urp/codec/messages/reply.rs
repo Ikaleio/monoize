@@ -64,21 +64,9 @@ fn is_cut_off(node: &Node) -> bool {
     !arguments.trim().is_empty() && parse_tool_call_json(arguments).is_err()
 }
 
-/// An upstream may send a successful response with no answer at all. A refusal or a limit
-/// also permits an empty message, but already tells the client why it stopped.
-pub(super) fn missing_answer(end: &End) -> Option<ApiError> {
-    (end.status == Status::Completed && matches!(end.finish, None | Some(FinishReason::Stop))).then(
-        || ApiError {
-            status: Some(502),
-            class: Some("api_error".into()),
-            message: Some("the upstream returned an empty answer".into()),
-            ..ApiError::default()
-        },
-    )
-}
-
-/// The error behind a response without a usable answer.
-pub(super) fn failure(end: &End) -> Option<ApiError> {
+/// Clients decide whether to continue a successful turn with no visible output. They need
+/// the real stop reason and usage even when the provider returned no content blocks.
+pub(crate) fn failure(end: &End) -> Option<ApiError> {
     let reason = match end.status {
         Status::Failed => "the upstream response failed",
         Status::Cancelled => "the upstream response was cancelled",
