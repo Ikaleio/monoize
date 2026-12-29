@@ -33,16 +33,16 @@ impl<'a> Identifiers<'a> {
 
     fn get(&self, key: &str) -> Option<String> {
         let typed = match key {
-            "session_id" => &self.request.session,
-            "prompt_cache_key" => &self.request.cache.key,
-            "user" => &self.request.user,
-            _ => &None,
+            "session_id" => self.request.session_id(),
+            "prompt_cache_key" => self.request.cache.key.as_deref(),
+            "user" => self.request.user.as_deref(),
+            _ => None,
         };
         let untyped = || {
             let (_, value) = self.unknown.iter().find(|(path, _)| path == key)?;
             identifier(value)
         };
-        typed.as_deref().and_then(filled).or_else(untyped)
+        typed.and_then(filled).or_else(untyped)
     }
 
     fn metadata(&self, key: &str) -> Option<String> {

@@ -74,7 +74,7 @@ fn translate_cache(request: &mut Request, upstream: &Upstream<'_>, losses: &mut 
         .is_some_and(|n| n.origin() == Protocol::Messages);
     if messages
         && request.cache.key.is_none()
-        && let Some(identity) = request.session.as_ref().or(request.user.as_ref())
+        && let Some(identity) = request.session_id().or(request.user.as_deref())
         && (request.cache.placement.is_some()
             || request.tools.iter().any(|t| t.cache.is_some())
             || request.input.iter().any(|n| n.cache.is_some()))

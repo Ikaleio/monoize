@@ -123,6 +123,28 @@ pub enum ThinkingHistory {
 }
 
 impl Request {
+    /// Messages can put a session identifier inside metadata.user_id alongside fields that
+    /// change when the user resumes from a different entry point. Borrow it without changing
+    /// the original identifier, which a native upstream still needs verbatim.
+    pub(crate) fn session_id(&self) -> Option<&str> {
+        if let Some(session) = &self.session {
+            return Some(session);
+        }
+        if self.native.as_ref()?.origin() != Protocol::Messages {
+            return None;
+        }
+        #[derive(Deserialize)]
+        struct Identity<'a> {
+            session_id: &'a str,
+        }
+        let user = self.user.as_deref()?.trim_start();
+        if !user.starts_with('{') {
+            return None;
+        }
+        let id = serde_json::from_str::<Identity<'_>>(user).ok()?.session_id;
+        (!id.is_empty()).then_some(id)
+    }
+
     /// Visits every cache marker, in the order of the prompt.
     pub fn each_marker(&mut self, visit: &mut impl FnMut(&mut Option<CacheBreakpoint>)) {
         fn is_marked(node: &Node) -> bool {
