@@ -20,6 +20,7 @@ hyper = { version = "1", features = ["client", "http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 ipnet.workspace = true
 jiff.workspace = true
+jsonc-parser = { version = "0.35", features = ["cst", "serde_json"] }
 mimalloc.workspace = true
 regex.workspace = true
 reqwest.workspace = true
@@ -36,6 +37,7 @@ tower-http.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
+yaml-edit = { version = "0.3.6", default-features = false }
 yansi = "1.0.1"
 
 [target."cfg(windows)".dependencies]
