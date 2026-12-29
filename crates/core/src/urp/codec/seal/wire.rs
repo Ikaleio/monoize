@@ -1,4 +1,5 @@
-//! A byte carrier for reasoning and checkpoints. A client concatenates stream deltas verbatim.
+//! A byte carrier for reasoning and checkpoints. The wire is streamable; clients that keep
+//! only the last signature delta require a single complete value.
 //! The marker and length occupy four Base64 quanta. Spaces pad the JSON header to a whole
 //! number of triples. Payload quanta follow directly, not through another Base64 encoder.
 //! Only the last quartet can need filler. The final nine bytes record its original spelling and
@@ -78,18 +79,16 @@ impl<'a> Header<'a> {
     }
 }
 
-/// The payload alphabet can remain ambiguous until the final fragment. No need to guess
-/// whether a provider pads it or uses URL-safe characters at the start of a stream.
-#[derive(Default, Debug)]
-pub(in crate::urp::codec) struct Chunks {
+/// The footer describes the vendor's spelling, not the normalized alphabet on our wire.
+#[derive(Default)]
+struct Trailer {
     len: u64,
     standard: bool,
     url: bool,
     padding: u8,
-    damaged: bool,
 }
 
-impl Chunks {
+impl Trailer {
     fn scan(&mut self, text: &str) -> bool {
         let body = text.trim_end_matches('=');
         let pad = text.len() - body.len();
@@ -111,52 +110,10 @@ impl Chunks {
 
     fn finish(&self, output: &mut String) {
         let mut end = [0; 9];
-        end[0] = if self.damaged {
-            255
-        } else {
-            self.padding | (u8::from(self.url) * URL)
-        };
+        end[0] = self.padding | (u8::from(self.url) * URL);
         end[1..].copy_from_slice(&self.len.to_be_bytes());
         output.extend(std::iter::repeat_n('A', (4 - self.len as usize % 4) % 4));
         B64.encode_string(end, output);
-    }
-
-    /// Called only for deltas of a signature. A non-alphabet first piece requires the complete
-    /// node instead. Never commit a footer for a stream that changed spelling halfway through.
-    pub(super) fn push(&mut self, sealed: &mut Sealed, model: &str) -> Option<String> {
-        let first = self.len == 0;
-        if self.damaged {
-            return None;
-        }
-        if !self.scan(&sealed.value) {
-            if first {
-                *self = Self::default();
-            } else {
-                self.damaged = true;
-            }
-            return None;
-        }
-        let mut output = if first {
-            Header::state(sealed, Some(model), Form::Base64)
-                .write(sealed.value.len())
-                .ok()?
-        } else {
-            String::new()
-        };
-        let mut piece = std::mem::take(&mut sealed.value);
-        normalize(&mut piece);
-        if first {
-            output.push_str(&piece);
-            Some(output)
-        } else {
-            Some(piece)
-        }
-    }
-
-    pub(in crate::urp::codec) fn end(self) -> String {
-        let mut suffix = String::with_capacity(END + 3);
-        self.finish(&mut suffix);
-        suffix
     }
 }
 
@@ -338,7 +295,7 @@ fn encode(
         text.push_str(std::str::from_utf8(&bytes).expect("Base64"));
         bytes.len() as u64
     };
-    Chunks {
+    Trailer {
         len,
         ..Default::default()
     }
@@ -347,12 +304,16 @@ fn encode(
 }
 
 pub(super) fn write(mut sealed: Sealed, model: Option<&str>) -> io::Result<String> {
-    let mut chunks = Chunks::default();
+    let mut trailer = Trailer::default();
     let wire = Wire::new(&sealed.value);
     let mut body = None;
     let large = payload::has_large_text(&sealed.value);
-    let alphabet = if !large {
-        chunks.scan(&sealed.value)
+    let alphabet = if !large && payload::validate_base64_bytes(sealed.value.as_bytes()) {
+        trailer.len = sealed.value.len() as u64;
+        trailer.padding = (sealed.value.len() - sealed.value.trim_end_matches('=').len()) as u8;
+        true
+    } else if !large {
+        trailer.scan(&sealed.value)
     } else if let Some(spool) = &wire.spool
         && payload::is_validated_base64(&sealed.value) == Some(true)
     {
@@ -360,8 +321,8 @@ pub(super) fn write(mut sealed: Sealed, model: Option<&str>) -> io::Result<Strin
         let mut last = [0; 4];
         wire.read(end, &mut last)
             .ok_or_else(|| io::Error::other("short state"))?;
-        chunks.len = wire.len() as u64;
-        chunks.padding = last.iter().filter(|&&b| b == b'=').count() as u8;
+        trailer.len = wire.len() as u64;
+        trailer.padding = last.iter().filter(|&&b| b == b'=').count() as u8;
         let mut part = spool
             .base64_view(0..end)
             .ok_or_else(|| io::Error::other("missing state"))?;
@@ -373,7 +334,7 @@ pub(super) fn write(mut sealed: Sealed, model: Option<&str>) -> io::Result<Strin
     } else {
         let mut valid = true;
         payload::read_utf8_chunks(payload::text_reader(&sealed.value)?, |piece| {
-            valid &= chunks.scan(piece);
+            valid &= trailer.scan(piece);
             Ok(())
         })?;
         if valid {
@@ -391,11 +352,15 @@ pub(super) fn write(mut sealed: Sealed, model: Option<&str>) -> io::Result<Strin
         );
     }
     let mut output = Header::state(&sealed, model, Form::Base64).write(sealed.value.len())?;
-    let mut data = body.unwrap_or_else(|| std::mem::take(&mut sealed.value));
-    if !large {
-        normalize(&mut data);
+    if let Some(body) = body {
+        output.push_str(&body);
+    } else if trailer.url {
+        normalize(&mut sealed.value);
+        output.push_str(&sealed.value);
+    } else {
+        output.push_str(sealed.value.trim_end_matches('='));
+        output.extend(std::iter::repeat_n('A', trailer.padding as usize));
     }
-    output.push_str(&data);
-    chunks.finish(&mut output);
+    trailer.finish(&mut output);
     Ok(output)
 }

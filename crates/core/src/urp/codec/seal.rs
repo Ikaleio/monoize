@@ -11,7 +11,7 @@ use crate::payload;
 use crate::urp::{Protocol, Sealed};
 use base64::{Engine as _, prelude::BASE64_URL_SAFE_NO_PAD, read::DecoderReader};
 use serde::Deserialize;
-use std::io::{self, Read};
+use std::io::Read;
 
 const PREFIX: &str = "mz2.";
 
@@ -81,51 +81,3 @@ fn open(text: &str) -> Option<Option<Sealed>> {
 }
 
 pub(super) use wire::checkpoint::{checkpoint, open_checkpoint};
-
-/// Per open signature. Only ambiguous text needs temporary storage; Base64 deltas need just
-/// their byte count and alphabet. None has the size of one pointer on nodes without state.
-#[derive(Default, Debug)]
-pub(super) struct Fragments(Option<Box<Pending>>);
-
-#[derive(Debug)]
-enum Pending {
-    Writing(wire::Chunks),
-    Collect(Sealed),
-}
-
-impl Fragments {
-    pub fn piece(
-        &mut self,
-        mut sealed: Sealed,
-        complete: bool,
-        carrier: Protocol,
-        model: Option<&str>,
-    ) -> Option<String> {
-        if let Some(pending) = self.0.as_deref_mut() {
-            match pending {
-                Pending::Writing(chunks) => return chunks.push(&mut sealed, model?),
-                Pending::Collect(held) => held.value.push_str(&sealed.value),
-            }
-            return None;
-        }
-        if complete || model.is_none() || (sealed.origin == carrier && sealed.model.is_none()) {
-            return close(sealed, carrier, model);
-        }
-        let mut chunks = wire::Chunks::default();
-        if !payload::has_large_text(&sealed.value)
-            && let Some(piece) = chunks.push(&mut sealed, model?)
-        {
-            self.0 = Some(Box::new(Pending::Writing(chunks)));
-            return Some(piece);
-        }
-        self.0 = Some(Box::new(Pending::Collect(sealed)));
-        None
-    }
-
-    pub fn finish(&mut self, carrier: Protocol, model: Option<&str>) -> Option<String> {
-        match *self.0.take()? {
-            Pending::Writing(chunks) => Some(chunks.end()),
-            Pending::Collect(sealed) => close(sealed, carrier, model),
-        }
-    }
-}

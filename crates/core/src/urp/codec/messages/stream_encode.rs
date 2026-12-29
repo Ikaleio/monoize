@@ -59,7 +59,6 @@ pub struct StreamEncoder {
 #[derive(Debug)]
 struct Open {
     track: Track,
-    signature: crate::urp::codec::seal::Fragments,
     /// Index of the block on the wire.
     index: u32,
 }
@@ -441,11 +440,7 @@ impl StreamEncoder {
         self.frame("content_block_start", object);
         let ends = track.done && !(self.fragments && track.takes_fragment());
         let pending = std::mem::take(&mut track.pending);
-        self.open = Some(Open {
-            track,
-            index,
-            signature: Default::default(),
-        });
+        self.open = Some(Open { track, index });
         if let Some(text) = words {
             self.write_delta(Delta::Text {
                 text,
@@ -462,11 +457,7 @@ impl StreamEncoder {
     }
 
     fn close(&mut self) -> Option<Track> {
-        let model = self.envelopes.then_some(self.answered.as_str());
-        if let Some(tail) = self.open.as_mut()?.signature.finish(ORIGIN, model) {
-            self.delta_frame("signature_delta", "signature", tail);
-        }
-        let Open { track, index, .. } = self.open.take()?;
+        let Open { track, index } = self.open.take()?;
         let mut object = Map::new();
         object.put("index", index);
         self.frame("content_block_stop", object);
@@ -495,13 +486,15 @@ impl StreamEncoder {
                     self.delta_frame("thinking_delta", "thinking", text);
                 }
             }
-            Delta::Sealed { sealed, complete } => {
-                let model = self.envelopes.then_some(self.answered.as_str());
-                let Some(open) = &mut self.open else { return };
-                let Some(state) = open.signature.piece(sealed, complete, ORIGIN, model) else {
+            Delta::Sealed { sealed, .. } => {
+                let side = Side::Client {
+                    issuer: self.envelopes.then_some(&self.answered),
+                };
+                let Some(state) = side.seal(sealed) else {
                     return;
                 };
-                if open.track.shape == Shape::Compaction {
+                let compacts = |open: &Open| open.track.shape == Shape::Compaction;
+                if self.open.as_ref().is_some_and(compacts) {
                     self.compaction_frame("encrypted_content", state);
                 } else {
                     self.delta_frame("signature_delta", "signature", state);

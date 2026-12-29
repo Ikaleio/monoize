@@ -130,7 +130,7 @@ impl Track {
             return true;
         }
         match self.shape {
-            Shape::Reasoning => !self.progress.sealed,
+            Shape::Reasoning => true,
             Shape::Text | Shape::Refusal => !matches!(next.shape, Shape::Text | Shape::Refusal),
             _ => false,
         }
@@ -214,10 +214,12 @@ impl Progress {
                 self.part = *part;
                 self.text += text.len();
             }
-            Delta::Sealed { complete, .. } => {
+            Delta::Sealed { sealed, complete } => {
+                // Some clients keep only the last signature delta. Send one whole envelope.
+                let fits = *complete || (sealed.origin == ORIGIN && sealed.model.is_none());
                 let repeated = *complete && self.sealed;
-                self.sealed = true;
-                return !repeated;
+                self.sealed |= fits;
+                return fits && !repeated;
             }
             _ => {}
         }
