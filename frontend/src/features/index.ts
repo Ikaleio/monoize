@@ -25,7 +25,8 @@ export const capture: boolean = true;
 /** The pages that edit capability rules and custom transforms. The provider dialog has its own part. */
 export const capabilityRules: boolean = true;
 export const customTransforms: boolean = true;
-export const runtimeSettings: boolean = true;
+/** Settings that each server node stores for itself, such as its memory limits and addresses. */
+export const serverSettings: boolean = true;
 /** Named orders of providers, one of which is in use. */
 export const profiles: boolean = false;
 /** Coding tools on this computer that can be pointed at this gateway. */

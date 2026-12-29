@@ -128,7 +128,8 @@ def main():
 
     for name in SOURCES:
         if name.endswith("OFL.txt"):
-            shutil.copyfile(CACHE / name, OUT / name)
+            lines = (CACHE / name).read_text().splitlines()
+            (OUT / name).write_text("".join(f"{line.rstrip()}\n" for line in lines))
     covered = "".join(chr(code) for code in sorted(used & sans.getBestCmap().keys()))
     (OUT / "characters.txt").write_text(covered + "\n")
     print(f"{len(covered)} Han, kana and full-width characters")

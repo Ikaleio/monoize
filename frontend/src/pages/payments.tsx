@@ -12,13 +12,15 @@ import { usePaymentChannels } from "@/lib/swr";
 import { ChannelDialog } from "./payments/channel-dialog";
 import { ChannelsTab } from "./payments/channels-tab";
 import { OrderFilters, OrdersTab, type OrderFilterState } from "./payments/orders-tab";
+import { RechargeSettingsTab } from "./payments/recharge-settings-tab";
 
-const PAYMENTS_TABS = ["channels", "orders"] as const;
+const PAYMENTS_TABS = ["channels", "orders", "settings"] as const;
 const STATUS_FILTERS: readonly OrderFilterState["status"][] = ["all", ...ORDER_STATUSES];
 
 /**
- * `/dashboard/payments` (recharge-system.spec.md §11): admin page with two
- * tabs — payment-channel CRUD and the global recharge-orders view (RC-M1).
+ * `/dashboard/payments` (recharge-system.spec.md §11): admin page with three
+ * tabs — payment-channel CRUD, the global recharge-orders view (RC-M1), and the
+ * settings shared by all payment channels.
  * The page owns the shared toolbar row, so it also owns the channel dialog and
  * the order query state that the toolbar controls. Tab and filters live in
  * the URL (RC-M1).
@@ -52,20 +54,21 @@ export function PaymentsPage() {
       <PageHeader title={t("payments.title")} />
       <Tabs
         value={tab}
-        onValueChange={(value) => setTab(value === "orders" ? "orders" : "channels")}
+        onValueChange={(value) => setTab(value as (typeof PAYMENTS_TABS)[number])}
         className="space-y-3"
       >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <TabsList>
             <TabsTrigger value="channels">{t("payments.channelsTab")}</TabsTrigger>
             <TabsTrigger value="orders">{t("payments.ordersTab")}</TabsTrigger>
+            <TabsTrigger value="settings">{t("payments.settingsTab")}</TabsTrigger>
           </TabsList>
           {tab === "channels" ? (
             <Button onClick={() => openChannelDialog(null)}>
               <Plus aria-hidden="true" />
               {t("payments.create")}
             </Button>
-          ) : (
+          ) : tab === "orders" ? (
             <OrderFilters
               value={orderFilters}
               onChange={(next) => {
@@ -75,13 +78,17 @@ export function PaymentsPage() {
                 setOrdersOffset(0);
               }}
             />
-          )}
+          ) : null}
         </div>
         <TabsContent value="channels" className="mt-0">
           <ChannelsTab onEdit={openChannelDialog} />
         </TabsContent>
         <TabsContent value="orders" className="mt-0">
           <OrdersTab filters={orderFilters} offset={ordersOffset} onOffsetChange={setOrdersOffset} />
+        </TabsContent>
+        {/* Stays mounted so that switching tabs keeps unsaved edits and their guard. */}
+        <TabsContent value="settings" forceMount className="mt-0 data-[state=inactive]:hidden">
+          <RechargeSettingsTab />
         </TabsContent>
       </Tabs>
       <ChannelDialog

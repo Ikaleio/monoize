@@ -146,11 +146,11 @@ The build automatically compiles the frontend and embeds it into `./target/relea
 | `MONOIZE_LISTEN` | `0.0.0.0:8080` | Listen address and port |
 | `MONOIZE_DATABASE_DSN` | `sqlite://./data/monoize.db` | Database connection string (SQLite or PostgreSQL; also accepts `DATABASE_URL`) |
 
-Other runtime settings can be changed in the dashboard under `System Settings -> Runtime settings`.
+Other runtime settings can be changed in the dashboard, in the `Server` section of `System Settings`.
 
 ### Memory and workers
 
-Use **System Settings → Runtime settings → Memory and workers** for each server node. Environment variables such as `MONOIZE_MEMORY_LIMIT_BYTES`, `MONOIZE_STORAGE`, `MONOIZE_WORKER_THREADS` and `MONOIZE_MAX_BLOCKING_THREADS` seed a new node. Saved settings take precedence. Lite uses the same resource manager and reads top-level TOML values.
+Use **System Settings → Server → Memory, workers and caches** for each server node. Environment variables such as `MONOIZE_MEMORY_LIMIT_BYTES`, `MONOIZE_STORAGE`, `MONOIZE_WORKER_THREADS` and `MONOIZE_MAX_BLOCKING_THREADS` seed a new node. Saved settings take precedence. Lite uses the same resource manager and reads top-level TOML values.
 
 ```toml
 storage = "auto"

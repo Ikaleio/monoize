@@ -3,16 +3,20 @@ import { useTranslation } from "react-i18next";
 
 import { StatusAlert } from "@/components/ui/status";
 import type { SystemSettings } from "@/lib/api";
+import { ServerGroup } from "./server-group";
 import { SettingsGroup } from "./settings-layout";
 import { NumberRow, SwitchRow } from "./settings-rows";
+import type { ServerDraft } from "./use-server-settings";
 
 interface AccessSectionProps {
   settings: SystemSettings;
   onChange: (updates: Partial<SystemSettings>) => void;
+  /** The node that serves the dashboard; it alone handles sign-in. */
+  server: ServerDraft;
 }
 
-/** Registration policy plus session and API-key limits. */
-export function AccessSection({ settings, onChange }: AccessSectionProps) {
+/** Registration policy, session and API-key limits, and an external Cap service. */
+export function AccessSection({ settings, onChange, server }: AccessSectionProps) {
   const { t } = useTranslation();
 
   return (
@@ -51,6 +55,8 @@ export function AccessSection({ settings, onChange }: AccessSectionProps) {
           onValueChange={(api_key_max_per_user) => onChange({ api_key_max_per_user })}
         />
       </SettingsGroup>
+
+      <ServerGroup id="access.cap" server={server} />
     </>
   );
 }

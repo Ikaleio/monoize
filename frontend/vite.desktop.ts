@@ -24,5 +24,19 @@ export const desktopConfig: UserConfig = {
       },
     ],
   },
-  build: { outDir: "dist-desktop" },
+  build: {
+    outDir: "dist-desktop",
+    rolldownOptions: {
+      treeshake: {
+        // Lists that these modules compute when they load would keep them in the bundle after the
+        // last use is gone. None of them is imported only for what it does.
+        moduleSideEffects: [
+          {
+            test: /[\\/]src[\\/](?:components|pages)[\\/].*\.tsx?$/,
+            sideEffects: false,
+          },
+        ],
+      },
+    },
+  },
 };

@@ -7,7 +7,6 @@ import { Button } from "@/components/ui/button";
 import { AnimatedButton, motion, transitions } from "@/components/ui/motion";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useReducedMotionPreference } from "@/hooks/use-reduced-motion";
-import type { SettingEntryId } from "./settings-categories";
 import type { SettingChange } from "./settings-diff";
 
 interface SettingsSaveBarProps {
@@ -17,9 +16,11 @@ interface SettingsSaveBarProps {
   changes?: SettingChange[];
   /** Why saving is blocked; `null` when the draft can be saved (SSU-21b). */
   blockedReason?: string | null;
+  /** Why the last save failed, when the failure belongs to no single row. */
+  error?: string | null;
   onDiscard: () => void;
   onSave: () => void;
-  onJump?: (entryId: SettingEntryId) => void;
+  onJump?: (entryId: string) => void;
 }
 
 /** Sticky unsaved-changes bar; the only primary action of the page (SSU-21). */
@@ -28,6 +29,7 @@ export function SettingsSaveBar({
   saving,
   changes,
   blockedReason = null,
+  error = null,
   onDiscard,
   onSave,
   onJump,
@@ -35,7 +37,7 @@ export function SettingsSaveBar({
   const { t } = useTranslation();
   const reduceMotion = useReducedMotionPreference();
   const [changesOpen, setChangesOpen] = useState(false);
-  const jumpTarget = useRef<SettingEntryId | null>(null);
+  const jumpTarget = useRef<string | null>(null);
   const hidden = reduceMotion ? { opacity: 0 } : { opacity: 0, y: 8 };
 
   return (
@@ -101,8 +103,10 @@ export function SettingsSaveBar({
                   </Popover>
                 ) : null}
               </div>
-              {blockedReason ? (
-                <p className="text-sm text-error-foreground">{blockedReason}</p>
+              {(blockedReason ?? error) ? (
+                <p role="alert" className="break-words text-sm text-error-foreground">
+                  {blockedReason ?? error}
+                </p>
               ) : null}
             </div>
             <div className="flex items-center gap-2">

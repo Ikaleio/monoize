@@ -85,7 +85,7 @@ export function ChannelsTab({ onEdit }: ChannelsTabProps) {
           <AlertTitle>{t("payments.originUnsetTitle")}</AlertTitle>
           <AlertDescription>
             <Link
-              to="/dashboard/admin-settings?setting=recharge_public_origin"
+              to="/dashboard/payments?tab=settings"
               className="font-medium underline underline-offset-4"
             >
               {t("payments.originUnsetAction")}

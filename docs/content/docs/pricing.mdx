@@ -13,7 +13,7 @@ If the price list is still empty a few minutes after startup, Monoize probably c
 
 After a failure, the next automatic attempt is an hour away. To get prices sooner, click **Preview** on the models.dev card, wait for the list of changes, and click **Apply N changes**. A preview is good for 10 minutes. After that, run it again.
 
-If the machine needs a proxy to reach the internet, go to **System Settings**, click **Runtime settings**, and fill in **Upstream proxy URL**. Then come back and sync by hand. Monoize doesn't read the system's `HTTP_PROXY` and `HTTPS_PROXY`. This setting is global, so every Channel without a proxy of its own will use it too.
+If the machine needs a proxy to reach the internet, go to **System Settings**, open **Network** under **Server**, and fill in **Upstream proxy URL**. Then come back and sync by hand. Monoize doesn't read the system's `HTTP_PROXY` and `HTTPS_PROXY`. This setting is global, so every Channel without a proxy of its own will use it too.
 
 **Sync metadata now**, on the same card, only updates model information such as context length. It doesn't fetch missing prices.
 
