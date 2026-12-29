@@ -8,7 +8,8 @@ export function shellErrorMessage(error: unknown, t: TFunction): string {
   if (!(error instanceof ShellError)) return apiErrorMessage(error, t);
   switch (error.code) {
     case "missing_command":
-      return t("service.missingCommand");
+      // The message of this code is the path where the engine should be.
+      return t("service.missingCommand", { path: error.message });
     case "offline":
       return t("service.offline");
     case "other":

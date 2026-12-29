@@ -40,7 +40,7 @@
 		"changeAddress": "アドレスを変更",
 		"oldAddress": "{{address}} は引き続き使えます。",
 		"openFile": "設定ファイルを開く",
-		"missingCommand": "monoize コマンドが見つかりません。このコンピュータに Monoize をインストールしてから、もう一度お試しください。",
+		"missingCommand": "Monoize のファイルが不足しています。再インストールしてから、もう一度お試しください。見つからないファイル: {{path}}",
 		"missing": "{{provider}} のキーに使う環境変数 {{variable}} を読み取れません。Provider にキーを入力するか、設定ファイルを修正してください。",
 		"showProvider": "Provider を表示",
 		"needsProvider": "リクエストの送信先となる Provider がありません。",

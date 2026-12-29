@@ -40,7 +40,7 @@
 		"changeAddress": "變更位址",
 		"oldAddress": "{{address}} 仍可使用。",
 		"openFile": "開啟設定檔",
-		"missingCommand": "找不到 monoize 指令。請先在這台電腦上安裝 Monoize，再重試。",
+		"missingCommand": "Monoize 不完整，請重新安裝後再試。缺少的檔案：{{path}}",
 		"missing": "Lite 讀不到 {{provider}} 的金鑰變數 {{variable}}。請在 Provider 中填入金鑰，或修改設定檔。",
 		"showProvider": "檢視 Provider",
 		"needsProvider": "Lite 還沒有可用的 Provider。",

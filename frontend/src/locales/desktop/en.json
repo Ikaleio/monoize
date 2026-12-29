@@ -40,7 +40,7 @@
 		"changeAddress": "Change address",
 		"oldAddress": "{{address}} still works.",
 		"openFile": "Open config file",
-		"missingCommand": "The monoize command was not found. Install Monoize on this computer, then try again.",
+		"missingCommand": "Monoize is incomplete. Reinstall it, then try again. Missing file: {{path}}",
 		"missing": "Lite can't read {{variable}}, the key of {{provider}}. Enter the key in the Provider, or fix the variable in the config file.",
 		"showProvider": "Show Provider",
 		"needsProvider": "Lite has no Provider to send requests to.",
