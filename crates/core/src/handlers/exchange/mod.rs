@@ -13,6 +13,7 @@ mod errors;
 mod frames;
 mod gate;
 mod prepare;
+mod reasoning;
 mod send;
 mod settle;
 mod shaping;
@@ -61,6 +62,7 @@ struct Call {
     gemini_array: bool,
     sockets: SocketIdentity,
     mask: bool,
+    retried_reasoning: bool,
 }
 
 /// Hints that tell which upstream socket or stored parent belongs to the conversation. They come
@@ -256,7 +258,7 @@ impl Exchange {
                 self.call
                     .prepare(&mut slot.attempt, request, Some(self.record.as_mut()));
             let prepared = Box::pin(prepared).await?;
-            let sent = self.call.send(&mut slot.attempt, slot.position, prepared);
+            let sent = self.call.send(slot, &mut self.attempts, prepared);
             let sent = Box::pin(sent).await;
             let refusal = sent.as_ref().err().filter(|failure| {
                 negotiable && self.call.commit.is_some() && failure.refuses_stream
@@ -354,6 +356,7 @@ impl Call {
             commit,
             sockets,
             mask: runtime.mask_sensitive_info,
+            retried_reasoning: false,
         }
     }
 

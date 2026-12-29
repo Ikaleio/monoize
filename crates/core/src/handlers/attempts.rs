@@ -320,7 +320,7 @@ impl AttemptDriver {
             && self.channel_routable(state, attempt).await
     }
 
-    /// Image transport negotiation is another dispatch on the same slot,
+    /// Negotiating an accepted request shape is another dispatch on the same slot,
     /// not a passive failure or a same-Channel retry.
     pub(super) fn negotiate(
         &mut self,
@@ -451,7 +451,7 @@ pub struct MonoizeAttempt {
     pub(super) chat_dialect: urp::ChatDialect,
     pub(super) channel_capability_patch: Option<urp::capabilities::CapabilityPatch>,
     pub(super) snapshot: Arc<RequestRoutingSnapshot>,
-    pub(super) capabilities: OnceLock<urp::capabilities::ResolvedModelCapabilities>,
+    pub(super) capabilities: OnceLock<(urp::capabilities::ResolvedModelCapabilities, bool)>,
     pub(super) client_session_id: Option<String>,
     pub(super) derived_session_affinity: Option<String>,
     pub session_affinity_value: Option<String>,
@@ -478,6 +478,16 @@ impl MonoizeAttempt {
 
     /// `None` for another Monoize, which looks the model up itself, and for a decision API.
     pub fn resolved_capabilities(&self) -> Option<&urp::capabilities::ResolvedModelCapabilities> {
+        self.resolution().map(|(caps, _)| caps)
+    }
+
+    /// A relay can serve another vendor's model on the very same protocol.
+    pub(super) fn native_reasoning(&self, client: DownstreamProtocol) -> bool {
+        client.wire() == self.provider_type.wire()
+            && self.resolution().is_some_and(|(_, native)| *native)
+    }
+
+    fn resolution(&self) -> Option<&(urp::capabilities::ResolvedModelCapabilities, bool)> {
         if self.provider_type.is_decision_only() {
             return None;
         }
@@ -486,17 +496,22 @@ impl MonoizeAttempt {
             let provider = self.snapshot.providers.get(self.provider_index);
             let overrides =
                 provider.map_or(&[][..], |provider| provider.capability_overrides.as_slice());
-            self.snapshot
-                .catalog
-                .resolve_for_channel(
-                    protocol,
-                    Some(self.chat_dialect),
-                    &self.upstream_model,
-                    &self.logical_model,
-                    [&self.runtime().global_capability_overrides, overrides],
-                    self.channel_capability_patch.as_ref(),
-                )
-                .capabilities
+            let resolution = self.snapshot.catalog.resolve_for_channel(
+                protocol,
+                Some(self.chat_dialect),
+                &self.upstream_model,
+                &self.logical_model,
+                [&self.runtime().global_capability_overrides, overrides],
+                self.channel_capability_patch.as_ref(),
+            );
+            let family = resolution.parsed.family.as_str();
+            let native = match self.provider_type {
+                ProviderType::Responses => family == "gpt",
+                ProviderType::Messages => family.starts_with("claude-"),
+                ProviderType::Gemini => family == "gemini" || family.starts_with("gemini-"),
+                _ => false,
+            };
+            (resolution.capabilities, native)
         }))
     }
 

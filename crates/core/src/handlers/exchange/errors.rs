@@ -16,6 +16,7 @@ pub(super) struct Failure {
     pub(super) is_final: bool,
     /// The upstream only makes this answer in one piece.
     pub(super) refuses_stream: bool,
+    pub(super) rejects_reasoning: bool,
 }
 
 impl Failure {
@@ -26,6 +27,7 @@ impl Failure {
             class,
             is_final: false,
             refuses_stream: false,
+            rejects_reasoning: false,
         }
     }
 
@@ -55,6 +57,7 @@ pub(super) fn call_failure(
     let class = classify_retryable_failure(&error);
     Failure {
         refuses_stream,
+        rejects_reasoning: reasoning::refused(&error, upstream),
         ..Failure::new(upstream_error_to_app(error, upstream.wire(), mask), class)
     }
 }

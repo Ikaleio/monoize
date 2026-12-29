@@ -79,7 +79,7 @@ fn marker(text: &str) -> Option<&'static str> {
     }
 }
 
-pub(super) fn enveloped(text: &str) -> bool {
+pub(in crate::urp) fn enveloped(text: &str) -> bool {
     marker(text).is_some()
 }
 

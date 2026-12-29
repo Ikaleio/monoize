@@ -10,11 +10,12 @@ use crate::transforms::output::{Opening, OutputRule, Verdict};
 use crate::urp::{Protocol, Sealed, capabilities::ResolvedModelCapabilities};
 
 /// The rules that run first, in their order. `sealed_by` is the upstream model, when the key wants
-/// every sealed state to name its issuer.
+/// sealed state to name its issuer. Portable clients keep the vendor's own signatures intact.
 pub fn upstream_rules(
     capabilities: &ResolvedModelCapabilities,
     aliases: Aliases,
     sealed_by: Option<&str>,
+    native: bool,
 ) -> Vec<Box<dyn OutputRule>> {
     let mut rules: Vec<Box<dyn OutputRule>> = Vec::new();
     if !aliases.is_empty() {
@@ -27,7 +28,10 @@ pub fn upstream_rules(
         rules.push(Box::new(ReadImages::default()));
     }
     if let Some(model) = sealed_by {
-        rules.push(Box::new(NameIssuer(model.to_owned())));
+        rules.push(Box::new(NameIssuer {
+            model: model.to_owned(),
+            native,
+        }));
     }
     rules
 }
@@ -56,11 +60,17 @@ pub fn client_rules(client: Protocol, wire: &ResolvedDownstreamWire) -> Vec<Box<
 
 /// Names the model that sealed a state. The encoder then wraps the state, so that the next request
 /// does not hand it to another model.
-struct NameIssuer(String);
+struct NameIssuer {
+    model: String,
+    native: bool,
+}
 
 impl OutputRule for NameIssuer {
     fn seal(&mut self, sealed: &mut Sealed) -> bool {
-        sealed.model.get_or_insert_with(|| self.0.clone());
+        // Another gateway's envelope needs its own outer layer even on a native route.
+        if !self.native || crate::urp::codec::seal::enveloped(&sealed.value) {
+            sealed.model.get_or_insert_with(|| self.model.clone());
+        }
         true
     }
 }

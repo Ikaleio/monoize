@@ -204,15 +204,25 @@ fn drop_state_of_others(
     model: &str,
     losses: &mut Losses,
 ) {
-    let is_foreign = |sealed: &Sealed| {
-        let issuer = sealed.model.as_deref();
-        sealed.origin == protocol && issuer.is_some_and(|issuer| issuer != model)
-    };
+    drop_reasoning(request, losses, |state| {
+        state.is_some_and(|s| {
+            s.origin == protocol && s.model.as_deref().is_some_and(|issuer| issuer != model)
+        })
+    });
+}
+
+/// Omit complete thoughts (including their IDs), but only the signature on a tool or text part.
+pub(crate) fn drop_reasoning(
+    request: &mut Request,
+    losses: &mut Losses,
+    reject: impl Fn(Option<&Sealed>) -> bool,
+) {
+    let drop_signature = |sealed: &Sealed| reject(Some(sealed));
     let mut follows_dropped = false;
     request.input.nodes.retain_mut(|node| {
         if let Kind::Reasoning(thought) = &node.kind {
-            let is_dropped = thought.sealed.as_ref().is_some_and(is_foreign)
-                || (follows_dropped && thought.continues);
+            let is_dropped =
+                reject(thought.sealed.as_ref()) || (follows_dropped && thought.continues);
             follows_dropped = is_dropped;
             if is_dropped {
                 losses.add(Owner::Node, None, "reasoning");
@@ -227,7 +237,7 @@ fn drop_state_of_others(
             _ => &[],
         };
         let mut signed = std::iter::once(&**node).chain(parts);
-        if !signed.any(|node| node.signature.as_ref().is_some_and(is_foreign)) {
+        if !signed.any(|node| node.signature.as_ref().is_some_and(drop_signature)) {
             return true;
         }
         let Node {
@@ -238,7 +248,7 @@ fn drop_state_of_others(
             signatures.extend(result.output.iter_mut().map(|part| &mut part.signature));
         }
         for signature in signatures {
-            if signature.take_if(|sealed| is_foreign(sealed)).is_some() {
+            if signature.take_if(|sealed| drop_signature(sealed)).is_some() {
                 losses.add(Owner::Node, None, "signature");
             }
         }

@@ -45,17 +45,19 @@ pub(super) struct Envelope {
 
 impl Call {
     pub(super) async fn send(
-        &self,
-        attempt: &mut MonoizeAttempt,
-        slot: AttemptPosition,
+        &mut self,
+        slot: &mut AttemptSlot,
+        attempts: &mut AttemptDriver,
         prepared: Prepared,
     ) -> Result<(Arrival, Reply), Failure> {
+        let attempt = &mut slot.attempt;
         let Prepared {
             body,
             path,
             model,
             is_stream,
             cached_prefix,
+            replay,
             shaper,
             tap,
         } = prepared;
@@ -67,7 +69,7 @@ impl Call {
             // The client accepts JSON, but the upstream is going to stream.
             strip_client_wire_accept(attempt, &mut headers);
         }
-        if slot.attempt_number == 1 {
+        if slot.position.attempt_number == 1 {
             metrics::histogram!("monoize_post_receive_prep_seconds")
                 .record(self.started_at.elapsed().as_secs_f64());
         }
@@ -89,13 +91,43 @@ impl Call {
         };
         let tap = arrival.tap.clone();
         let sent = self.exchange(attempt, &mut arrival, &envelope, body, cached_prefix);
-        match capture::during(tap, sent).await {
+        let mut result = capture::during(tap, sent).await;
+        if let Err(failure) = &mut result
+            && failure.rejects_reasoning
+            && let Some(request) = replay
+            && self.commit.as_ref().is_none_or(StreamCommit::pending)
+            && !self.is_gone()
+            && is_attempt_channel_healthy(&self.state, attempt).await
+        {
+            self.retried_reasoning = true;
+            failure.error.internal_message =
+                Some("The upstream rejected hidden reasoning. Retrying without it.".to_owned());
+            attempts.negotiate(slot, &failure.error, self.mask);
+            let tap = arrival.tap.clone();
+            let retry = self.retry_reasoning(&mut slot.attempt, &mut arrival, &envelope, *request);
+            result = capture::during(tap, retry).await;
+        }
+        match result {
             Ok(reply) => Ok((arrival, reply)),
             Err(failure) => {
                 arrival.end_recording(Some(describe(&failure.error)));
                 Err(failure)
             }
         }
+    }
+
+    async fn retry_reasoning(
+        &self,
+        attempt: &mut MonoizeAttempt,
+        arrival: &mut Arrival,
+        envelope: &Envelope,
+        mut request: Request,
+    ) -> Result<Reply, Failure> {
+        let mut losses = urp::Losses::default();
+        urp::compat::request::drop_reasoning(&mut request, &mut losses, |_| true);
+        let (body, prefix) = self.encode(attempt, request, &mut losses)?;
+        self.post(attempt, arrival, envelope, body, prefix.as_ref())
+            .await
     }
 
     async fn exchange(

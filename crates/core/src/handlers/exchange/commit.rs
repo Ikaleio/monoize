@@ -23,6 +23,13 @@ type Waiting = oneshot::Sender<AppResult<ForwardedHeaders>>;
 pub(in crate::handlers) struct StreamCommit(Arc<std::sync::Mutex<Option<Waiting>>>);
 
 impl StreamCommit {
+    pub(super) fn pending(&self) -> bool {
+        self.0
+            .lock()
+            .expect("nobody panics with this lock")
+            .is_some()
+    }
+
     /// Sends the status line. Only the first call counts.
     pub(super) fn accept(&self, headers: ForwardedHeaders) {
         if let Some(waiting) = self.take() {

@@ -26,6 +26,7 @@ pub(super) struct Prepared {
     /// Whether the upstream answers in pieces, which is not always what the client asked for.
     pub(super) is_stream: bool,
     pub(super) cached_prefix: Option<CachedInputPrefix>,
+    pub(super) replay: Option<Box<Request>>,
     pub(super) shaper: Shaper,
     pub(super) tap: Option<AttemptRecorder>,
 }
@@ -60,6 +61,10 @@ impl Call {
         };
         let aliases = self.adapt(attempt, &mut request, &mut losses)?;
         self.compaction_headers(attempt, &request);
+        // Preserve only a request that can need negotiation, after the operator's rules. Those
+        // rules and any external calls they make must run once, even on a signature refusal.
+        let replay = (record.is_some() && self.may_retry_reasoning(attempt, &request))
+            .then(|| Box::new(request.clone()));
         if let Some(record) = record {
             record.prepared(attempt, &request);
         }
@@ -91,6 +96,7 @@ impl Call {
         });
         Ok(Prepared {
             shaper: Shaper::new(self, attempt, &plan, &context, aliases),
+            replay,
             body,
             path,
             model,
@@ -286,6 +292,21 @@ impl Call {
             names_issuers,
         };
         let aliases = compat::request::prepare(request, &route, losses).map_err(AppError::from)?;
+        if self.auth.portable_reasoning
+            && names_issuers
+            && self.client.wire() == Some(protocol)
+            && matches!(
+                protocol,
+                Protocol::Messages | Protocol::Responses | Protocol::Gemini
+            )
+            && !attempt.native_reasoning(self.client)
+        {
+            // A raw vendor signature has no model label. Never send it to an unrelated model
+            // that happens to accept the same protocol. A returned envelope has an issuer.
+            compat::request::drop_reasoning(request, losses, |state| {
+                state.is_some_and(|s| s.origin == protocol && s.model.is_none())
+            });
+        }
         let forwarding = &attempt.provider().forwarding;
         let policy = ForwardPolicy {
             target,
@@ -297,7 +318,7 @@ impl Call {
         Ok(aliases)
     }
 
-    fn encode(
+    pub(super) fn encode(
         &self,
         attempt: &mut MonoizeAttempt,
         mut request: Request,

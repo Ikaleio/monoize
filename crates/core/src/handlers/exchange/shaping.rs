@@ -35,7 +35,10 @@ impl Shaper {
             .reasoning_envelope_enabled
             .then_some(attempt.upstream_model.as_str());
         let upstream = match attempt.resolved_capabilities() {
-            Some(capabilities) => upstream_rules(capabilities, aliases, sealed_by),
+            Some(capabilities) => {
+                let native = call.auth.portable_reasoning && attempt.native_reasoning(call.client);
+                upstream_rules(capabilities, aliases, sealed_by, native)
+            }
             None => Vec::new(),
         };
         let wire = call.client_options(attempt);
