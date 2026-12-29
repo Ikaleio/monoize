@@ -1,9 +1,18 @@
 import type { TFunction } from "i18next";
 import { DashboardApiError } from "@/lib/api";
 import { apiErrorMessage } from "@/lib/api-error";
-import { ANTIGRAVITY, FX, OMP, OPENCODE, PI, type Mark } from "./client-marks";
+import {
+  ANTIGRAVITY,
+  FX,
+  OMP,
+  OPENCODE,
+  PI,
+  type Mark,
+  ZAI,
+} from "./client-marks";
 import type {
   Client,
+  ClientApp,
   ClientKind,
   ClientMode,
   ClientOption,
@@ -35,6 +44,8 @@ type ClientTexts = {
   foreignModelKey?: string;
   /** The client's own words for its roles, which its documentation and commands use. */
   roleWords?: true;
+  /** Its sessions stay with the model they began with. */
+  keepsSessions?: true;
   /** What happens to running sessions. */
   sessionsKey: string;
 };
@@ -94,6 +105,37 @@ export const CLIENTS: Record<ClientKind, ClientTexts> = {
     defaultKey: null,
     sessionsKey: "clients.sessionsStay",
   },
+  kimi: {
+    icon: "kimi",
+    defaultKey: "clients.defaultKimi",
+    keepsSessions: true,
+    sessionsKey: "clients.sessionsClose",
+    undoNoteKey: "clients.undoModels",
+  },
+  zcode: {
+    icon: ZAI,
+    defaultKey: "clients.defaultZcode",
+    besideNoteKey: "clients.besideZcode",
+    keepsSessions: true,
+    sessionsKey: "clients.sessionsClose",
+    undoNoteKey: "clients.undoModels",
+  },
+  dsh: {
+    icon: "deepseek",
+    defaultKey: null,
+    besideNoteKey: "clients.besideDsh",
+    sessionsKey: "clients.sessionsStay",
+  },
+};
+
+type Choice = {
+  value: string;
+  labelKey: string;
+  hintKey?: string;
+  /** Cannot be started from here, only added to. */
+  besideOnly?: true;
+  /** The command does nothing without a task, which the user writes behind it. */
+  needsTask?: true;
 };
 
 type OptionTexts = {
@@ -105,7 +147,11 @@ type OptionTexts = {
   /** Only the models that are offered can do this work, so no other name is accepted. */
   offeredOnly?: true;
   /** Names for choices. Others, such as effort levels, are shown as they are. */
-  choices?: { value: string; labelKey: string }[];
+  choices?: Choice[];
+  /** What no value means, when that is one of the choices. */
+  implicit?: string;
+  /** What to know while there is no value. */
+  unsetHintKey?: string;
 };
 
 export const OPTIONS: Record<OptionId, OptionTexts> = {
@@ -121,6 +167,30 @@ export const OPTIONS: Record<OptionId, OptionTexts> = {
   },
   reasoning: { labelKey: "clients.optionEffort" },
   thinking: { labelKey: "clients.optionEffort" },
+  profile: {
+    labelKey: "clients.optionProfile",
+    implicit: "web",
+    choices: [
+      { value: "web", labelKey: "clients.profileWeb" },
+      {
+        value: "headless",
+        labelKey: "clients.profileHeadless",
+        hintKey: "clients.profileHeadlessHint",
+        needsTask: true,
+      },
+      {
+        value: "desktop",
+        labelKey: "clients.appDesktop",
+        hintKey: "clients.profileDesktopHint",
+        besideOnly: true,
+      },
+    ],
+  },
+  title: {
+    labelKey: "clients.roleTitle",
+    unsetHintKey: "clients.titleHint",
+    choices: [{ value: "primary", labelKey: "clients.titlePrimary" }],
+  },
   role_haiku: { label: "Haiku", common: true },
   role_sonnet: { label: "Sonnet" },
   role_opus: { label: "Opus" },
@@ -182,11 +252,15 @@ const MODES: Record<ClientMode, ModeTexts> = {
 export const modeTexts = ({ client }: Client, mode: ClientMode): ModeTexts =>
   (mode === "beside" && CLIENTS[client].beside) || MODES[mode];
 
+/** An app with the name of its client is told apart by what it is. */
+export const appName = (client: Client, { name }: ClientApp, t: TFunction) =>
+  name === client.name ? t("clients.appDesktop") : name;
+
 /** The other programs that follow the client's default, by name. */
-export const otherApps = ({ apps }: Client, t: TFunction) =>
-  apps
+export const otherApps = (client: Client, t: TFunction) =>
+  client.apps
     .filter(({ kind }) => kind !== "cli")
-    .map(({ name }) => name)
+    .map((app) => appName(client, app, t))
     .join(t("clients.separator"));
 
 export const isInstalled = ({ apps }: Client) =>
@@ -209,9 +283,22 @@ export const isCliOnly = (client: Client) =>
   launchableApps(client).length === 0 &&
   client.apps.some(({ kind, installed }) => kind !== "cli" && installed);
 
+/** What is known about the value of an option, if it has one of the named choices. */
+export const choiceOf = ({ id, value }: ClientOption) =>
+  OPTIONS[id].choices?.find((choice) => choice.value === value);
+
+export const isBesideOnly = ({ options }: Client) =>
+  options.some((option) => choiceOf(option)?.besideOnly);
+
+export const needsTask = ({ options }: Client) =>
+  options.some((option) => choiceOf(option)?.needsTask);
+
 export const optionsOf = (options: ClientOption[]): ClientOptions =>
   Object.fromEntries(
-    options.flatMap(({ id, value }) => (value === null ? [] : [[id, value]])),
+    // A role that the user changed on the API Keys page is left to that page.
+    options.flatMap(({ id, value, changed_by_user }) =>
+      value === null || changed_by_user ? [] : [[id, value]],
+    ),
   );
 
 /** The client with choices that are not saved yet. */
@@ -225,6 +312,7 @@ export const withDraft = (
         options: client.options.map((option) => ({
           ...option,
           value: draft[option.id] ?? null,
+          changed_by_user: option.changed_by_user && !draft[option.id],
         })),
       }
     : client;
@@ -256,7 +344,8 @@ export function optionLabel(client: Client, id: OptionId, t: TFunction) {
 
 /**
  * Why a choice was refused. Two roles can lead to the same request, and then they cannot name
- * different models. The service says which two, the one that decides first.
+ * different models. The service says which two, the one that decides first. A rule that the user
+ * wrote for the client's key can also decide before a role, and is named by its place in the list.
  */
 export function clientErrorMessage(
   error: unknown,
@@ -273,5 +362,21 @@ export function clientErrorMessage(
       secondModel: options[second],
     });
   }
+  if (
+    error instanceof DashboardApiError &&
+    error.code === "role_rule_conflict"
+  ) {
+    const [role, rule] = (error.param ?? "").split(",");
+    return t("clients.ruleConflict", {
+      role: optionLabel(client, role as OptionId, t),
+      rule,
+    });
+  }
+  // The other refusals have no code of their own, but each says in English what to do about it.
+  if (
+    error instanceof DashboardApiError &&
+    !["config_conflict", "request_failed"].includes(error.code)
+  )
+    return t("clients.refused", { name: client.name, reason: error.message });
   return apiErrorMessage(error, t);
 }

@@ -17,6 +17,11 @@ export const PI: Mark = {
   viewBox: "0 0 24 24",
   path: "M1 1h16.5v11H12v5.5H6.5V23H1V1zm5.5 5.5V12H12V6.5H6.5z M17.5 12H23v11h-5.5V12z",
 };
+/** ZCode shows the mark of Z.ai as its own. */
+export const ZAI: Mark = {
+  viewBox: "0 0 24 24",
+  path: "M12.105 2L9.927 4.953H.653L2.83 2h9.276zM23.254 19.048L21.078 22h-9.242l2.174-2.952h9.244zM24 2L9.264 22H0L14.736 2H24z",
+};
 
 // Oh My Pi, MIT: https://github.com/can1357/oh-my-pi/blob/main/site/public/favicon.svg
 export const OMP: Mark = {

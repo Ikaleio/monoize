@@ -32,8 +32,10 @@ import { launchApp, launchClient } from "@/lib/shell";
 import { ClientIcon, ClientRow, COLUMNS } from "./clients/client-row";
 import {
   canStart,
+  choiceOf,
   CLIENTS,
   clientErrorMessage,
+  isBesideOnly,
   isIncomplete,
   isInstalled,
   optionFieldId,
@@ -64,39 +66,53 @@ async function undo(t: TFunction, client?: ClientKind) {
   }
 }
 
-/** The actions of the page, and the choices that are not written yet. */
-function useClientActions() {
-  const { t } = useTranslation();
-  const dialog = useKeptDialog<ModeRequest | null>(null);
+/** What the rows show besides the stored state. */
+function useRowState() {
+  /** Choices that are not written yet. */
   const [drafts, setDrafts] = useState<
     Partial<Record<ClientKind, ClientOptions>>
   >({});
   const [busy, setBusy] = useState<ClientKind | null>(null);
   const [checked, setChecked] = useState<ClientKind | null>(null);
   const [expanded, setExpanded] = useState<ReadonlySet<ClientKind>>(new Set());
-
-  const setDraft = (client: ClientKind, draft?: ClientOptions) =>
-    setDrafts((current) => ({ ...current, [client]: draft }));
-  const toggle = (client: ClientKind) =>
-    setExpanded((current) => {
-      const next = new Set(current);
-      if (!next.delete(client)) next.add(client);
-      return next;
-    });
-  const during = async (client: ClientKind, work: () => Promise<unknown>) => {
-    setBusy(client);
-    try {
-      await work();
-    } finally {
-      setBusy(null);
-    }
+  return {
+    drafts,
+    busy,
+    checked,
+    expanded,
+    setDraft: (client: ClientKind, draft?: ClientOptions) =>
+      setDrafts((current) => ({ ...current, [client]: draft })),
+    check: setChecked,
+    expand: (client: ClientKind) =>
+      setExpanded((current) => new Set(current).add(client)),
+    toggle: (client: ClientKind) =>
+      setExpanded((current) => {
+        const next = new Set(current);
+        if (!next.delete(client)) next.add(client);
+        return next;
+      }),
+    during: async (client: ClientKind, work: () => Promise<unknown>) => {
+      setBusy(client);
+      try {
+        await work();
+      } finally {
+        setBusy(null);
+      }
+    },
   };
+}
+
+function useClientActions() {
+  const { t } = useTranslation();
+  const dialog = useKeptDialog<ModeRequest | null>(null);
+  const rows = useRowState();
+  const { setDraft, during } = rows;
 
   /** Leads to the choice that is still missing. False when there is none. */
   const askForMissing = (client: Client) => {
     if (!isIncomplete(client)) return false;
-    setChecked(client.client);
-    setExpanded((current) => new Set(current).add(client.client));
+    rows.check(client.client);
+    rows.expand(client.client);
     const option = client.options.find((item) => item.required && !item.value)!;
     requestAnimationFrame(() =>
       document.getElementById(optionFieldId(client, option))?.focus(),
@@ -109,7 +125,12 @@ function useClientActions() {
     dialog.show({
       client,
       mode,
-      options: optionsOf(client.options),
+      options: optionsOf(
+        // Only what can be started is left when nothing is added to the client any more.
+        mode === "launch"
+          ? client.options.filter((option) => !choiceOf(option)?.besideOnly)
+          : client.options,
+      ),
       thenLaunch,
     });
   };
@@ -131,7 +152,14 @@ function useClientActions() {
     value: string | null,
   ) => {
     const next = client.options.map((item) =>
-      item.id === option.id ? { ...item, value } : item,
+      item.id === option.id
+        ? {
+            ...item,
+            value,
+            // A new choice takes the role back from the API Keys page.
+            changed_by_user: item.changed_by_user && value === null,
+          }
+        : item,
     );
     const options = optionsOf(next);
     setDraft(client.client, options);
@@ -139,6 +167,8 @@ function useClientActions() {
       client.active ?? (client.modes.includes("launch") ? "launch" : null);
     // Without an entry there is no place to keep a choice, so it waits for the entry.
     if (!mode || isIncomplete({ ...client, options: next })) return;
+    if (mode === "launch" && isBesideOnly({ ...client, options: next }))
+      return dialog.show({ client, mode: "beside", options });
     // The plain command would change with it, and so would running sessions of some clients.
     if (mode === "default") return dialog.show({ client, mode, options });
     void during(client.client, async () => {
@@ -156,23 +186,22 @@ function useClientActions() {
     setDraft(client.client);
     if (thenLaunch) launch({ ...client, active: "beside" }, { kind: "cli" });
     // The steps that follow are in the details.
-    if (mode === "export")
-      setExpanded((current) => new Set(current).add(client.client));
+    if (mode === "export") rows.expand(client.client);
   };
   const close = () => {
-    // A choice for the plain command that was not confirmed is dropped.
-    if (dialog.item?.client.active === "default")
-      setDraft(dialog.item.client.client);
+    // A choice that is written only with a confirmation is dropped without one.
+    const client = dialog.item?.client;
+    if (
+      client?.active === "default" ||
+      (client && rows.drafts[client.client]?.profile)
+    )
+      setDraft(client.client);
     dialog.close();
   };
 
   return {
+    ...rows,
     dialog: { ...dialog, close },
-    drafts,
-    busy,
-    checked,
-    expanded,
-    toggle,
     choose,
     launch,
     change,

@@ -22,6 +22,7 @@ import { shortPath } from "@/lib/service";
 import { cn } from "@/lib/utils";
 import { ClientDetails } from "./client-details";
 import {
+  appName,
   canStart,
   CLIENTS,
   isIncomplete,
@@ -29,6 +30,7 @@ import {
   isInstalled,
   lacksKey,
   mainApp,
+  needsTask,
 } from "./clients";
 
 export const COLUMNS =
@@ -153,10 +155,10 @@ function ClientName({
   // A lone command line tool is what one expects, so its version says enough.
   const apps = client.apps
     .filter(({ installed }) => installed)
-    .map(({ kind, name, version }) => {
-      if (kind === "cli") return version ?? t("clients.appCli");
-      // An app that is the whole client has its name above already.
-      return name === client.name && client.apps.length === 1 ? version : name;
+    .map((app) => {
+      if (app.kind === "cli") return app.version ?? t("clients.appCli");
+      // An app that is the whole client is named above already.
+      return client.apps.length === 1 ? app.version : appName(client, app, t);
     })
     .filter(Boolean)
     .join(" · ");
@@ -258,7 +260,7 @@ export function ClientRow(props: ClientRowProps) {
           className="relative flex items-center justify-end gap-1 justify-self-end"
         >
           {app?.kind === "cli" && <CopyCommand client={client} />}
-          {app && (
+          {app && !needsTask(client) && (
             <Button
               type="button"
               variant="outline"

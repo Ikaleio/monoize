@@ -11,7 +11,10 @@ export type ClientKind =
   | "pi"
   | "opencode"
   | "fx"
-  | "agy";
+  | "agy"
+  | "kimi"
+  | "zcode"
+  | "dsh";
 
 /**
  * When a client uses the gateway. `launch`: only when it is started from here. `beside`: also when
@@ -24,7 +27,14 @@ export type ClientMode = "launch" | "beside" | "default" | "export";
 export type ClientStatus = "current" | "changed" | "unreadable";
 
 export type OptionId =
-  "model" | "small_model" | "web_search" | "reasoning" | "thinking" | RoleId;
+  | "model"
+  | "small_model"
+  | "web_search"
+  | "reasoning"
+  | "thinking"
+  | "profile"
+  | "title"
+  | RoleId;
 
 /** A model class or a kind of work that a client gives to a model of its own. */
 export type RoleId = `role_${
@@ -67,7 +77,7 @@ export interface ClientOption {
   value: string | null;
   /** True when the client has no default of its own that works here. */
   required: boolean;
-  /** The user edited its rule on the API Keys page, so it is not set from here any more. */
+  /** The user edited its rule on the API Keys page. It is not set from here until a new choice. */
   changed_by_user: boolean;
 }
 

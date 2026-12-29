@@ -28,7 +28,12 @@ function Consequence({ client, mode, thenLaunch }: ModeRequest) {
   const toDefault = mode === "default";
   const apps = otherApps(client, t);
   const noteKeys = toDefault
-    ? [texts.defaultNoteKey, "clients.olderSessions"]
+    ? [
+        texts.defaultNoteKey,
+        texts.keepsSessions
+          ? "clients.sessionsKeepModel"
+          : "clients.olderSessions",
+      ]
     : [
         mode === "beside" ? texts.besideNoteKey : undefined,
         mode === "export" ? "clients.exportNote" : undefined,

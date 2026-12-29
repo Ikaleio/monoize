@@ -14,6 +14,7 @@ import { formatDateTime } from "@/lib/format-time";
 import { shortPath } from "@/lib/service";
 import { useApiKeys } from "@/lib/swr";
 import {
+  appName,
   CLIENTS,
   isCliOnly,
   isInstalled,
@@ -97,7 +98,7 @@ function AppLaunches({
         {apps.map((app) => (
           <li key={app.name} className="flex items-center gap-3 px-3 py-2">
             <span className="min-w-0 flex-1 truncate text-sm">
-              {app.name}{" "}
+              {appName(client, app, t)}{" "}
               <span className="text-xs text-muted-foreground">
                 {app.version}
               </span>
@@ -106,7 +107,9 @@ function AppLaunches({
               type="button"
               variant="outline"
               size="sm"
-              aria-label={t("clients.launchItem", { name: app.name })}
+              aria-label={t("clients.launchItem", {
+                name: `${client.name}: ${appName(client, app, t)}`,
+              })}
               disabled={disabled}
               onClick={() => onLaunch(app)}
             >

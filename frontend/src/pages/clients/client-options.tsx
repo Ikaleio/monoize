@@ -1,7 +1,12 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
-import { Field, FieldError, FieldLabel } from "@/components/ui/field";
+import {
+  Field,
+  FieldDescription,
+  FieldError,
+  FieldLabel,
+} from "@/components/ui/field";
 import {
   Select,
   SelectContent,
@@ -11,6 +16,7 @@ import {
 } from "@/components/ui/select";
 import type { Client, ClientOption } from "@/lib/clients";
 import {
+  choiceOf,
   CLIENTS,
   isRole,
   OPTIONS,
@@ -41,7 +47,14 @@ function OptionField({
   onChange: (value: string | null) => void;
 }) {
   const { t } = useTranslation();
-  const { choices: named, offeredOnly } = OPTIONS[option.id];
+  const {
+    choices: named,
+    offeredOnly,
+    implicit,
+    unsetHintKey,
+  } = OPTIONS[option.id];
+  const hintKey =
+    option.value === null ? unsetHintKey : choiceOf(option)?.hintKey;
   const choiceLabel = (choice: string) => {
     const known = named?.find(({ value }) => value === choice);
     return known ? t(known.labelKey) : choice;
@@ -64,7 +77,7 @@ function OptionField({
         />
       ) : (
         <Select
-          value={option.value ?? UNSET}
+          value={option.value ?? implicit ?? UNSET}
           disabled={disabled}
           onValueChange={(value) => onChange(value === UNSET ? null : value)}
         >
@@ -72,7 +85,9 @@ function OptionField({
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            {!required && <SelectItem value={UNSET}>{unset}</SelectItem>}
+            {!required && !implicit && (
+              <SelectItem value={UNSET}>{unset}</SelectItem>
+            )}
             {choices.map((choice) => (
               <SelectItem key={choice} value={choice}>
                 {choiceLabel(choice)}
@@ -81,6 +96,7 @@ function OptionField({
           </SelectContent>
         </Select>
       )}
+      {hintKey && <FieldDescription>{t(hintKey)}</FieldDescription>}
       {missing && <FieldError>{t("clients.modelFirst")}</FieldError>}
     </Field>
   );
@@ -115,7 +131,7 @@ function OptionGrid({
               ? t("clients.changedOnKeys")
               : t("clients.ownChoice", { name: client.name })
           }
-          disabled={disabled || option.changed_by_user}
+          disabled={disabled}
           missing={checked && option.required && option.value === null}
           onChange={(value) => onChange(option, value)}
         />
