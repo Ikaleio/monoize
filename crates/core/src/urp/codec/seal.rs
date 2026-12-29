@@ -7,64 +7,34 @@ mod wire;
 pub(in crate::urp) use history::open_history;
 
 use crate::media::bytes;
-use crate::payload::{self, SpoolWriter};
+use crate::payload;
 use crate::urp::{Protocol, Sealed};
-use base64::{
-    Engine as _, prelude::BASE64_URL_SAFE_NO_PAD, read::DecoderReader, write::EncoderWriter,
-};
-use serde::{Deserialize, Serialize};
+use base64::{Engine as _, prelude::BASE64_URL_SAFE_NO_PAD, read::DecoderReader};
+use serde::Deserialize;
 use std::io::{self, Read};
 
 const PREFIX: &str = "mz2.";
-const WRITE_V3: bool = false;
 
 /// The original text format remains readable for stored histories.
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 struct Legacy {
     v: u8,
     provider_type: Protocol,
     model: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     format: Option<String>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default)]
     alone: bool,
     payload: String,
-}
-
-fn legacy(sealed: Sealed, model: &str) -> io::Result<String> {
-    let envelope = Legacy {
-        v: 2,
-        provider_type: sealed.origin,
-        model: sealed.model.unwrap_or_else(|| model.to_owned()),
-        format: sealed.format,
-        alone: sealed.alone,
-        payload: sealed.value,
-    };
-    let encoded = if payload::has_large_text(&envelope.payload) {
-        let scope = payload::current().ok_or_else(|| io::Error::other("no payload scope"))?;
-        let mut writer = EncoderWriter::new(SpoolWriter::new()?, &BASE64_URL_SAFE_NO_PAD);
-        payload::write_json(&mut writer, &serde_json::to_value(envelope)?, Some(&scope))?;
-        scope.insert(writer.finish()?.finish()?)
-    } else {
-        BASE64_URL_SAFE_NO_PAD.encode(serde_json::to_vec(&envelope)?)
-    };
-    Ok(format!("{PREFIX}{encoded}"))
 }
 
 /// A client without envelopes gets the original text, except for a bytes field that cannot
 /// carry it. Such a field can escape the text without attributing it to a model.
 pub(super) fn close(sealed: Sealed, carrier: Protocol, model: Option<&str>) -> Option<String> {
     let model = model.filter(|_| sealed.origin != carrier || sealed.model.is_some());
-    if model.is_none()
-        && (!WRITE_V3 || carrier != Protocol::Gemini || bytes::is_base64(&sealed.value))
-    {
+    if model.is_none() && (carrier != Protocol::Gemini || bytes::is_base64(&sealed.value)) {
         return Some(sealed.value);
     }
-    let encoded = match model {
-        Some(model) if !WRITE_V3 => legacy(sealed, model),
-        _ => wire::write(sealed, model),
-    };
-    encoded
+    wire::write(sealed, model)
         .inspect_err(|error| tracing::warn!(%error, "sealed reasoning state is lost"))
         .ok()
 }
@@ -140,8 +110,7 @@ impl Fragments {
             return close(sealed, carrier, model);
         }
         let mut chunks = wire::Chunks::default();
-        if WRITE_V3
-            && !payload::has_large_text(&sealed.value)
+        if !payload::has_large_text(&sealed.value)
             && let Some(piece) = chunks.push(&mut sealed, model?)
         {
             self.0 = Some(Box::new(Pending::Writing(chunks)));
