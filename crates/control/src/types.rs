@@ -50,30 +50,102 @@ pub struct Profile {
 pub enum ClientKind {
     ClaudeCode,
     Codex,
+    Omp,
+    Pi,
+    Opencode,
+    Fx,
+    Agy,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientMode {
+    Launch,
+    Beside,
+    Default,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientStatus {
+    Current,
+    Changed,
+    Unreadable,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ClientFile {
+    pub path: String,
+    /// Only managed settings. Credentials are masked even on the private socket.
+    pub change: String,
+    pub status: ClientStatus,
+    pub message: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ClientOption {
+    pub id: String,
+    pub kind: String,
+    pub choices: Vec<String>,
+    pub value: Option<String>,
+    pub required: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ClientApp {
+    pub kind: ClientAppKind,
+    pub installed: bool,
+    pub version: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientAppKind {
+    Cli,
+    Desktop,
+    Ide,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ClientState {
     pub client: ClientKind,
-    pub installed: bool,
-    pub config_path: String,
-    pub connection: ClientConnection,
+    pub name: String,
+    pub apps: Vec<ClientApp>,
+    pub modes: Vec<ClientMode>,
+    pub active: Option<ClientMode>,
+    pub status: ClientStatus,
+    pub key_id: Option<String>,
+    pub last_used_at: Option<String>,
+    pub options: Vec<ClientOption>,
+    pub files: Vec<ClientFile>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "status", rename_all = "snake_case")]
-pub enum ClientConnection {
-    Disconnected,
-    Connected {
-        model: String,
-        small_model: Option<String>,
-    },
-    /// Connected earlier, then changed by the user or another tool.
-    Changed,
-    /// The client's own file cannot be parsed, so it is left alone.
-    Unreadable {
-        message: String,
-    },
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClientSettings {
+    pub mode: ClientMode,
+    #[serde(default)]
+    pub options: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct ClientPreview {
+    pub revision: String,
+    pub files: Vec<ClientFile>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+pub struct ClientUndo {
+    pub kept_keys: Vec<String>,
+    pub errors: Vec<String>,
+}
+
+/// For the local CLI only. Environment values may contain credentials.
+#[derive(Default, Serialize, Deserialize)]
+pub struct ClientLaunch {
+    pub program: String,
+    pub args: Vec<String>,
+    pub env: std::collections::BTreeMap<String, String>,
 }
 
 /// A null name returns to the top-level configuration.
