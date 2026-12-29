@@ -68,7 +68,7 @@ impl ItemWriter<'_> {
             Kind::ToolResult(result) => self.tool_result(result, native, &layout)?,
             Kind::Media(media) => media::write_generated(*media, &layout)?,
             Kind::BuiltinCall(call) if native || call.tool == BuiltinTool::WebSearch => {
-                builtin_call(call, &layout)?
+                builtin_call(call, &layout, matches!(self.receiver, Receiver::Client(_)))?
             }
             Kind::BuiltinResult(result) if native => builtin_result(result, &layout),
             Kind::BuiltinCall(BuiltinCall {
@@ -411,7 +411,7 @@ fn tool_call(call: ToolCall, native: bool) -> Object {
     object
 }
 
-fn builtin_call(call: BuiltinCall, layout: &Layout) -> Result<Object, Unsupported> {
+fn builtin_call(call: BuiltinCall, layout: &Layout, client: bool) -> Result<Object, Unsupported> {
     let BuiltinCall {
         tool,
         search,
@@ -446,10 +446,13 @@ fn builtin_call(call: BuiltinCall, layout: &Layout) -> Result<Object, Unsupporte
         arguments => object.put_some("arguments", arguments),
     }
     match search {
-        Some(search) => super::search::write(*search, layout, &mut object),
+        Some(search) => super::search::write(*search, layout, &mut object, client),
         None => put_status(is_error, layout, &mut object),
     }
-    object.put_some("caller", caller.map(write_caller));
+    object.put_some(
+        "caller",
+        caller.filter(|_| !layout.is_empty()).map(write_caller),
+    );
     Ok(object)
 }
 

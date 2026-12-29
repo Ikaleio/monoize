@@ -282,9 +282,6 @@ impl StreamDecoder {
         let citations =
             annotations::read_citations(candidate, &answer, &mut self.chunks, &mut search);
         let logprobs = annotations::read_logprobs(candidate, &answer);
-        if let Some(node) = search {
-            self.nodes = self.assembly.before_parts(node) + 1;
-        }
         let mut facts: BTreeMap<u32, (Vec<_>, Vec<_>)> = BTreeMap::new();
         for (node, citation) in citations {
             facts.entry(node).or_default().0.push(citation);
@@ -294,6 +291,9 @@ impl StreamDecoder {
         }
         for (node, (citations, logprobs)) in facts {
             self.assembly.amend(node, citations, logprobs);
+        }
+        if let Some(node) = search {
+            self.nodes = self.assembly.before_parts(node) + 1;
         }
     }
 

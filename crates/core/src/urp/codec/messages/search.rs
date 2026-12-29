@@ -1,11 +1,10 @@
 //! Search inputs are an object in a complete message, but JSON fragments on the wire.
 
-use super::{ORIGIN, builtin_tool};
+use super::{ORIGIN, builtin_tool, track::Track};
 use crate::urp::{
-    BuiltinCall, CitationSource, Losses, Owner, ToolUsage, Usage, codec::search::write_sources,
-};
-use crate::urp::{
-    BuiltinTool, Kind, Node, Reader, SearchAction, ToolStatus, WebSearch, codec::value::string,
+    BuiltinCall, BuiltinTool, Citation, CitationSource, Delta, Kind, Losses, Node, Owner, Reader,
+    SearchAction, SearchSource, Shape, ToolStatus, ToolUsage, Usage, WebSearch,
+    codec::{search::write_sources, value::string},
 };
 use serde_json::{Value, json};
 
@@ -17,6 +16,7 @@ fn action(query: String) -> Box<WebSearch> {
         }),
         status: Some(ToolStatus::Running),
         sources: Vec::new(),
+        results: Vec::new(),
     })
 }
 
@@ -82,6 +82,85 @@ pub(super) fn translated(node: &Node) -> bool {
         && node.layout(ORIGIN).is_none()
 }
 
+/// A Responses search often lists just URLs. Titles and sometimes even the URLs themselves
+/// arrive on the next text part. Messages clients consume the links from the result block.
+fn enrich<'a>(search: &mut WebSearch, citations: impl Iterator<Item = &'a Citation>) {
+    let only_citations = search.sources.is_empty() && search.results.is_empty();
+    for citation in citations {
+        let CitationSource::Url { url, title } = &citation.source else {
+            continue;
+        };
+        if let Some(source) = search
+            .sources
+            .iter_mut()
+            .chain(&mut search.results)
+            .find(|source| source.url == *url)
+        {
+            if source.title.is_none() {
+                source.title.clone_from(title);
+            }
+        } else if only_citations {
+            search.sources.push(SearchSource {
+                url: url.clone(),
+                title: title.clone(),
+                encrypted: None,
+                native: None,
+            });
+        }
+    }
+}
+
+pub(super) fn fill_titles(nodes: &mut [Node]) {
+    let mut following = None;
+    for node in nodes.iter_mut().rev() {
+        match &mut node.kind {
+            Kind::Text(text) => following = Some(&text.citations),
+            Kind::BuiltinCall(call) => {
+                if let (Some(search), Some(citations)) = (&mut call.search, following.take()) {
+                    enrich(search, citations.iter());
+                }
+            }
+            _ => following = None,
+        }
+    }
+}
+
+/// Wait at most for the adjacent text, only for an incomplete result list. Everything else
+/// continues streaming immediately, including searches that already have titles.
+pub(super) fn awaiting_titles(call: &mut Track, next: Option<&Track>) -> bool {
+    let Some(node) = call.head.as_mut() else {
+        return false;
+    };
+    let Kind::BuiltinCall(call) = &mut node.kind else {
+        return false;
+    };
+    let Some(search) = &mut call.search else {
+        return false;
+    };
+    let complete =
+        !search.sources.is_empty() && search.sources.iter().all(|source| source.title.is_some());
+    if complete || !search.results.is_empty() || search.status != Some(ToolStatus::Completed) {
+        return false;
+    }
+    let Some(next) = next else { return true };
+    if next.shape != Shape::Text {
+        return false;
+    }
+    if !next.done {
+        return true;
+    }
+    let citations = next
+        .pending
+        .iter()
+        .filter_map(|delta| match delta {
+            Delta::Text { citations, .. } => Some(citations),
+            _ => None,
+        })
+        .flatten();
+    enrich(search, citations);
+    false
+}
+
 /// Client-facing blocks only. No other provider can issue an encrypted search document.
 pub(super) fn blocks(node: Node) -> Option<[Value; 2]> {
     let Kind::BuiltinCall(BuiltinCall {
@@ -101,7 +180,10 @@ pub(super) fn blocks(node: Node) -> Option<[Value; 2]> {
         Some(ToolStatus::Failed | ToolStatus::Incomplete | ToolStatus::Running) => {
             json!({"type":"web_search_tool_result_error", "error_code":"unavailable"})
         }
-        _ => Value::Array(write_sources(std::mem::take(&mut search.sources), ORIGIN)),
+        _ => Value::Array(write_sources(
+            crate::urp::codec::search::results(&mut search),
+            ORIGIN,
+        )),
     };
     let input = input(*search)?;
     Some([

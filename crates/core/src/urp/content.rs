@@ -412,6 +412,9 @@ pub struct WebSearch {
     pub status: Option<ToolStatus>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<SearchSource>,
+    /// Detailed results can cover a different set of URLs than the action's source list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub results: Vec<SearchSource>,
 }
 
 #[derive(Debug, Clone, PartialEq, Hash, Serialize, Deserialize)]

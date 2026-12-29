@@ -56,8 +56,9 @@ pub(super) fn content(
     {
         return Ok(Some(Value::String(std::mem::take(text))));
     }
-    if matches!(side, Side::Provider) {
-        super::search::retain_signed(&mut nodes, losses);
+    match side {
+        Side::Provider => super::search::retain_signed(&mut nodes, losses),
+        Side::Client { .. } => super::search::fill_titles(&mut nodes),
     }
     let mut blocks = Vec::with_capacity(nodes.len());
     for node in nodes {
@@ -362,7 +363,13 @@ fn builtin_call(call: BuiltinCall, layout: &Layout) -> Result<Object, Unsupporte
     }
     object.put_some("id", call_id);
     if let Some(search) = search {
-        object.put_some("input", super::search::input(*search));
+        let mut value = super::search::input(*search);
+        if let (Some(Value::Object(typed)), Some(Value::Object(extra))) =
+            (&mut value, input(arguments, true)?)
+        {
+            typed.extend(extra);
+        }
+        object.put_some("input", value);
     } else {
         object.put_some("input", input(arguments, true)?);
     }

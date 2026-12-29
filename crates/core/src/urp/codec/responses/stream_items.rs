@@ -233,6 +233,7 @@ impl StreamEncoder {
         if searches {
             object.put("status", "in_progress");
             object.shift_remove("action");
+            object.shift_remove("results");
         }
         self.item_frame(events::ITEM_ADDED, item, object);
         if searches {

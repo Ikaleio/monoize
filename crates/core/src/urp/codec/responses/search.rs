@@ -15,6 +15,7 @@ use crate::urp::{
 
 pub(super) fn read(reader: &mut Reader) -> Box<WebSearch> {
     let mut search = Box::new(WebSearch::default());
+    search.results = search::sources(reader, "results", ORIGIN);
     search.status = reader.take_spelled("status", |value| {
         token(value).map(|(name, spelling)| (status(&name), spelling))
     });
@@ -55,7 +56,7 @@ pub(super) fn read(reader: &mut Reader) -> Box<WebSearch> {
     search
 }
 
-pub(super) fn write(search: WebSearch, layout: &Layout, object: &mut Object) {
+pub(super) fn write(search: WebSearch, layout: &Layout, object: &mut Object, client: bool) {
     if let Some(state) = search.status {
         let token = layout.token("status", |name| status(name) == state);
         let default = if state == ToolStatus::Running {
@@ -64,6 +65,18 @@ pub(super) fn write(search: WebSearch, layout: &Layout, object: &mut Object) {
             state.as_str()
         };
         object.put("status", token.unwrap_or(default));
+    }
+    if !search.results.is_empty() {
+        object.put("results", search::write_sources(search.results, ORIGIN));
+    } else if client && layout.is_empty() && !search.sources.is_empty() {
+        // Some clients use the detailed result array and ignore action.sources.
+        let results = search.sources.iter().map(|source| {
+            let mut result = typed("text_result");
+            result.put("url", source.url.as_str());
+            result.put_some("title", source.title.as_deref());
+            result
+        });
+        object.put("results", results.collect::<Vec<_>>());
     }
     let Some(action) = search.action else { return };
     let action = match action {

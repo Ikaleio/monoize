@@ -1,8 +1,23 @@
 //! Search options, which Messages, Responses and Chat write almost alike.
 
 use super::value::{Object, Put, exactly, filled, is_filled, sealed, string, strings};
-use crate::urp::{Location, Native, Protocol, Reader, SearchOptions, SearchSource, Slot, Spelling};
+use crate::urp::{
+    Location, Native, Protocol, Reader, SearchOptions, SearchSource, Slot, Spelling, WebSearch,
+};
 use serde_json::{Map, Value};
+
+/// Protocols with a single list of sources prefer the title of a detailed result.
+pub(super) fn results(search: &mut WebSearch) -> Vec<SearchSource> {
+    let mut sources = std::mem::take(&mut search.sources);
+    for result in std::mem::take(&mut search.results) {
+        match sources.iter_mut().find(|source| source.url == result.url) {
+            Some(source) if result.title.is_some() => source.title = result.title,
+            Some(_) => {}
+            None => sources.push(result),
+        }
+    }
+    sources
+}
 
 pub(super) fn sources(reader: &mut Reader, key: &str, origin: Protocol) -> Vec<SearchSource> {
     reader

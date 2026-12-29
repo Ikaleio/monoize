@@ -311,11 +311,21 @@ impl StreamEncoder {
 
     /// Gives the wire to the waiting nodes, as far as the open block allows.
     fn advance(&mut self) {
+        self.drain(false);
+    }
+
+    fn drain(&mut self, finish: bool) {
         while !self.ended {
             self.waiting.retain(|track| !track.done || track.is_ready());
             let Some(at) = self.waiting.iter().position(Track::is_ready) else {
                 return;
             };
+            if !finish && self.waiting[at].shape == Shape::BuiltinCall && !self.waiting[at].native {
+                let (calls, rest) = self.waiting.make_contiguous().split_at_mut(at + 1);
+                if super::search::awaiting_titles(&mut calls[at], rest.first()) {
+                    return;
+                }
+            }
             let next = &self.waiting[at];
             if let Some(open) = &self.open
                 && !open.track.yields_to(next)
@@ -572,7 +582,7 @@ impl StreamEncoder {
                 self.enqueue(None, entry.node, true);
             }
         }
-        self.advance();
+        self.drain(true);
         if self.ended {
             return;
         }

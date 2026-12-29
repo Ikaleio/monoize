@@ -17,6 +17,7 @@ pub(super) fn read(metadata: &mut Reader) -> Option<WebSearch> {
         }),
         status: Some(ToolStatus::Completed),
         sources: Vec::new(),
+        results: Vec::new(),
     })
 }
 
@@ -70,17 +71,17 @@ impl Searches {
     pub fn take(&mut self, kind: &mut Kind) -> bool {
         let sources = match kind {
             Kind::BuiltinCall(call) if call.search.is_some() => {
-                let Some(search) = call.search.take() else {
+                let Some(mut search) = call.search.take() else {
                     return false;
                 };
-                if let Some(SearchAction::Search { query, queries }) = search.action {
+                if let Some(SearchAction::Search { query, queries }) = search.action.take() {
                     if queries.is_empty() {
                         self.queries.extend(query);
                     } else {
                         self.queries.extend(queries);
                     }
                 }
-                search.sources
+                crate::urp::codec::search::results(&mut search)
             }
             Kind::BuiltinResult(result) if result.tool == BuiltinTool::WebSearch => {
                 std::mem::take(&mut result.sources)
