@@ -95,7 +95,7 @@ fn prepare_fx() -> io::Result<()> {
     let fx = clients
         .iter()
         .find(|client| client.client == ClientKind::Fx)
-        .ok_or_else(|| io::Error::other("This version of Lite does not support fx."))?;
+        .expect("fx client state");
     if fx.active.is_some() {
         return Ok(());
     }
@@ -105,12 +105,19 @@ fn prepare_fx() -> io::Result<()> {
         .iter()
         .find(|opt| opt.id == "model" && opt.required)
     {
-        eprintln!(
-            "Which model should fx start with? {}",
-            model.choices.join(", ")
-        );
+        if model.choices.is_empty() {
+            eprintln!("Enter the exact model ID your Lite upstream accepts (Enter cancels).");
+        } else {
+            eprintln!(
+                "Which model should fx start with? {}",
+                model.choices.join(", ")
+            );
+        }
         let mut input = String::new();
         io::stdin().read_line(&mut input)?;
+        if input.trim().is_empty() {
+            return Err(io::Error::other("Cancelled. No settings were changed."));
+        }
         options.insert("model".into(), input.trim().into());
     }
     let payload = serde_json::json!({"mode":"beside","options":options}).to_string();
@@ -203,8 +210,15 @@ pub(super) fn undo(client: Option<ClientKind>) -> Result<(), String> {
     }
     let result: ClientUndo = match call("DELETE", &url, Duration::from_secs(30), None) {
         Ok(result) => result,
-        Err(e) if offline(&e) => super::clients::undo(client).map_err(|e| e.message)?,
-        Err(e) => return Err(e.to_string()),
+        Err(error) => {
+            #[cfg(unix)]
+            let _lock=offline_lock().map_err(|e|format!("Cannot contact Lite ({error}) or lock its settings ({e}). Stop the service and run undo again."))?;
+            #[cfg(windows)]
+            if !offline(&error) && query(Duration::from_secs(1)).is_ok() {
+                return Err(error.to_string());
+            }
+            super::clients::undo(client).map_err(|e| e.message)?
+        }
     };
     for id in result.kept_keys {
         eprintln!("Kept edited API key {id}. Remove it in API Keys if no longer needed.");
@@ -270,9 +284,25 @@ pub(super) fn install(config: &Path, standalone: bool) -> Result<(), String> {
     }
 }
 
+#[cfg(unix)]
+fn offline_lock() -> io::Result<Option<std::fs::File>> {
+    let path = monoize_control::endpoint()?.with_extension("lock");
+    let file = match std::fs::OpenOptions::new().write(true).open(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        other => other?,
+    };
+    file.try_lock().map_err(io::Error::from)?;
+    Ok(Some(file))
+}
+
 pub(super) fn uninstall() -> Result<(), String> {
-    undo(None)?;
-    platform::uninstall()?;
+    let restored = undo(None);
+    if let Err(error) = platform::uninstall() {
+        return Err(match restored {
+            Ok(()) => error,
+            Err(e) => format!("{e}\n{error}"),
+        });
+    }
     println!(
         "{}",
         term::styled(
@@ -281,7 +311,7 @@ pub(super) fn uninstall() -> Result<(), String> {
             term::stdout_color()
         )
     );
-    Ok(())
+    restored
 }
 
 pub(super) fn status() -> Result<(), String> {

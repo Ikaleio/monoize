@@ -1,5 +1,6 @@
 mod bundled;
 use super::{Action, Client, ClientKind, ClientMode, Error, Format, Plan, files, invalid};
+pub(super) use bundled::cached_version;
 use serde_json::{Value, json};
 
 pub(super) const CLIENT: Client = Client {
@@ -15,10 +16,9 @@ pub(super) const CLIENT: Client = Client {
 
 fn provider(plan: &Plan<'_>, id: &str, builtin: bool) -> Result<Value, Error> {
     if builtin {
-        let mut url =
-            reqwest::Url::parse(plan.base).map_err(|_| invalid("Check the gateway URL."))?;
+        let mut url = reqwest::Url::parse(plan.base).expect("validated gateway URL");
         url.path_segments_mut()
-            .map_err(|_| invalid("Check the gateway URL."))?
+            .expect("HTTP base URL")
             .pop_if_empty()
             .extend(["c", &plan.token, "v1"]);
         return Ok(json!({"model_provider":"openai","openai_base_url":url.as_str()}));
@@ -50,7 +50,7 @@ fn beside(plan: &mut Plan<'_>, id: &str) -> Result<Value, Error> {
     #[cfg(unix)]
     {
         let key = files::private("codex.key")?;
-        plan.add(plan.target(&key, Format::Private)?, json!(plan.token))?;
+        plan.owned(&key, plan.token.clone())?;
         entry
             .as_object_mut()
             .unwrap()
@@ -83,8 +83,7 @@ fn configure(plan: &mut Plan<'_>) -> Result<(), Error> {
             || plan.occupied(&home.join(format!("{id}.config.toml")))
     });
     let path = home.join(format!("{id}.config.toml"));
-    let profile = plan.target(&path, Format::Toml)?;
-    plan.sign_in(&["login", "status"]);
+    plan.sign_in(&["login", "status"])?;
     let shared = plan.settings.mode == ClientMode::Beside;
     let mut patch = if shared && !plan.signed_in {
         json!({"model_provider":id})
@@ -121,13 +120,20 @@ fn configure(plan: &mut Plan<'_>) -> Result<(), Error> {
     patch["features"] = json!({"unbounded_connection_retries":false});
     // /model writes the choice into our profile, not into the user's global file.
     // Subsequent launches must not put the old selection back.
-    if matches!(plan.action, Action::Launch | Action::Refresh) {
+    if matches!(plan.action, Action::Launch | Action::Refresh)
+        && let Some(source) = files::contents(&path)?
+    {
+        let profile = Format::Toml.parse(&source)?;
         for key in ["model", "model_reasoning_effort"] {
-            if let Some(value) = profile.data.get(key) {
+            if let Some(value) = profile.get(key) {
                 patch[key] = value.clone();
             }
         }
     }
     plan.launch.args = vec!["--profile".into(), id];
-    plan.add(profile, patch)
+    plan.owned(&path, Format::Toml.apply("", &patch)?)
+}
+
+pub(super) fn clear_cache() -> Result<(), Error> {
+    files::remove_owned(&files::private(bundled::CACHE)?)
 }

@@ -113,7 +113,7 @@ fn configure(plan: &mut Plan<'_>) -> Result<(), Error> {
     let selection =
         json!({"providerId":selected,"modelId":plan.model,"options":{"reasoningLevel":level}});
     patch["config"]["defaultModelSelection"] = selection;
-    plan.add(plan.target(&path, Format::Json)?, patch.clone())?;
+    plan.json(&path, &patch)?;
     if plan.settings.mode != ClientMode::Launch {
         if !plan.default_mode() {
             patch["config"]

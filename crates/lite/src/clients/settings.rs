@@ -9,11 +9,11 @@ use toml_edit::{DocumentMut, Item, Table, TableLike};
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub(super) enum Format {
     Json,
+    Jsonc,
     Toml,
     Yaml,
     Cordis,
     Dotenv,
-    Private,
 }
 
 fn json_doc(source: &str) -> Result<CstRootNode, Error> {
@@ -37,7 +37,9 @@ impl Format {
             return Ok(json!({}));
         }
         let value = match self {
-            Self::Json => json_doc(&source)?.to_serde_value().ok_or_else(malformed)?,
+            Self::Json | Self::Jsonc => json_doc(&source)?
+                .to_serde_value()
+                .unwrap_or_else(|| json!({})),
             Self::Toml => toml::from_str(&source).map_err(|e| {
                 let pos = e.span().map_or(0, |s| s.start);
                 let line = source.as_bytes()[..pos]
@@ -58,7 +60,6 @@ impl Format {
                 }
                 vars
             }
-            Self::Private => return Ok(text.into()),
         };
         if !value.is_object() {
             return Err(malformed());
@@ -69,10 +70,15 @@ impl Format {
     pub fn apply(self, source: &str, patch: &Value) -> Result<String, Error> {
         let text = body(source);
         let result = match self {
-            Self::Json if source.is_empty() => serde_json::to_string_pretty(patch).unwrap() + "\n",
-            Self::Json => {
+            Self::Json | Self::Jsonc if source.is_empty() => {
+                serde_json::to_string_pretty(patch).unwrap() + "\n"
+            }
+            Self::Json | Self::Jsonc => {
                 let doc = json_doc(&text)?;
                 set_json(doc.object_value_or_create().ok_or_else(malformed)?, patch)?;
+                if self == Self::Json {
+                    doc.set_trailing_commas(jsonc_parser::cst::TrailingCommaMode::Never);
+                }
                 doc.to_string()
             }
             Self::Toml => {
@@ -84,9 +90,12 @@ impl Format {
                 let doc = text_or_empty(&text)?;
                 let root = doc.as_mapping().ok_or_else(malformed)?;
                 set_yaml(&root, patch)?;
-                doc.to_string()
+                if !text.is_empty() && yaml_trivia(&text) {
+                    format!("{}\n{}", text.trim_end_matches('\n'), doc)
+                } else {
+                    doc.to_string()
+                }
             }
-            Self::Private => return Ok(patch.as_str().unwrap().to_owned()),
             Self::Cordis => super::dsh::cordis(&text, patch)?,
             Self::Dotenv => super::dsh::dotenv(&text, patch),
         };
@@ -94,35 +103,54 @@ impl Format {
     }
 }
 
+fn yaml_trivia(text: &str) -> bool {
+    text.lines()
+        .all(|s| s.trim().is_empty() || s.trim_start().starts_with('#'))
+}
+
 fn text_or_empty(text: &str) -> Result<yaml_edit::Document, Error> {
-    if text.trim().is_empty() {
+    if yaml_trivia(text) {
         return Ok(yaml_edit::Document::new_mapping());
     }
+    if text.lines().filter(|line| line.trim_end() == "---").count() > 1 {
+        return Err(invalid("Use a single YAML document for client settings."));
+    }
     text.parse()
-        .map_err(|_| invalid("Fix the YAML and try again."))
+        .map_err(|_| invalid("Fix the YAML and keep only one document in this file."))
 }
 
 fn yaml_values(doc: &yaml_edit::Document) -> Result<Value, Error> {
+    let root = doc.as_mapping().ok_or_else(malformed)?;
+    Ok(yaml_map(&root))
+}
+
+fn yaml_map(map: &yaml_edit::Mapping) -> Value {
     let mut data = json!({});
-    if let Some(version) = doc.get("version") {
-        data["version"] = serde_json::from_str(&version.to_string()).unwrap_or(Value::Null);
-    }
-    for group in ["modelRoles", "refs"] {
-        let Some(map) = doc.get_mapping(group) else {
-            continue;
-        };
-        data[group] = json!({});
-        for key in map.keys() {
-            let key = key.as_scalar().ok_or_else(malformed)?.as_string();
-            let value = map.get(key.as_str()).ok_or_else(malformed)?;
-            data[group][key] = value
-                .as_scalar()
-                .map(|s| s.as_string())
-                .unwrap_or_else(|| value.to_string())
-                .into();
+    for (key, node) in map.iter() {
+        if let Some(key) = key.as_scalar() {
+            data[key.as_string()] = yaml_value(&node);
         }
     }
-    Ok(data)
+    data
+}
+
+pub(super) fn yaml_value(node: &yaml_edit::YamlNode) -> Value {
+    if let Some(map) = node.as_mapping() {
+        return yaml_map(map);
+    }
+    if let Some(seq) = node.as_sequence() {
+        return Value::Array(seq.values().map(|n| yaml_value(&n)).collect());
+    }
+    let text = node.to_string();
+    if matches!(text.trim(), "" | "~" | "null" | "NULL" | "Null") {
+        return Value::Null;
+    }
+    serde_json::from_str(&text).unwrap_or_else(|_| {
+        node.as_scalar()
+            .map(|s| s.as_string())
+            .unwrap_or(text)
+            .into()
+    })
 }
 
 fn set_yaml(map: &yaml_edit::Mapping, patch: &Value) -> Result<(), Error> {
@@ -136,7 +164,7 @@ fn set_yaml(map: &yaml_edit::Mapping, patch: &Value) -> Result<(), Error> {
             map.set(key, n);
         } else if let Some(child) = map.get_mapping(key) {
             set_yaml(&child, value)?;
-        } else if !map.contains_key(key) {
+        } else if map.get(key).is_none_or(|n| yaml_value(&n).is_null()) {
             let child = yaml_edit::Mapping::new();
             set_yaml(&child, value)?;
             map.set(key, child);
@@ -176,6 +204,13 @@ fn set_json(object: CstObject, patch: &Value) -> Result<(), Error> {
             for item in next.as_array().unwrap() {
                 array.append(input(item));
             }
+        } else if next.is_object()
+            && prop
+                .value()
+                .and_then(|v| v.to_serde_value())
+                .is_some_and(|v| v.is_null())
+        {
+            prop.set_value(input(next));
         } else if next.is_object() {
             set_json(prop.object_value().ok_or_else(malformed)?, next)?;
         } else if prop.value().and_then(|n| n.to_serde_value()).as_ref() != Some(next) {
@@ -217,18 +252,43 @@ fn set_toml(table: &mut dyn TableLike, patch: &Value) -> Result<(), Error> {
 
 // Descend into a newly inserted subtree too: a user may have added a sibling
 // under one of our keys since the write. Never restore over a changed leaf.
-fn restored(before: &Value, written: &Value, current: &Value) -> Option<Value> {
+fn restored(name: &str, before: &Value, written: &Value, current: &Value) -> Option<Value> {
     if before == written {
         return None;
     }
     if current == written && !before.is_object() {
         return Some(before.clone());
     }
+    if name == "ANTHROPIC_CUSTOM_HEADERS" {
+        let ours = written
+            .as_str()?
+            .lines()
+            .find(|line| line.starts_with("Authorization: Bearer "))?;
+        let lines = current.as_str()?;
+        if !lines.lines().any(|line| line == ours) {
+            return None;
+        }
+        let kept = lines
+            .lines()
+            .filter(|line| *line != ours)
+            .collect::<Vec<_>>()
+            .join("\n");
+        return Some(if kept.is_empty() {
+            before.clone()
+        } else {
+            kept.into()
+        });
+    }
     let object = written.as_object()?;
     let present = current.as_object()?;
     let mut patch = json!({});
     for (key, value) in object {
-        if let Some(old) = restored(&before[key], value, &current[key]) {
+        if matches!(name, "providers" | "model_providers" | "models" | "cordis")
+            && before.get(key).is_none()
+            && current.get(key).is_some()
+        {
+            patch[key] = Value::Null;
+        } else if let Some(old) = restored(key, &before[key], value, &current[key]) {
             patch[key] = old;
         }
     }
@@ -248,15 +308,14 @@ pub(super) fn restore(
     written: &str,
     current: &str,
 ) -> Result<Option<String>, Error> {
-    if format == Format::Private {
-        return Ok(Some(current.into()));
-    }
     let before = format.parse(original.unwrap_or_default())?;
     let last = format.parse(written)?;
     let now = format.parse(current)?;
     let mut patch = json!({});
     for (key, value) in last.as_object().unwrap() {
-        if let Some(old) = restored(&before[key], value, &now[key]) {
+        if format == Format::Cordis && before.get(key).is_none() {
+            patch[key] = Value::Null;
+        } else if let Some(old) = restored(key, &before[key], value, &now[key]) {
             patch[key] = old;
         }
     }

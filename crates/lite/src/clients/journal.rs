@@ -43,18 +43,18 @@ impl Journal {
         let mut journal = files::journal()?;
         if let Some(pending) = journal.pending.take() {
             if pending
-                .writes
-                .iter()
-                .all(|w| files::contents(&w.file.path).is_ok_and(|s| s == w.next))
+                .record
+                .key
+                .as_ref()
+                .is_some_and(|lease| lease.saved())
+                && pending
+                    .writes
+                    .iter()
+                    .all(|w| files::contents(&w.file.path).is_ok_and(|s| s == w.next))
             {
                 journal.records.insert(pending.client, pending.record);
             } else {
                 rollback(&pending.writes)?;
-                journal.records.entry(pending.client).or_insert_with(|| {
-                    let mut record = pending.record;
-                    record.files.clear();
-                    record
-                });
             }
             files::save(&journal)?;
         }
@@ -120,27 +120,46 @@ fn rollback(writes: &[Write]) -> Result<(), Error> {
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Entry {
     pub path: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    edit: Option<UserEdit>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct UserEdit {
     link: Option<PathBuf>,
     format: Format,
     mode: Option<u32>,
     original: Option<String>,
-    pub written: String,
+    written: String,
     change: String,
 }
 
 impl Entry {
     pub fn state(&self) -> ClientFile {
         let mut result = self.preview();
-        let current = files::contents(&self.path).and_then(|text| {
-            if text.as_ref() == Some(&self.written) {
-                return Ok(ClientStatus::Current);
-            }
-            if let Some(text) = text {
-                self.format.parse(&text)?;
-            }
-            Ok(ClientStatus::Changed)
-        });
-        match current {
+        let state = if let Some(edit) = &self.edit {
+            files::contents(&self.path).and_then(|text| {
+                if text.as_ref() == Some(&edit.written) {
+                    return Ok(ClientStatus::Current);
+                }
+                if let Some(text) = text {
+                    edit.format.parse(&text)?;
+                }
+                Ok(ClientStatus::Changed)
+            })
+        } else {
+            self.path
+                .try_exists()
+                .map(|exists| {
+                    if exists {
+                        ClientStatus::Current
+                    } else {
+                        ClientStatus::Changed
+                    }
+                })
+                .map_err(|e| invalid(e.to_string()))
+        };
+        match state {
             Ok(status) => result.status = status,
             Err(error) => {
                 result.status = ClientStatus::Unreadable;
@@ -151,50 +170,77 @@ impl Entry {
     }
 
     fn preview(&self) -> ClientFile {
+        let change = match &self.edit {
+            Some(edit) => edit.change.clone(),
+            None => match self
+                .path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+            {
+                "codex-models.json" => "Private model catalog for Codex",
+                "Claude Desktop - Monoize.json" => {
+                    "Import configuration with the gateway address, Claude models and a private key"
+                }
+                name if name.ends_with(".key") => "Private API key",
+                name if name.ends_with(".ts") => "Provider extension for Monoize",
+                _ => "Private settings for Monoize",
+            }
+            .into(),
+        };
         ClientFile {
             path: self.path.display().to_string(),
-            change: self.change.clone(),
+            change,
             status: ClientStatus::Current,
             message: None,
         }
     }
 
+    pub fn changed(&self, file: &files::ClientFile) -> bool {
+        self.edit
+            .as_ref()
+            .is_some_and(|e| Some(&e.written) != file.source.as_ref())
+    }
+
     fn original(&self, file: &files::ClientFile) -> Result<(Option<String>, Option<u32>), Error> {
-        let Some(source) = &file.source else {
+        let (Some(edit), Some(source)) = (&self.edit, &file.source) else {
             return Ok((None, None));
         };
-        if *source == self.written {
-            return Ok((self.original.clone(), self.mode));
+        if *source == edit.written {
+            return Ok((edit.original.clone(), edit.mode));
         }
-        let merged =
-            settings::restore(self.format, self.original.as_deref(), &self.written, source)
-                .map_err(|e| settings::explain(&file.path, e))?;
-        Ok((merged, file.mode))
+        let text = settings::restore(edit.format, edit.original.as_deref(), &edit.written, source)
+            .map_err(|e| settings::explain(&file.path, e))?;
+        Ok((text, edit.mode))
     }
 
     pub fn undo(&self) -> Result<(), Error> {
-        if let Some(path) = &self.link
+        let Some(edit) = &self.edit else {
+            return files::remove_owned(&self.path);
+        };
+        if let Some(path) = &edit.link
             && !path.is_symlink()
         {
-            let replacement = files::read(path)?;
-            if self.copied(&replacement) {
-                let (source, mode) = self.original(&replacement)?;
-                replacement.replace(source.as_deref(), mode)?;
+            let file = files::read(path)?;
+            if self.copied(&file) {
+                let (text, mode) = self.original(&file)?;
+                file.replace(text.as_deref(), mode)?;
             }
         }
         let file = files::read(&self.path)?;
-        let (source, mode) = self.original(&file)?;
-        file.replace(source.as_deref(), mode)
+        let (text, mode) = self.original(&file)?;
+        file.replace(text.as_deref(), mode)
     }
 
-    // ZCode can atomically replace the leaf symlink while normalizing a
-    // provider list. Only touch its detached copy if it still has our key.
+    // ZCode sometimes replaces a symlink when normalizing its provider file.
     fn copied(&self, file: &files::ClientFile) -> bool {
-        self.format == Format::Json
-            && self.link.as_ref() == Some(&file.path)
-            && file.source.as_deref().is_some_and(|text| {
-                super::zcode::has_copy(self.original.as_deref(), &self.written, text)
-            })
+        self.edit.as_ref().is_some_and(|edit| {
+            edit.link.as_ref() == Some(&file.path)
+                && edit.format == Format::Json
+                && file.source.as_deref().is_some_and(|s| {
+                    super::zcode::has_copy(edit.original.as_deref(), &edit.written, s)
+                })
+        })
     }
 }
 
@@ -244,27 +290,47 @@ impl Changes {
         self.files.push(entry);
     }
 
-    pub fn add(
-        &mut self,
-        target: Target,
-        patch: Value,
-        token: &str,
-        description: Option<String>,
-    ) -> Result<(), Error> {
+    pub fn add(&mut self, target: Target, patch: Value, token: &str) -> Result<(), Error> {
         let Target {
             file,
             link,
             format,
-            original,
             mode,
+            original,
             ..
         } = target;
-        self.sources.update(serde_json::to_vec(&file).unwrap());
-        let path = file.path.clone();
-        if self.files.iter().any(|e| e.path == path) {
-            return Err(invalid("Two settings files point to the same file."));
+        let written = format
+            .apply(original.as_deref().unwrap_or_default(), &patch)
+            .map_err(|e| settings::explain(&file.path, e))?;
+        let mut change = String::new();
+        describe(&mut change, "", &patch, token);
+        let private = written.contains(token.rsplit(':').next().unwrap())
+            || patch.get("openai_base_url").is_some();
+        let next_mode = if private { Some(0o600) } else { mode };
+        let edit = UserEdit {
+            link,
+            format,
+            mode,
+            original,
+            written,
+            change,
+        };
+        self.schedule(file, None, Some(edit), next_mode)
+    }
+
+    pub fn owned(&mut self, path: &Path, content: String, previous: &[Entry]) -> Result<(), Error> {
+        if path.is_symlink() {
+            return Err(invalid(format!(
+                "Move the symlink at {} before creating a private file.",
+                path.display()
+            )));
         }
-        if format == Format::Private && original.is_some() {
+        let file = files::read(path)?;
+        if file.source.is_some()
+            && !previous
+                .iter()
+                .any(|e| e.path == file.path && e.edit.is_none())
+        {
             return Err(edit::error(
                 ErrorCode::AlreadyExists,
                 format!(
@@ -273,40 +339,35 @@ impl Changes {
                 ),
             ));
         }
-        let mut written = format
-            .apply(original.as_deref().unwrap_or_default(), &patch)
-            .map_err(|e| settings::explain(&path, e))?;
-        if format == Format::Toml
-            && let Some(current) = file.source.as_ref()
-            && current != &written
-            && format.parse(current)? == format.parse(&written)?
-        {
-            written.clone_from(current);
+        self.schedule(file, Some(content), None, Some(0o600))
+    }
+
+    fn schedule(
+        &mut self,
+        file: files::ClientFile,
+        owned: Option<String>,
+        edit: Option<UserEdit>,
+        mode: Option<u32>,
+    ) -> Result<(), Error> {
+        file.check_writable()?;
+        self.sources.update(serde_json::to_vec(&file).unwrap());
+        let path = file.path.clone();
+        if self.files.iter().any(|e| e.path == path) {
+            return Err(invalid("Two settings files point to the same file."));
         }
-        let mut change = String::new();
-        if let Some(description) = description {
-            change = description;
-        } else if format == Format::Private {
-            change = written.replace(token, "***");
-        } else {
-            describe(&mut change, "", &patch, token);
-        }
-        if file.source.as_ref() != Some(&written) || file.mode.is_some_and(|m| m != 0o600) {
+        let next = owned
+            .as_ref()
+            .or_else(|| edit.as_ref().map(|e| &e.written))
+            .unwrap();
+        if file.source.as_ref() != Some(next) || file.mode.zip(mode).is_some_and(|(a, b)| a != b) {
+            let next = owned.unwrap_or_else(|| edit.as_ref().unwrap().written.clone());
             self.writes.push(Write {
                 file,
-                next: Some(written.clone()),
-                mode: Some(0o600),
+                next: Some(next),
+                mode,
             });
         }
-        self.files.push(Entry {
-            path,
-            link,
-            format,
-            original,
-            mode,
-            written,
-            change,
-        });
+        self.files.push(Entry { path, edit });
         Ok(())
     }
 
@@ -319,11 +380,12 @@ impl Changes {
             self.sources.update(serde_json::to_vec(&file).unwrap());
             let (next, mode) = entry.original(&file)?;
             let mut undo = entry.preview();
-            undo.change = undo
-                .change
-                .lines()
-                .map(|s| format!("- {}\n", s.trim_start_matches("+ ")))
-                .collect();
+            undo.change = if entry.edit.is_none() {
+                "Remove private file"
+            } else {
+                "Restore previous settings"
+            }
+            .into();
             self.removed.push(undo);
             self.writes.push(Write { file, next, mode });
         }
@@ -359,9 +421,7 @@ fn describe(out: &mut String, prefix: &str, value: &Value, token: &str) {
             describe(out, &name, value, token);
         }
     } else {
-        let text = if prefix.ends_with("ANTHROPIC_CUSTOM_HEADERS") {
-            "\"Authorization: Bearer ***\"".into()
-        } else if prefix == "openai_base_url"
+        let text = if prefix == "openai_base_url"
             && let Some((base, _)) = value.as_str().and_then(|url| url.rsplit_once("/c/"))
         {
             format!("\"{base}/c/***/v1\"")
@@ -377,7 +437,10 @@ fn describe(out: &mut String, prefix: &str, value: &Value, token: &str) {
         ) {
             "\"***\"".into()
         } else {
-            value.to_string().replace(token, "***")
+            value.to_string().replace(
+                serde_json::to_string(token).unwrap().trim_matches('"'),
+                "***",
+            )
         };
         out.push_str(&format!("+ {prefix} = {text}\n"));
     }

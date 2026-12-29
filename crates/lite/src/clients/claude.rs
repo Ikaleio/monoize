@@ -29,6 +29,22 @@ fn configure(plan: &mut Plan<'_>) -> Result<(), Error> {
     let path = files::directory("CLAUDE_CONFIG_DIR", ".claude")?.join("settings.json");
     let user = plan.target(&path, Format::Json)?;
     let old = &user.data["env"];
+    plan.launch.unset_env.extend(
+        [
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "ANTHROPIC_CUSTOM_HEADERS",
+            "ANTHROPIC_BASE_URL",
+            "ANTHROPIC_MODEL",
+        ]
+        .map(String::from),
+    );
+    let mut env = json!({
+        "ANTHROPIC_BASE_URL":plan.base,
+        "ANTHROPIC_MODEL":plan.model,
+        "CLAUDE_CODE_GATEWAY_HINT_HEADERS":"1",
+        "CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING":"1"
+    });
     for vendor in [
         "BEDROCK",
         "MANTLE",
@@ -38,24 +54,22 @@ fn configure(plan: &mut Plan<'_>) -> Result<(), Error> {
         "ANTHROPIC_GOOGLE_CLOUD",
     ] {
         let key = format!("CLAUDE_CODE_USE_{vendor}");
-        if old[&key] == "1" || std::env::var(&key).is_ok_and(|v| v == "1") {
-            return Err(invalid(format!(
-                "Unset {key} before using Monoize with Claude Code."
-            )));
+        if old[&key] == "1" {
+            if plan.default_mode() {
+                return Err(invalid(format!(
+                    "Unset {key} in Claude Code before changing its default."
+                )));
+            }
+            env[&key] = "0".into();
         }
+        plan.launch.unset_env.push(key);
     }
-    let mut env = json!({
-        "ANTHROPIC_BASE_URL":plan.base,
-        "ANTHROPIC_MODEL":plan.model,
-        "CLAUDE_CODE_GATEWAY_HINT_HEADERS":"1",
-        "CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING":"1"
-    });
     if let Some(limit) = plan.catalog.context_ceiling(plan.settings, plan.profile) {
         env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] = limit.to_string().into();
     }
     let mut patch = json!({});
     let mut custom = headers(old["ANTHROPIC_CUSTOM_HEADERS"].as_str().unwrap_or_default());
-    if plan.sign_in(&["auth", "status", "--json"])
+    if plan.sign_in(&["auth", "status", "--json"])?
         && old["ANTHROPIC_AUTH_TOKEN"]
             .as_str()
             .is_none_or(str::is_empty)
@@ -93,7 +107,7 @@ fn configure(plan: &mut Plan<'_>) -> Result<(), Error> {
     patch["env"] = env;
     let private = files::private("claude.json")?;
     plan.launch.args = vec!["--settings".into(), private.display().to_string()];
-    plan.add(plan.target(&private, Format::Json)?, patch.clone())?;
+    plan.json(&private, &patch)?;
     if plan.default_mode() {
         plan.add(user, patch)?;
     }

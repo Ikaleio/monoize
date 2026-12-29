@@ -48,26 +48,30 @@ fn model(profile: &ModelProfile, base: &str) -> Value {
 }
 
 fn configure(plan: &mut Plan<'_>) -> Result<(), Error> {
-    if env::var_os("OPENCODE_CONFIG_CONTENT").is_some() || env::var_os("OPENCODE_CONFIG").is_some()
+    plan.launch.unset_env.push("OPENCODE_CONFIG_CONTENT".into());
+    if plan.settings.mode != ClientMode::Launch
+        && let Some(name) = ["OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG"]
+            .into_iter()
+            .find(|name| env::var_os(name).is_some())
     {
-        return Err(invalid(
-            "Remove the OpenCode environment override before using the local gateway.",
-        ));
+        return Err(invalid(format!(
+            "Unset {name} before changing OpenCode's saved providers."
+        )));
     }
     let home = if env::var_os("OPENCODE_CONFIG_DIR").is_some() {
         files::directory("OPENCODE_CONFIG_DIR", ".config/opencode")?
     } else {
         files::directory("XDG_CONFIG_HOME", ".config")?.join("opencode")
     };
-    let plain = plan.target(&home.join("opencode.json"), Format::Json)?;
-    let comments = plan.target(&home.join("opencode.jsonc"), Format::Json)?;
+    let plain = plan.target(&home.join("opencode.json"), Format::Jsonc)?;
+    let comments = plan.target(&home.join("opencode.jsonc"), Format::Jsonc)?;
     let id = plan.free(|id| {
         [&plain, &comments]
             .iter()
             .any(|t| t.data["providers"].get(id).is_some())
     });
     let key = files::private("opencode.key")?;
-    plan.add(plan.target(&key, Format::Private)?, json!(plan.token))?;
+    plan.owned(&key, plan.token.clone())?;
     let mut provider = json!({"settings":{"apiKey":format!("{{file:{}}}",key.display()),"baseURL":format!("{}/v1",plan.base)}});
     for (name, profile) in &plan.catalog.models {
         provider["models"][name] = model(profile, plan.base);
@@ -98,7 +102,7 @@ fn configure(plan: &mut Plan<'_>) -> Result<(), Error> {
         .env
         .insert("OPENCODE_CONFIG".into(), private.display().to_string());
     plan.launch.args.push("--standalone".into());
-    plan.add(plan.target(&private, Format::Json)?, patch)
+    plan.json(&private, &patch)
 }
 
 fn preferences(plan: &Plan<'_>, id: &str, patch: &mut Value) {

@@ -1,5 +1,5 @@
 //! Both Pi variants load user extensions before applying `--model`.
-use super::{ClientMode, Error, Format, ModelProfile, Plan, catalog::levels, files};
+use super::{ClientMode, Error, ModelProfile, Plan, catalog::levels, files};
 use monoize_core::config::ProviderType;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -62,6 +62,6 @@ pub(super) fn register(
         "import {{existsSync,readFileSync}} from 'node:fs';\nconst file = {};\nconst id = {id:?};\n{body}\n",
         json!(source)
     );
-    plan.add(plan.target(&source, Format::Json)?, provider)?;
-    plan.add(plan.target(&extension, Format::Private)?, script.into())
+    plan.json(&source, &provider)?;
+    plan.owned(&extension, script)
 }

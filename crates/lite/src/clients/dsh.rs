@@ -61,15 +61,7 @@ fn configure(plan: &mut Plan<'_>) -> Result<(), Error> {
     ];
     plan.launch.env.insert(key.clone(), plan.token.clone());
     let run = patch(plan, &id, &key, &user.data, &global.data);
-    let summary = run
-        .iter()
-        .map(|row| format!("+ {}\n", row["id"].as_str().unwrap()))
-        .collect();
-    plan.add_generated(
-        plan.target(&path, Format::Private)?,
-        serde_json::to_string_pretty(&run).unwrap(),
-        summary,
-    )?;
+    plan.json(&path, &Value::Array(run))?;
     if plan.settings.mode == ClientMode::Beside {
         if !global.data.as_object().unwrap().is_empty() {
             return Err(invalid(
@@ -124,31 +116,6 @@ fn document(text: &str) -> Result<Document, Error> {
         .map_err(|_| invalid("Fix the YAML in the dsh profile before continuing."))
 }
 
-fn as_value(node: &yaml_edit::YamlNode) -> Value {
-    if let Some(map) = node.as_mapping() {
-        let mut out = json!({});
-        for key in map
-            .keys()
-            .filter_map(|k| k.as_scalar().map(|s| s.as_string()))
-        {
-            if let Some(n) = map.get(key.as_str()) {
-                out[key] = as_value(&n);
-            }
-        }
-        return out;
-    }
-    if let Some(seq) = node.as_sequence() {
-        return Value::Array(seq.values().map(|n| as_value(&n)).collect());
-    }
-    let text = node.to_string();
-    serde_json::from_str(&text).unwrap_or_else(|_| {
-        node.as_scalar()
-            .map(|s| s.as_string())
-            .unwrap_or(text)
-            .into()
-    })
-}
-
 fn section(doc: &Document) -> Option<(usize, Mapping)> {
     doc.as_sequence()?
         .values()
@@ -168,7 +135,7 @@ pub(super) fn providers(text: &str) -> Result<Value, Error> {
     Ok(section
         .get_mapping("config")
         .and_then(|c| c.get("providers"))
-        .map(|v| as_value(&v))
+        .map(|v| super::settings::yaml_value(&v))
         .unwrap_or_else(|| json!({})))
 }
 

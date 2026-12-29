@@ -11,9 +11,19 @@ use std::{
 fn paths() -> Vec<PathBuf> {
     let mut paths = Vec::new();
     #[cfg(unix)]
-    if let Some(shell) = env::var_os("SHELL").filter(|p| Path::new(p).is_absolute())
-        && let Some(path) = output(&shell, &["-lc", "printf '\\n%s' \"$PATH\""])
-        && let Some(last) = path.lines().last()
+    if let Some(path) = output(
+        env::var_os("SHELL")
+            .filter(|p| {
+                let shell = Path::new(p);
+                shell.is_absolute()
+                    && matches!(
+                        shell.file_name().and_then(|s| s.to_str()),
+                        Some("sh" | "bash" | "zsh" | "ksh" | "dash")
+                    )
+            })
+            .unwrap_or_else(|| "/bin/sh".into()),
+        &["-lc", "printf '\\n%s' \"$PATH\""],
+    ) && let Some(last) = path.lines().last()
     {
         paths.extend(env::split_paths(last));
     }
@@ -53,19 +63,27 @@ fn paths() -> Vec<PathBuf> {
     paths
 }
 
-fn output(program: impl AsRef<std::ffi::OsStr>, args: &[&str]) -> Option<String> {
+pub(super) fn output(program: impl AsRef<std::ffi::OsStr>, args: &[&str]) -> Option<String> {
+    let (ok, text) = capture(program, args)?;
+    ok.then_some(text)
+}
+
+fn capture(program: impl AsRef<std::ffi::OsStr>, args: &[&str]) -> Option<(bool, String)> {
+    use std::io::{Read, Seek};
     let mut command = Command::new(program);
     let home;
-    if args == ["--version"] {
+    let catalog = args == ["debug", "models", "--bundled"];
+    if catalog || args == ["--version"] {
         home = tempfile::tempdir().ok()?;
         command
             .env("CODEX_HOME", home.path())
             .current_dir(home.path());
     }
+    let mut stdout = tempfile::tempfile().ok()?;
     let mut child = command
         .args(args)
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
+        .stdout(stdout.try_clone().ok()?)
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
@@ -78,10 +96,18 @@ fn output(program: impl AsRef<std::ffi::OsStr>, args: &[&str]) -> Option<String>
         }
         std::thread::sleep(Duration::from_millis(15));
     }
-    let out = child.wait_with_output().ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    let status = child.wait().ok()?;
+    stdout.rewind().ok()?;
+    let mut text = String::new();
+    stdout
+        .take(if catalog {
+            16 * 1024 * 1024
+        } else {
+            1024 * 1024
+        })
+        .read_to_string(&mut text)
+        .ok()?;
+    Some((status.success(), text.trim().to_owned()))
 }
 
 pub(super) fn program(bin: &str) -> Option<PathBuf> {
@@ -147,18 +173,28 @@ pub(super) fn version(path: &Path, probe: bool) -> Option<String> {
     if !probe {
         return None;
     }
-    let value = output(path, &["--version"]).and_then(|v| {
-        v.split(|c: char| !c.is_ascii_digit() && c != '.')
-            .find(|s| s.matches('.').count() == 2)
-            .map(str::to_owned)
+    let cached = if path.file_stem().is_some_and(|s| s == "codex") {
+        super::codex::cached_version(path)
+    } else {
+        None
+    };
+    let value = cached.or_else(|| {
+        output(path, &["--version"]).and_then(|v| {
+            v.split(|c: char| !c.is_ascii_digit() && c != '.')
+                .find(|s| s.matches('.').count() == 2 && s.split('.').all(|part| !part.is_empty()))
+                .map(str::to_owned)
+        })
     });
     versions.insert(path.to_owned(), (stamp, value.clone()));
     value
 }
 
 pub(super) fn require(bin: &str) -> Result<PathBuf, Error> {
-    let path =
-        program(bin).ok_or_else(|| invalid(format!("Install {bin} before connecting it.")))?;
+    let path = program(bin).ok_or_else(|| {
+        invalid(format!(
+            "Install the {bin} command or add it to your login PATH."
+        ))
+    })?;
     let release = version(&path, true);
     if bin == "opencode" && !release.is_some_and(|v| v.starts_with("2.")) {
         return Err(invalid("Install OpenCode v2 before connecting it."));
@@ -166,8 +202,13 @@ pub(super) fn require(bin: &str) -> Result<PathBuf, Error> {
     Ok(path)
 }
 
-pub(super) fn signed_in(program: &Path, args: &[&str]) -> bool {
-    output(program, args).is_some()
+pub(super) fn signed_in(program: &Path, args: &[&str]) -> Result<bool, Error> {
+    capture(program, args).map(|(ok, _)| ok).ok_or_else(|| {
+        invalid(format!(
+            "Could not check the sign-in with {}. Check the installation and try again.",
+            program.display()
+        ))
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -199,9 +240,21 @@ fn bundle(name: &str) -> Option<(PathBuf, String)> {
                     &["-extract", key, "raw", "-o", "-", plist.to_str()?],
                 )
             };
-            if field("CFBundleIdentifier").as_deref() == Some(id)
-                && let Some(version) = field("CFBundleShortVersionString")
+            let stamp = plist.metadata().and_then(|m| m.modified()).ok();
+            let mut cache = VERSIONS.lock().unwrap();
+            if let Some((old, version)) = cache.get(&plist)
+                && stamp == *old
             {
+                if let Some(version) = version {
+                    return Some((path, version.clone()));
+                }
+                continue;
+            }
+            let version = (field("CFBundleIdentifier").as_deref() == Some(id))
+                .then(|| field("CFBundleShortVersionString"))
+                .flatten();
+            cache.insert(plist.clone(), (stamp, version.clone()));
+            if let Some(version) = version {
                 return Some((path, version));
             }
         }
@@ -275,7 +328,7 @@ fn npm_version(path: &Path, name: &str) -> Option<String> {
     .map(|pkg| pkg.version)
 }
 
-fn vscode(prefix: &str) -> Option<String> {
+fn vscode(prefix: &str) -> Option<(PathBuf, String)> {
     let home = env::home_dir()?;
     let id = prefix.trim_end_matches('-');
     let (publisher, name) = id.split_once('.')?;
@@ -292,10 +345,46 @@ fn vscode(prefix: &str) -> Option<String> {
                 .to_str()
                 .is_some_and(|s| s.starts_with(prefix))
         })
-        .filter_map(|entry| manifest(&entry.path().join("package.json")))
-        .filter(|pkg| pkg.publisher.as_deref() == Some(publisher) && pkg.name == name)
-        .map(|pkg| pkg.version)
-        .max_by_key(|s| version_parts(s))
+        .filter_map(|entry| {
+            let pkg = manifest(&entry.path().join("package.json"))?;
+            (pkg.publisher.as_deref() == Some(publisher) && pkg.name == name)
+                .then_some((entry.path(), pkg.version))
+        })
+        .max_by_key(|(_, s)| version_parts(s))
+}
+
+pub(super) fn companion(client: &super::Client) -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    if client.kind == super::ClientKind::Codex
+        && let Some((path, _)) = bundle("Codex")
+    {
+        let resources = path.join("Contents/Resources");
+        if let Some(path) = ["codex-cli/CodexCLI.app/Contents/MacOS/codex", "codex"]
+            .into_iter()
+            .map(|p| resources.join(p))
+            .find(|p| p.is_file())
+        {
+            return Some(path);
+        }
+    }
+    let (root, _) = vscode(client.ide?)?;
+    let name = format!("{}{}", client.bin, env::consts::EXE_SUFFIX);
+    if client.kind == super::ClientKind::ClaudeCode {
+        let path = root.join("resources/native-binary").join(name);
+        return path.is_file().then_some(path);
+    }
+    let os = match env::consts::OS {
+        "macos" => "darwin",
+        "windows" => "win32",
+        os => os,
+    };
+    let arch = match env::consts::ARCH {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        arch => arch,
+    };
+    let path = root.join("bin").join(format!("{os}-{arch}")).join(name);
+    path.is_file().then_some(path)
 }
 
 fn version_parts(value: &str) -> [u64; 3] {
@@ -416,7 +505,12 @@ pub(super) fn apps(client: &super::Client) -> Vec<monoize_control::ClientApp> {
         );
     }
     if let Some(prefix) = client.ide {
-        add(ClientAppKind::Ide, "VS Code", vscode(prefix), false);
+        add(
+            ClientAppKind::Ide,
+            "VS Code",
+            vscode(prefix).map(|(_, version)| version),
+            false,
+        );
     }
     if client.kind == super::ClientKind::ClaudeCode {
         add(ClientAppKind::Ide, "JetBrains", jetbrains(), false);

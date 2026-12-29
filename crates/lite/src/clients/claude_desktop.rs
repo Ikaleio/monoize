@@ -1,4 +1,4 @@
-use super::{Client, ClientKind, ClientMode, Error, Format, ModelProfile, Plan, files, invalid};
+use super::{Client, ClientKind, ClientMode, Error, ModelProfile, Plan, files, invalid};
 use serde_json::json;
 
 pub(super) const CLIENT: Client = Client {
@@ -43,10 +43,9 @@ fn configure(plan: &mut Plan<'_>) -> Result<(), Error> {
         })
         .collect();
     let path = files::private("Claude Desktop - Monoize.json")?;
-    let target = plan.target(&path, Format::Json)?;
-    plan.add(
-        target,
-        json!({
+    plan.json(
+        &path,
+        &json!({
             "inferenceProvider":"gateway",
             "inferenceGatewayBaseUrl":plan.base,
             "inferenceGatewayApiKey":plan.token,

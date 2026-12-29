@@ -62,7 +62,10 @@ fn yaml(dir: &Path, name: &str) -> PathBuf {
 }
 
 fn configure(plan: &mut Plan<'_>) -> Result<(), Error> {
-    let root = std::env::var("PI_CONFIG_DIR").unwrap_or_else(|_| ".omp".into());
+    let root = std::env::var("PI_CONFIG_DIR")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| ".omp".into());
     let profile = std::env::var("OMP_PROFILE")
         .or_else(|_| std::env::var("PI_PROFILE"))
         .unwrap_or_default();
@@ -173,7 +176,7 @@ fn preferences(plan: &mut Plan<'_>, home: &Path, id: &str) -> Result<(), Error> 
         plan.launch
             .args
             .extend(["--config".into(), path.display().to_string()]);
-        plan.add(plan.target(&path, Format::Json)?, overlay)?;
+        plan.json(&path, &overlay)?;
     }
     Ok(())
 }

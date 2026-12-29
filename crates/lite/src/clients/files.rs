@@ -113,12 +113,29 @@ pub(super) fn read(path: &Path) -> Result<ClientFile, Error> {
 }
 
 impl ClientFile {
+    pub fn check_writable(&self) -> Result<(), Error> {
+        if self.mode.is_some_and(|m| m & 0o200 == 0)
+            || cfg!(windows)
+                && self
+                    .path
+                    .metadata()
+                    .is_ok_and(|m| m.permissions().readonly())
+        {
+            return Err(invalid(format!(
+                "{} is read-only. Make it writable before changing client settings.",
+                self.path.display()
+            )));
+        }
+        Ok(())
+    }
+
     pub fn replace(&self, updated: Option<&str>, mode: Option<u32>) -> Result<(), Error> {
         if self.source.as_deref() == updated
             && (updated.is_none() || mode.is_none() || self.mode == mode || cfg!(windows))
         {
             return Ok(());
         }
+        self.check_writable()?;
         if contents(&self.path)? != self.source {
             return Err(crate::edit::stale());
         }
@@ -129,6 +146,10 @@ impl ClientFile {
         )
         .map_err(|e| failure(&self.path, e))
     }
+}
+
+pub(super) fn remove_owned(path: &Path) -> Result<(), Error> {
+    write(path, None, 0o600).map_err(|e| failure(path, e))
 }
 
 pub(super) fn write(path: &Path, bytes: Option<&[u8]>, mode: u32) -> io::Result<()> {
@@ -144,7 +165,7 @@ pub(super) fn write(path: &Path, bytes: Option<&[u8]>, mode: u32) -> io::Result<
     let parent = fs::File::open(dir)?;
     #[cfg(not(unix))]
     let _ = mode;
-    let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.kind())?;
+    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
     let file = temp.as_file_mut();
     file.write_all(bytes)?;
     #[cfg(unix)]
@@ -176,5 +197,11 @@ pub(super) fn save(journal: &Journal) -> Result<(), Error> {
     let path = journal_path()?;
     let bytes =
         (!journal.is_empty()).then(|| serde_json::to_vec(journal).expect("client paths are UTF-8"));
+    if bytes
+        .as_ref()
+        .is_some_and(|b| fs::read(&path).is_ok_and(|old| &old == b))
+    {
+        return Ok(());
+    }
     write(&path, bytes.as_deref(), 0o600).map_err(|e| failure(&path, e))
 }

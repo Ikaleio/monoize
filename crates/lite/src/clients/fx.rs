@@ -58,8 +58,7 @@ fn configure(plan: &mut Plan<'_>) -> Result<(), Error> {
             })
     });
     let key_file = format!("{id}.key");
-    let key = plan.target(&home.join(&key_file), Format::Private)?;
-    plan.add(key, json!(plan.token))?;
+    plan.owned(&home.join(&key_file), plan.token.clone())?;
     let mut patch = json!({});
     for (model, profile) in &plan.catalog.models {
         let (suffix, wire) = protocol(profile);

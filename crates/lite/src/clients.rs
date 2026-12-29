@@ -100,36 +100,37 @@ impl Plan<'_> {
     }
 
     fn add(&mut self, target: Target, patch: Value) -> Result<(), Error> {
-        if (matches!(self.action, Action::Refresh)
-            || (matches!(self.action, Action::Launch)
-                && self.settings.mode != ClientMode::Launch
-                && !target.file.path.starts_with(files::private("")?)))
-            && let Some(old) = self.previous().iter().find(|e| e.path == target.file.path)
-            && target.file.source.as_ref() != Some(&old.written)
+        if matches!(
+            self.action,
+            Action::Refresh | Action::Launch | Action::App(_)
+        ) && let Some(old) = self.previous().iter().find(|e| e.path == target.file.path)
+            && old.changed(&target.file)
         {
             self.changes.keep(old.clone());
             return Ok(());
         }
-        self.changes.add(target, patch, &self.token, None)
+        self.changes.add(target, patch, &self.token)
     }
 
-    fn add_generated(
-        &mut self,
-        target: Target,
-        content: String,
-        description: String,
-    ) -> Result<(), Error> {
-        self.changes
-            .add(target, content.into(), &self.token, Some(description))
+    fn owned(&mut self, path: &Path, content: String) -> Result<(), Error> {
+        self.changes.owned(
+            path,
+            content,
+            self.prior.map_or(&[], |r| r.files.as_slice()),
+        )
     }
 
-    fn sign_in(&mut self, args: &[&str]) -> bool {
+    fn json(&mut self, path: &Path, value: &Value) -> Result<(), Error> {
+        self.owned(path, serde_json::to_string_pretty(value).unwrap() + "\n")
+    }
+
+    fn sign_in(&mut self, args: &[&str]) -> Result<bool, Error> {
         if !matches!(self.action, Action::Refresh)
             && !(matches!(self.action, Action::Launch) && self.default_mode())
         {
-            self.signed_in = detect::signed_in(Path::new(&self.launch.program), args);
+            self.signed_in = detect::signed_in(Path::new(&self.launch.program), args)?;
         }
-        self.signed_in
+        Ok(self.signed_in)
     }
 
     fn default_mode(&self) -> bool {
@@ -148,7 +149,10 @@ impl Plan<'_> {
     }
 
     fn occupied(&self, path: &Path) -> bool {
-        path.exists() && !self.previous().iter().any(|e| e.path == path)
+        path.is_symlink()
+            || path.exists()
+                && !crate::files::resolve(path)
+                    .is_ok_and(|p| self.previous().iter().any(|e| e.path == p))
     }
 }
 
@@ -189,7 +193,11 @@ impl Client {
         }
         if !self.modes.contains(&settings.mode) {
             return Err(invalid(
-                "Add this client to the model list before launching it.",
+                if self.kind == ClientKind::Fx && settings.mode == ClientMode::Launch {
+                    "Add fx to the model list before launching it."
+                } else {
+                    "This client does not support that connection mode."
+                },
             ));
         }
         Ok(settings)
@@ -245,6 +253,14 @@ impl Client {
             && detect::apps(self).iter().any(|app| app.installed)
             && detect::program(self.bin).is_none()
         {
+            if matches!(self.kind, ClientKind::Codex | ClientKind::ClaudeCode) {
+                return detect::companion(self).ok_or_else(|| {
+                    invalid(format!(
+                        "Cannot check the {} sign-in. Install its CLI or local extension first.",
+                        self.name
+                    ))
+                });
+            }
             return Ok(PathBuf::new());
         }
         detect::require(self.bin)
@@ -272,10 +288,25 @@ pub(super) fn states(view: &View) -> Result<Vec<ClientState>, Error> {
             let key = record
                 .and_then(|r| r.key.as_ref())
                 .and_then(|key| key.find(view));
-            let custom = key
-                .filter(|k| !k.config.allowed_models.is_empty() || !k.config.redirects.is_empty())
-                .map(|k| Catalog::load(view, Some(k), None, None))
-                .transpose()?;
+            let manual = record.map(|r| &r.settings).filter(|s| {
+                s.options
+                    .get("model")
+                    .is_some_and(|name| !common.models.iter().any(|(id, _)| id == name))
+            });
+            let restricted = key.is_some_and(|k| {
+                !k.config.allowed_models.is_empty() || !k.config.redirects.is_empty()
+            });
+            let custom = if manual.is_some() || restricted {
+                Some(Catalog::load(view, key, manual, None).or_else(|e| {
+                    if manual.is_some() {
+                        Catalog::load(view, key, None, None)
+                    } else {
+                        Err(e)
+                    }
+                })?)
+            } else {
+                None
+            };
             Ok(client.state(view, record, custom.as_ref().unwrap_or(&common)))
         })
         .collect()
@@ -293,7 +324,7 @@ pub(super) fn change(view: &View, kind: ClientKind, action: Action) -> Result<Va
     let client = CLIENTS
         .iter()
         .find(|c| c.kind == kind)
-        .ok_or_else(|| invalid("Unknown client."))?;
+        .expect("registered client kind");
     let _lock = (!matches!(action, Action::Preview(_)))
         .then(files::lock)
         .transpose()?;
@@ -338,6 +369,7 @@ pub(super) fn change(view: &View, kind: ClientKind, action: Action) -> Result<Va
     let secret = key
         .and_then(|k| k.config.key.as_deref())
         .or_else(|| new_key.as_ref()?.key.as_deref())
+        .filter(|key| !key.contains("${"))
         .ok_or_else(|| invalid("This client needs a literal API key."))?;
     let program = client.program(&action, settings.mode)?;
     let mut plan = Plan {
@@ -447,13 +479,22 @@ pub(super) fn undo(kind: Option<ClientKind>) -> Result<ClientUndo, Error> {
                 true
             }
         });
+        if !record.files.is_empty() {
+            return true;
+        }
+        if *client == ClientKind::Codex
+            && let Err(error) = codex::clear_cache()
+        {
+            result.errors.push(error.message);
+            return true;
+        }
         if let Some(key) = &record.key
             && let Err(error) = key.remove(&mut result)
         {
             result.errors.push(error.message);
             return true;
         }
-        !record.files.is_empty()
+        false
     });
     files::save(&journal)?;
     Ok(result)

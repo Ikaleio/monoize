@@ -66,12 +66,17 @@ impl Lease {
         Ok(())
     }
 
+    pub fn saved(&self) -> bool {
+        self.find(&edit::load(&self.config).view).is_some()
+    }
+
     pub fn remove(&self, result: &mut ClientUndo) -> Result<(), Error> {
-        if !self
-            .config
-            .try_exists()
-            .map_err(|e| invalid(e.to_string()))?
-        {
+        if !self.config.try_exists().map_err(|e| {
+            invalid(format!(
+                "Cannot read {}: {e}. Check permissions and run undo again.",
+                self.config.display()
+            ))
+        })? {
             return Ok(());
         }
         let view = edit::load(&self.config).view;
