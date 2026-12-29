@@ -20,6 +20,7 @@ pub(crate) enum ErrorCode {
     /// The file changed after the controller read it.
     ConfigConflict,
     ProviderConflict,
+    RoleConflict(&'static str, &'static str),
     Invalid,
     NotFound,
     AlreadyExists,

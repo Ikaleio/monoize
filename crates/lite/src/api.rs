@@ -115,6 +115,10 @@ fn api_error(error: Error) -> AppError {
         ErrorCode::AlreadyExists => (StatusCode::CONFLICT, "already_exists"),
         ErrorCode::File => (StatusCode::INTERNAL_SERVER_ERROR, "file"),
         ErrorCode::ConfigConflict => (StatusCode::CONFLICT, "config_conflict"),
+        ErrorCode::RoleConflict(blocker, blocked) => {
+            return AppError::new(StatusCode::CONFLICT, "role_conflict", error.message)
+                .with_param(format!("{blocker},{blocked}"));
+        }
         ErrorCode::ProviderConflict => {
             return AppError::new(StatusCode::CONFLICT, "provider_conflict", error.message)
                 .with_param("expected_updated_at");

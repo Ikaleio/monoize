@@ -89,6 +89,8 @@ pub struct ClientOption {
     pub choices: Vec<String>,
     pub value: Option<String>,
     pub required: bool,
+    /// The corresponding key rule is no longer managed by the client page.
+    pub changed_by_user: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
