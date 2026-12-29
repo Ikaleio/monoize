@@ -88,5 +88,11 @@
 		"chooseModel": "選取模型",
 		"listHint": "Claude Code 自己的模型清單不會顯示這個名稱，但在這裡選取後可以使用。",
 		"search": "搜尋或輸入模型名稱"
+	},
+	"apiKeys": {
+		"requireKey": "要求 API 金鑰",
+		"requireKeyHelp": "關閉時，本機上的任何程式不帶金鑰也能使用 Monoize；金鑰不正確的請求仍會被拒絕。",
+		"unnamed": "未命名金鑰",
+		"searchKeys": "依名稱、金鑰或模型搜尋..."
 	}
 }

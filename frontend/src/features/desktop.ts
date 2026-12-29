@@ -3,7 +3,7 @@ import type * as all from "./index";
 import type * as own from "./desktop";
 
 export const accounts: boolean = false;
-export const apiKeys: boolean = false;
+export const apiKeys: boolean = true;
 export const groups: boolean = false;
 export const prices: boolean = false;
 export const billing: boolean = false;
@@ -17,6 +17,7 @@ export const capabilityRules: boolean = false;
 export const customTransforms: boolean = false;
 export const serverSettings: boolean = false;
 export const profiles: boolean = true;
+export const fileKeys: boolean = true;
 export const clients: boolean = true;
 export const shell: boolean = true;
 

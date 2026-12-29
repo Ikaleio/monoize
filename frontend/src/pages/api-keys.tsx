@@ -1,9 +1,12 @@
 import { useLocation, useNavigate } from "react-router-dom";
-import { useContext, useEffect, useMemo, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Key, Plus, SearchX, Trash2 } from "lucide-react";
 import { Virtuoso } from "react-virtuoso";
 import { toast } from "sonner";
+import type { TFunction } from "i18next";
+import * as features from "@/features";
+import { KeyAccess } from "@/components/service/key-access";
 import { revealTransformRule } from "@/components/transforms/transform-layer";
 import {
   findFirstInvalidTransformRule,
@@ -25,39 +28,49 @@ import { TablePageSkeleton } from "@/components/ui/page-skeleton";
 import { QueryError } from "@/components/ui/query-error";
 import { useAuth } from "@/hooks/use-auth";
 import { useMediaQuery } from "@/hooks/use-media-query";
-import type { ApiKey, ApiKeyCreated, CreateApiKeyInput, Group, UpdateApiKeyInput } from "@/lib/api";
+import type {
+  ApiKey,
+  ApiKeyCreated,
+  CreateApiKeyInput,
+  Group,
+  TransformRegistryItem,
+  UpdateApiKeyInput,
+} from "@/lib/api";
+import { DashboardApiError } from "@/lib/api";
 import { apiErrorParam, toastApiError } from "@/lib/api-error";
 import { DashboardScrollParentContext } from "@/lib/dashboard-scroll";
 import { normalizeMultiplier, usdDecimalToNano } from "@/lib/exact-decimal";
 import { resolveKeyEffectiveGroups, resolveUserPermittedGroups } from "@/lib/group-access";
 import {
   batchDeleteApiKeysOptimistic,
-  createApiKeyOptimistic,
+  createApiKey,
   deleteApiKeyOptimistic,
   updateApiKeyOptimistic,
-  useApiKeys,
-  useDashboardGroups,
-  useTransformRegistry,
-} from "@/lib/swr";
+} from "@/lib/key-mutations";
+import { useFileRevision } from "@/lib/service";
+import { useApiKeys, useDashboardGroups, useTransformRegistry } from "@/lib/swr";
 import { ApiInfoDialogButton } from "@/pages/dashboard/api-info-panel";
 import { policyChanges } from "@/lib/request-policies";
 import { keyBehaviorInput } from "./api-keys/key-behavior";
 import { AdjustBalanceDialog, TransferDialog } from "./api-keys/key-balance-dialogs";
 import { KeyFormDialog } from "./api-keys/key-form-dialog";
 import {
-  displayedKeyPrefix,
+  displayedKey,
   EMPTY_KEY_FORM,
   endOfLocalDayIso,
   FIELD_ELEMENT_IDS,
   FIELD_ORDER,
   FIELD_TAB,
   formFromKey,
+  keyName,
   type KeyDialogTarget,
   type KeyForm,
   type KeyFormErrors,
   type KeyFormTab,
 } from "./api-keys/key-form-state";
 import { ApiKeyListRow } from "./api-keys/key-list-row";
+
+const SEARCH_LABEL = features.groups ? "apiKeys.searchPlaceholder" : "apiKeys.searchKeys";
 
 function keyMatchesQuery(
   key: ApiKey,
@@ -66,7 +79,7 @@ function keyMatchesQuery(
   permittedGroups: readonly Group[],
 ): boolean {
   if (needle === "") return true;
-  if (key.name.toLowerCase().includes(needle) || displayedKeyPrefix(key).toLowerCase().includes(needle)) {
+  if (key.name.toLowerCase().includes(needle) || displayedKey(key).toLowerCase().includes(needle)) {
     return true;
   }
   const effectiveGroups = resolveKeyEffectiveGroups(
@@ -89,16 +102,16 @@ function keyMatchesQuery(
   );
 }
 
-/** Wide-mode tracks: name, group, key, policies, expiry, optional balance, status, actions. */
+/** Wide-mode tracks: name, optional group, key, policies, expiry, optional balance, status, actions. */
 function tokenListColumns(showSubAccount: boolean, isAdmin: boolean): string {
   const actionCount = showSubAccount ? (isAdmin ? 4 : 3) : 2;
   const actionsRem = Math.ceil((actionCount * 2.1 + (actionCount - 1) * 0.15) * 2) / 2;
   return [
     "minmax(0,2.2fr)",
-    "minmax(0,1fr)",
-    "7rem",
-    "7.25rem",
-    "6.75rem",
+    // Without groups there is room for the name of a variable, and for the mark of an expired key.
+    ...(features.groups
+      ? ["minmax(0,1fr)", "7rem", "7.25rem", "6.75rem"]
+      : ["minmax(7rem,1fr)", "7.25rem", "10.5rem"]),
     ...(showSubAccount ? ["5rem"] : []),
     "2.75rem",
     `${actionsRem}rem`,
@@ -134,6 +147,74 @@ function CreatedKeyBanner({ createdKey, onDismiss }: { createdKey: ApiKeyCreated
       </Card>
     </motion.div>
   );
+}
+
+function keyFormErrors(
+  form: KeyForm,
+  context: {
+    mode: KeyDialogTarget["mode"];
+    expiryDaysValid: boolean;
+    canManageSystem: boolean;
+    transformRegistry: TransformRegistryItem[];
+  },
+  t: TFunction,
+  language: string,
+): { errors: KeyFormErrors; transformIndex: number | null } {
+  const { mode, canManageSystem, transformRegistry } = context;
+  const errors: KeyFormErrors = {};
+  if (!form.name.trim()) errors.name = t("apiKeys.nameRequired");
+  if (mode === "create" && !form.expiryNever && (!context.expiryDaysValid || !form.expiresInDays)) {
+    errors.expiry = t("apiKeys.expiresInDaysInvalid");
+  }
+  if (mode === "edit" && !form.expiryNever && !form.expiryDate) {
+    errors.expiry = t("apiKeys.expiryDateRequired");
+  }
+  if (features.groups && form.groupRoutingMode === "custom" && form.groupIds.length === 0) {
+    errors.groups = t("apiKeys.groupsRequired");
+  }
+  if (
+    features.billing &&
+    mode === "create" &&
+    canManageSystem &&
+    form.subAccountEnabled &&
+    usdDecimalToNano(form.initialBalanceUsd) === null
+  ) {
+    errors.initialBalance = t("apiKeys.initialBalanceInvalid");
+  }
+  if (features.prices && form.maxMultiplier.trim() && normalizeMultiplier(form.maxMultiplier) == null) {
+    errors.maxMultiplier = t("apiKeys.maxMultiplierInvalid");
+  }
+  const invalidRule = canManageSystem
+    ? findFirstInvalidTransformRule(form.transforms, transformRegistry)
+    : null;
+  if (invalidRule) {
+    errors.transforms = formatTransformRuleError(
+      invalidRule,
+      form.transforms,
+      transformRegistry,
+      t,
+      language,
+    );
+  }
+  return { errors, transformIndex: invalidRule?.index ?? null };
+}
+
+/** The fields that creating and updating a key have in common. `initial` is the form of the saved key. */
+function sharedKeyInput(form: KeyForm, initial: KeyForm | undefined, canManageSystem: boolean) {
+  return {
+    name: form.name.trim(),
+    ...(features.billing && { sub_account_enabled: form.subAccountEnabled }),
+    model_limits: form.modelLimits,
+    ip_whitelist: form.ipWhitelist,
+    ...(features.groups && {
+      group_routing_mode: form.groupRoutingMode,
+      group_ids: form.groupRoutingMode === "custom" ? form.groupIds : [],
+    }),
+    model_redirects: form.modelRedirects.filter((rule) => rule.pattern.trim() && rule.replace.trim()),
+    ...keyBehaviorInput(form),
+    ...policyChanges(form.policies, initial?.policies),
+    ...(canManageSystem ? { transforms: form.transforms } : {}),
+  };
 }
 
 function clearFormErrors(prev: KeyFormErrors, patch: Partial<KeyForm>): KeyFormErrors {
@@ -198,8 +279,8 @@ function ApiKeysTable(props: ApiKeysTableProps) {
               <TableToolbarSearch
                 value={props.query}
                 onChange={(event) => props.onQueryChange(event.target.value)}
-                placeholder={t("apiKeys.searchPlaceholder")}
-                aria-label={t("apiKeys.searchPlaceholder")}
+                placeholder={t(SEARCH_LABEL)}
+                aria-label={t(SEARCH_LABEL)}
                 containerClassName="min-w-0 flex-1 md:w-72 md:flex-none"
               />
             </div>
@@ -224,11 +305,11 @@ function ApiKeysTable(props: ApiKeysTableProps) {
         <DataList columns={props.listColumns} dense>
           <DataListHeader>
             <DataListHead className="pl-7">{t("common.name")}</DataListHead>
-            <DataListHead>{t("apiKeys.groupColumn")}</DataListHead>
+            {features.groups && <DataListHead>{t("apiKeys.groupColumn")}</DataListHead>}
             <DataListHead>{t("apiKeys.keyPrefix")}</DataListHead>
             <DataListHead>{t("apiKeys.policiesColumn")}</DataListHead>
             <DataListHead>{t("apiKeys.expires")}</DataListHead>
-            {props.showSubAccountColumn ? (
+            {features.billing && props.showSubAccountColumn ? (
               <DataListHead align="end">{t("apiKeys.balance")}</DataListHead>
             ) : null}
             <DataListHead>{t("common.status")}</DataListHead>
@@ -291,6 +372,9 @@ export function ApiKeysPage() {
     if (location.state?.createKey) void navigate(location.pathname, { replace: true, state: null });
   }, [location, navigate]);
 
+  const revision = useFileRevision();
+  // The state of the file when the form opened, so that a save cannot undo a later edit by hand.
+  const formRevision = useRef<string | undefined>(undefined);
   const [form, setForm] = useState<KeyForm>(EMPTY_KEY_FORM);
   const [initialForm, setInitialForm] = useState<KeyForm>(EMPTY_KEY_FORM);
   const [activeTab, setActiveTab] = useState<KeyFormTab>("general");
@@ -317,7 +401,7 @@ export function ApiKeysPage() {
     () => keys.filter((key) => keyMatchesQuery(key, needle, groupNameById, permittedGroups)),
     [keys, needle, groupNameById, permittedGroups],
   );
-  const showSubAccountColumn = keys.some((key) => key.sub_account_enabled);
+  const showSubAccountColumn = features.billing && keys.some((key) => key.sub_account_enabled);
   const listColumns = tokenListColumns(showSubAccountColumn, canManageSystem);
 
   const openDialog = (target: KeyDialogTarget, next: KeyForm, tab: KeyFormTab = "general") => {
@@ -326,6 +410,7 @@ export function ApiKeysPage() {
     setActiveTab(tab);
     setFormErrors({});
     setExpiryDaysValid(true);
+    formRevision.current = revision;
     setDialogTarget(target);
   };
 
@@ -347,47 +432,14 @@ export function ApiKeysPage() {
     });
   };
 
-  const validate = (): { errors: KeyFormErrors; transformIndex: number | null } => {
-    const errors: KeyFormErrors = {};
-    if (!form.name.trim()) errors.name = t("apiKeys.nameRequired");
-    if (dialogTarget?.mode === "create" && !form.expiryNever && (!expiryDaysValid || !form.expiresInDays)) {
-      errors.expiry = t("apiKeys.expiresInDaysInvalid");
-    }
-    if (dialogTarget?.mode === "edit" && !form.expiryNever && !form.expiryDate) {
-      errors.expiry = t("apiKeys.expiryDateRequired");
-    }
-    if (form.groupRoutingMode === "custom" && form.groupIds.length === 0) {
-      errors.groups = t("apiKeys.groupsRequired");
-    }
-    if (
-      dialogTarget?.mode === "create" &&
-      canManageSystem &&
-      form.subAccountEnabled &&
-      usdDecimalToNano(form.initialBalanceUsd) === null
-    ) {
-      errors.initialBalance = t("apiKeys.initialBalanceInvalid");
-    }
-    if (form.maxMultiplier.trim() && normalizeMultiplier(form.maxMultiplier) == null) {
-      errors.maxMultiplier = t("apiKeys.maxMultiplierInvalid");
-    }
-    const invalidRule = canManageSystem
-      ? findFirstInvalidTransformRule(form.transforms, apiKeyTransformRegistry)
-      : null;
-    if (invalidRule) {
-      errors.transforms = formatTransformRuleError(
-        invalidRule,
-        form.transforms,
-        apiKeyTransformRegistry,
-        t,
-        i18n.language,
-      );
-    }
-    return { errors, transformIndex: invalidRule?.index ?? null };
-  };
-
   const handleSubmit = async () => {
     if (!dialogTarget) return;
-    const { errors, transformIndex } = validate();
+    const { errors, transformIndex } = keyFormErrors(
+      form,
+      { mode: dialogTarget.mode, expiryDaysValid, canManageSystem, transformRegistry: apiKeyTransformRegistry },
+      t,
+      i18n.language,
+    );
     if (Object.keys(errors).length > 0) {
       showErrors(errors, transformIndex);
       return;
@@ -398,18 +450,8 @@ export function ApiKeysPage() {
       const maxMultiplier = form.maxMultiplier.trim()
         ? (normalizeMultiplier(form.maxMultiplier) ?? undefined)
         : undefined;
-      const shared = {
-        name: form.name.trim(),
-        sub_account_enabled: form.subAccountEnabled,
-        model_limits: form.modelLimits,
-        ip_whitelist: form.ipWhitelist,
-        group_routing_mode: form.groupRoutingMode,
-        group_ids: form.groupRoutingMode === "custom" ? form.groupIds : [],
-        model_redirects: form.modelRedirects.filter((rule) => rule.pattern.trim() && rule.replace.trim()),
-        ...keyBehaviorInput(form),
-        ...policyChanges(form.policies, dialogTarget.mode === "edit" ? initialForm.policies : undefined),
-        ...(canManageSystem ? { transforms: form.transforms } : {}),
-      };
+      const base = formRevision.current ?? revision;
+      const shared = sharedKeyInput(form, dialogTarget.mode === "edit" ? initialForm : undefined, canManageSystem);
       if (dialogTarget.mode === "create") {
         const initialBalance = usdDecimalToNano(form.initialBalanceUsd);
         const input: CreateApiKeyInput = {
@@ -420,7 +462,7 @@ export function ApiKeysPage() {
             ? { sub_account_balance_nano_usd: initialBalance.toString() }
             : {}),
         };
-        setCreatedKey(await createApiKeyOptimistic(input, keys));
+        setCreatedKey(await createApiKey(input, base));
       } else {
         const initialMax = initialForm.maxMultiplier.trim()
           ? (normalizeMultiplier(initialForm.maxMultiplier) ?? null)
@@ -436,11 +478,13 @@ export function ApiKeysPage() {
             ? { expires_at: form.expiryNever ? null : endOfLocalDayIso(form.expiryDate) }
             : {}),
         };
-        await updateApiKeyOptimistic(dialogTarget.key.id, input, keys);
+        await updateApiKeyOptimistic(dialogTarget.key.id, input, keys, base);
         toast.success(t("apiKeys.updateSuccess"));
       }
       setDialogTarget(null);
     } catch (err) {
+      // The error says that the latest state is loaded, so the next attempt is based on that.
+      if (err instanceof DashboardApiError && err.code === "config_conflict") formRevision.current = undefined;
       const param = apiErrorParam(err);
       if (param === "expires_in_days" || param === "expires_at") {
         showErrors({ expiry: t("apiKeys.expiresInDaysInvalid") });
@@ -459,7 +503,7 @@ export function ApiKeysPage() {
   const confirmDelete = async () => {
     if (!deleteTarget) return;
     try {
-      await deleteApiKeyOptimistic(deleteTarget.id, keys);
+      await deleteApiKeyOptimistic(deleteTarget.id, keys, revision);
       setSelectedKeys((prev) => prev.filter((id) => id !== deleteTarget.id));
     } catch (err) {
       toastApiError(err, t, t("apiKeys.failedDelete"));
@@ -468,7 +512,7 @@ export function ApiKeysPage() {
 
   const confirmBatchDelete = async () => {
     try {
-      await batchDeleteApiKeysOptimistic(selectedKeys, keys);
+      await batchDeleteApiKeysOptimistic(selectedKeys, keys, revision);
       setSelectedKeys([]);
     } catch (err) {
       toastApiError(err, t, t("apiKeys.failedBatchDelete"));
@@ -477,7 +521,7 @@ export function ApiKeysPage() {
 
   const handleToggleEnabled = async (key: ApiKey) => {
     try {
-      await updateApiKeyOptimistic(key.id, { enabled: !key.enabled }, keys);
+      await updateApiKeyOptimistic(key.id, { enabled: !key.enabled }, keys, revision);
     } catch (err) {
       toastApiError(err, t, t("apiKeys.failedUpdate"));
     }
@@ -546,6 +590,8 @@ export function ApiKeysPage() {
 
       {createdKey ? <CreatedKeyBanner createdKey={createdKey} onDismiss={() => setCreatedKey(null)} /> : null}
 
+      {features.fileKeys && data !== undefined ? <KeyAccess hasKeys={keys.length > 0} /> : null}
+
       {data !== undefined ? (
         <ApiKeysTable
           keys={keys}
@@ -602,7 +648,7 @@ export function ApiKeysPage() {
           if (!open) setDeleteTarget(null);
         }}
         title={t("apiKeys.confirmDeleteTitle")}
-        description={t("apiKeys.confirmDelete", { name: deleteTarget?.name })}
+        description={t("apiKeys.confirmDelete", { name: deleteTarget && keyName(deleteTarget, t) })}
         onConfirm={confirmDelete}
       />
 
@@ -614,14 +660,18 @@ export function ApiKeysPage() {
         onConfirm={confirmBatchDelete}
       />
 
-      <TransferDialog apiKey={transferKey} onClose={() => setTransferKey(null)} />
+      {features.billing && (
+        <>
+          <TransferDialog apiKey={transferKey} onClose={() => setTransferKey(null)} />
 
-      <AdjustBalanceDialog
-        apiKey={adjustKey}
-        keys={keys}
-        onClose={() => setAdjustKey(null)}
-        onReload={() => mutate()}
-      />
+          <AdjustBalanceDialog
+            apiKey={adjustKey}
+            keys={keys}
+            onClose={() => setAdjustKey(null)}
+            onReload={() => mutate()}
+          />
+        </>
+      )}
     </PageWrapper>
   );
 }

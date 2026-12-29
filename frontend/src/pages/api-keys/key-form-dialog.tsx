@@ -1,5 +1,6 @@
 import { useMemo, useRef, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
+import * as features from "@/features";
 import { GroupMultiSelect } from "@/components/groups/GroupPicker";
 import { ModelMultiSelect } from "@/components/models/model-multi-select";
 import type { ValidityTracker } from "@/components/capabilities/capability-controls";
@@ -27,10 +28,11 @@ import type {
 } from "@/lib/api";
 import { usdDecimalToNano } from "@/lib/exact-decimal";
 import { sortGroupsForMode } from "@/lib/group-access";
-import { useMarketplaceModels } from "@/lib/swr";
 import { RoutingBehaviorTab } from "./key-behavior-fields";
+import { useOfferedModels } from "./offered-models";
 import {
   countTabPolicies,
+  keyName,
   localDatePlusDays,
   type KeyDialogTarget,
   type KeyForm,
@@ -308,26 +310,31 @@ function GeneralTab(props: GeneralTabProps) {
         onFormChange={props.onFormChange}
       />
 
-      <KeyRoutingGroupSection
-        form={props.form}
-        error={props.errors.groups}
-        permittedGroups={props.permittedGroups}
-        groups={props.groups}
-        groupsLoading={props.groupsLoading}
-        onFormChange={props.onFormChange}
-      />
+      {features.groups && (
+        <KeyRoutingGroupSection
+          form={props.form}
+          error={props.errors.groups}
+          permittedGroups={props.permittedGroups}
+          groups={props.groups}
+          groupsLoading={props.groupsLoading}
+          onFormChange={props.onFormChange}
+        />
+      )}
 
-      <SwitchField
-        id="key-sub-account"
-        label={t("apiKeys.subAccountEnabled")}
-        description={t("apiKeys.subAccountHelp")}
-        checked={props.form.subAccountEnabled}
-        onCheckedChange={(subAccountEnabled) =>
-          props.onFormChange({ subAccountEnabled })
-        }
-      />
+      {features.billing && (
+        <SwitchField
+          id="key-sub-account"
+          label={t("apiKeys.subAccountEnabled")}
+          description={t("apiKeys.subAccountHelp")}
+          checked={props.form.subAccountEnabled}
+          onCheckedChange={(subAccountEnabled) =>
+            props.onFormChange({ subAccountEnabled })
+          }
+        />
+      )}
 
-      {props.isCreate &&
+      {features.billing &&
+      props.isCreate &&
       props.canManageSystem &&
       props.form.subAccountEnabled ? (
         <div className="space-y-2">
@@ -369,27 +376,7 @@ interface AccessTabProps {
 
 function AccessTab({ form, active, onFormChange }: AccessTabProps) {
   const { t } = useTranslation();
-  const {
-    data: marketplaceModels,
-    error: marketplaceError,
-    isLoading: marketplaceLoading,
-    mutate: reloadMarketplace,
-  } = useMarketplaceModels({ isPaused: () => !active });
-
-  const modelOptions = useMemo(
-    () => (marketplaceModels ?? []).map((record) => record.model_id),
-    [marketplaceModels],
-  );
-  const modelProviders = useMemo(
-    () =>
-      new Map(
-        (marketplaceModels ?? []).map((record) => [
-          record.model_id,
-          record.models_dev_provider ?? null,
-        ]),
-      ),
-    [marketplaceModels],
-  );
+  const models = useOfferedModels(active);
 
   return (
     <div className="space-y-5">
@@ -397,11 +384,11 @@ function AccessTab({ form, active, onFormChange }: AccessTabProps) {
         <Label>{t("apiKeys.allowedModels")}</Label>
         <ModelMultiSelect
           value={form.modelLimits}
-          options={modelOptions}
-          modelProviders={modelProviders}
-          loading={marketplaceLoading}
-          error={marketplaceError}
-          onRetry={() => reloadMarketplace()}
+          options={models.ids}
+          modelProviders={models.vendors}
+          loading={models.loading}
+          error={models.error}
+          onRetry={models.retry}
           onChange={(modelLimits) => onFormChange({ modelLimits })}
           allowCustom
           label={t("apiKeys.allowedModels")}
@@ -500,7 +487,7 @@ export function KeyFormDialog(props: KeyFormDialogProps) {
               {!isCreate && props.target?.mode === "edit" ? (
                 <span className="font-normal text-muted-foreground">
                   {" "}
-                  · {props.target.key.name}
+                  · {keyName(props.target.key, t)}
                 </span>
               ) : null}
             </DialogTitle>

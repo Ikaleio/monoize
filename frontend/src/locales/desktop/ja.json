@@ -88,5 +88,11 @@
 		"chooseModel": "モデルを選択",
 		"listHint": "Claude Code のモデル一覧には表示されませんが、ここで選べば使えます。",
 		"search": "モデルを検索または入力"
+	},
+	"apiKeys": {
+		"requireKey": "API キーを必須にする",
+		"requireKeyHelp": "オフの間は、このコンピュータ上のどのプログラムもキーなしで Monoize を使えます。正しくないキーは拒否されます。",
+		"unnamed": "名前のないキー",
+		"searchKeys": "名前、キー、モデルで検索..."
 	}
 }

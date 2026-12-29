@@ -29,6 +29,11 @@ export const customTransforms: boolean = true;
 export const serverSettings: boolean = true;
 /** Named orders of providers, one of which is in use. */
 export const profiles: boolean = false;
+/**
+ * Keys are kept in the config file. A write names the state of the file it is based on, a key may
+ * have no name or come from an environment variable, and requests without a key can be allowed.
+ */
+export const fileKeys: boolean = false;
 /** Coding tools on this computer that can be pointed at this gateway. */
 export const clients: boolean = false;
 /** The page runs in a window of its own, which can also install and start the service. */

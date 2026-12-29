@@ -68,7 +68,7 @@ function RequestLogsTableHeader({ isAdmin, t }: Pick<RequestLogsTableProps, 'isA
 			</th>
 			{features.apiKeys && (
 				<th className='min-w-24 whitespace-nowrap px-2 py-1.5 text-left font-medium text-muted-foreground'>
-					{isAdmin ? `${t('requestLogs.username')} / ` : null}
+					{features.accounts && isAdmin ? `${t('requestLogs.username')} / ` : null}
 					{t('requestLogs.tokenName')}
 				</th>
 			)}

@@ -220,7 +220,12 @@ function SidebarBrandHeader({
 }
 
 function navigation(t: TFunction) {
-  // One user needs no division into own and admin pages, so the log joins the other list.
+  // One user needs no division into own and admin pages, so keys and log join the other list.
+  const keys = features.apiKeys && {
+    to: "/dashboard/tokens",
+    icon: Key,
+    label: t("nav.apiKeys"),
+  };
   const logs = {
     to: "/dashboard/logs",
     icon: ScrollText,
@@ -233,11 +238,7 @@ function navigation(t: TFunction) {
       label: t("nav.dashboard"),
       exact: true,
     },
-    features.apiKeys && {
-      to: "/dashboard/tokens",
-      icon: Key,
-      label: t("nav.apiKeys"),
-    },
+    features.accounts && keys,
     features.billing && {
       to: "/dashboard/wallet",
       icon: Wallet,
@@ -273,6 +274,7 @@ function navigation(t: TFunction) {
       icon: Layers,
       label: t("nav.profiles"),
     },
+    !features.accounts && keys,
     !features.accounts && logs,
     features.clients && {
       to: "/dashboard/clients",

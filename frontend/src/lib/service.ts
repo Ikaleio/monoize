@@ -1,7 +1,8 @@
 /** The gateway service on this computer: its state, its profiles and the clients connected to it. */
 import useSWR, { mutate } from "swr";
 import useSWRSubscription from "swr/subscription";
-import { api } from "./api";
+import * as features from "@/features";
+import { api, basedOn } from "./api";
 import { connectEventStream } from "./event-stream";
 import { SWR_KEYS } from "./swr";
 
@@ -55,6 +56,7 @@ export const shortPath = (path: string) =>
 const SERVICE = "/dashboard/service";
 const PROFILES = "/dashboard/profiles";
 const CLIENTS = "/dashboard/clients";
+const KEY_ACCESS = "/dashboard/tokens/access";
 
 export const useService = () =>
   useSWR(SERVICE, () => api.request<Service>("/service"));
@@ -63,6 +65,19 @@ export const useProfiles = () =>
 // The clients' files change without the service, so this one is read again on every visit.
 export const useClients = () =>
   useSWR(CLIENTS, () => api.request<Client[]>("/clients"));
+
+export interface KeyAccess {
+  /** False while requests without a key are accepted. An unknown key is refused either way. */
+  require_key: boolean;
+  revision: string;
+}
+export const useKeyAccess = () =>
+  useSWR(KEY_ACCESS, () => api.request<KeyAccess>("/tokens/access"));
+
+/** The state of the config file that this page shows, where one holds the keys. */
+export const useFileRevision: () => string | undefined = features.fileKeys
+  ? () => useService().data?.revision
+  : () => undefined;
 
 /** The profile in use. Null when every provider is used, in the order of the file. */
 export function useActiveProfile(): Profile | null {
@@ -81,12 +96,19 @@ export function useServiceEvents(enabled: boolean) {
         void mutate(PROFILES);
       };
       let active: string | null | undefined;
+      let revision: string | undefined;
       const receive = (service: Service) => {
         void mutate(SERVICE, service, false);
         // The active profile decides the order of the providers. The tray can switch it too.
         if (active !== undefined && active !== service.active_profile)
           void mutate(SWR_KEYS.PROVIDERS);
         active = service.active_profile;
+        // The keys can change by hand, and with a client that gets or loses its own.
+        if (revision !== undefined && revision !== service.revision) {
+          void mutate(SWR_KEYS.API_KEYS);
+          void mutate(KEY_ACCESS);
+        }
+        revision = service.revision;
       };
       return connectEventStream("/api/dashboard/service/stream", {
         onOpen: () => {},
@@ -109,8 +131,6 @@ const json = (method: string, body?: object): RequestInit => ({
 });
 const at = (path: string, name: string) =>
   `${path}/${encodeURIComponent(name)}`;
-const based = (path: string, revision: string) =>
-  `${path}?revision=${encodeURIComponent(revision)}`;
 
 /** Shows the answer at once, and reads the state again when the write is refused. */
 async function writeService(path: string, init: RequestInit) {
@@ -123,7 +143,7 @@ async function writeService(path: string, init: RequestInit) {
 }
 
 export const saveListen = (listen: string, revision: string) =>
-  writeService(based("/service", revision), json("PATCH", { listen }));
+  writeService(basedOn("/service", revision), json("PATCH", { listen }));
 export const activateProfile = (name: string | null) =>
   writeService("/service/profile", json("PUT", { name }));
 export const restartService = () =>
@@ -137,6 +157,17 @@ async function writeProfiles(path: string, init: RequestInit) {
   }
 }
 
+/** Shows the choice at once, and reads it again when the write is refused. */
+export const saveKeyAccess = (require_key: boolean, revision: string) =>
+  mutate(
+    KEY_ACCESS,
+    api.request<KeyAccess>(
+      basedOn("/tokens/access", revision),
+      json("PUT", { require_key }),
+    ),
+    { optimisticData: { require_key, revision }, revalidate: false },
+  );
+
 /** Adds a profile, or changes and possibly renames `previous`. */
 export const saveProfile = (
   previous: string | null,
@@ -144,13 +175,13 @@ export const saveProfile = (
   revision: string,
 ) =>
   previous === null
-    ? writeProfiles(based("/profiles", revision), json("POST", profile))
+    ? writeProfiles(basedOn("/profiles", revision), json("POST", profile))
     : writeProfiles(
-        based(at("/profiles", previous), revision),
+        basedOn(at("/profiles", previous), revision),
         json("PUT", profile),
       );
 export const deleteProfile = (name: string, revision: string) =>
-  writeProfiles(based(at("/profiles", name), revision), json("DELETE"));
+  writeProfiles(basedOn(at("/profiles", name), revision), json("DELETE"));
 
 async function writeClient(client: ClientKind, init: RequestInit) {
   try {

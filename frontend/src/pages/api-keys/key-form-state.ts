@@ -1,3 +1,5 @@
+import type { TFunction } from "i18next";
+import * as features from "@/features";
 import { policyCounts } from "@/lib/request-policies";
 import type {
   ApiKey,
@@ -76,6 +78,17 @@ export function displayedKeyPrefix(key: ApiKey): string {
   return key.key ? key.key.slice(0, 12) : key.key_prefix;
 }
 
+/** The key text as a cell shows it, or the variable that holds the key. */
+export function displayedKey(key: ApiKey): string {
+  return features.fileKeys && key.key_env
+    ? `$${key.key_env}`
+    : `${displayedKeyPrefix(key)}…`;
+}
+
+export function keyName(key: { name?: string }, t: TFunction): string {
+  return key.name || (features.fileKeys ? t("apiKeys.unnamed") : "");
+}
+
 export function formFromKey(key: ApiKey): KeyForm {
   return {
     ...EMPTY_KEY_FORM,
@@ -104,13 +117,13 @@ export function countTabPolicies(form: KeyForm): {
     form.ipWhitelist.length > 0,
   ].filter(Boolean).length;
   const routing = [
-    form.maxMultiplier.trim() !== "",
+    features.prices && form.maxMultiplier.trim() !== "",
     form.responsesWsMode !== "auto",
     form.modelRedirects.some(
       (rule) => rule.pattern.trim() && rule.replace.trim(),
     ),
     !form.reasoningEnvelopeEnabled,
-    form.requestCaptureMode === "on",
+    features.capture && form.requestCaptureMode === "on",
     form.transforms.length > 0,
     ...Object.values(policyCounts(form.policies)),
   ].filter(Boolean).length;

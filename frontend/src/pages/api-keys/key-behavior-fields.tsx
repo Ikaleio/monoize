@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { ArrowRightLeft, Settings2 } from "lucide-react";
+import * as features from "@/features";
 import { MediaPolicyEditor } from "@/components/media/media-policy-editor";
 import { ModelRedirectsEditor } from "@/components/settings/model-redirects-editor";
 import { TransformChainEditor } from "@/components/transforms/transform-chain-editor";
@@ -83,45 +84,47 @@ function KeyBehaviorFields({
           onFormChange({ reasoningEnvelopeEnabled })
         }
       />
-      <SectionCard
-        title={
-          <Label htmlFor="key-request-capture">
-            {t("apiKeys.requestCapture")}
-          </Label>
-        }
-        description={
-          <span id="key-request-capture-description">
-            {t("apiKeys.requestCaptureHelp")}
-          </span>
-        }
-        control={
-          <Switch
-            id="key-request-capture"
-            checked={form.requestCaptureMode === "on"}
-            aria-describedby="key-request-capture-description"
-            onCheckedChange={(on) =>
-              onFormChange({ requestCaptureMode: on ? "on" : "off" })
-            }
-          />
-        }
-      >
-        {form.requestCaptureMode === "on" ? (
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-3">
-            <div className="text-sm font-medium">
-              {t("apiKeys.requestCaptureRetention")}
-            </div>
-            <SegmentedControl
-              value={form.requestCaptureRetention}
-              options={CAPTURE_RETENTIONS}
-              onChange={(requestCaptureRetention) =>
-                onFormChange({ requestCaptureRetention })
+      {features.capture && (
+        <SectionCard
+          title={
+            <Label htmlFor="key-request-capture">
+              {t("apiKeys.requestCapture")}
+            </Label>
+          }
+          description={
+            <span id="key-request-capture-description">
+              {t("apiKeys.requestCaptureHelp")}
+            </span>
+          }
+          control={
+            <Switch
+              id="key-request-capture"
+              checked={form.requestCaptureMode === "on"}
+              aria-describedby="key-request-capture-description"
+              onCheckedChange={(on) =>
+                onFormChange({ requestCaptureMode: on ? "on" : "off" })
               }
-              ariaLabel={t("apiKeys.requestCaptureRetention")}
-              label={(option) => option}
             />
-          </div>
-        ) : null}
-      </SectionCard>
+          }
+        >
+          {form.requestCaptureMode === "on" ? (
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-3">
+              <div className="text-sm font-medium">
+                {t("apiKeys.requestCaptureRetention")}
+              </div>
+              <SegmentedControl
+                value={form.requestCaptureRetention}
+                options={CAPTURE_RETENTIONS}
+                onChange={(requestCaptureRetention) =>
+                  onFormChange({ requestCaptureRetention })
+                }
+                ariaLabel={t("apiKeys.requestCaptureRetention")}
+                label={(option) => option}
+              />
+            </div>
+          ) : null}
+        </SectionCard>
+      )}
       <MediaPolicyEditor
         direction="output"
         value={form.policies.media_policy}
@@ -167,40 +170,42 @@ export function RoutingBehaviorTab({
         <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
           {t("apiKeys.policyCategory.routing")}
         </h3>
-        <SectionCard
-          title={
-            <Label htmlFor="key-max-multiplier" className="cursor-pointer">
-              {t("apiKeys.maxMultiplier")}
-            </Label>
-          }
-          description={t("apiKeys.maxMultiplierHelp")}
-          control={
-            <div className="relative w-36">
-              <Input
-                id="key-max-multiplier"
-                type="text"
-                inputMode="decimal"
-                className="pr-7 font-mono tabular-nums"
-                value={form.maxMultiplier}
-                aria-invalid={errors.maxMultiplier ? true : undefined}
-                onChange={(event) =>
-                  onFormChange({ maxMultiplier: event.target.value })
-                }
-                placeholder={t("apiKeys.maxMultiplierPlaceholder")}
-              />
-              <span
-                aria-hidden="true"
-                className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-sm text-muted-foreground"
-              >
-                ×
-              </span>
-            </div>
-          }
-        >
-          {errors.maxMultiplier ? (
-            <FieldError>{errors.maxMultiplier}</FieldError>
-          ) : null}
-        </SectionCard>
+        {features.prices && (
+          <SectionCard
+            title={
+              <Label htmlFor="key-max-multiplier" className="cursor-pointer">
+                {t("apiKeys.maxMultiplier")}
+              </Label>
+            }
+            description={t("apiKeys.maxMultiplierHelp")}
+            control={
+              <div className="relative w-36">
+                <Input
+                  id="key-max-multiplier"
+                  type="text"
+                  inputMode="decimal"
+                  className="pr-7 font-mono tabular-nums"
+                  value={form.maxMultiplier}
+                  aria-invalid={errors.maxMultiplier ? true : undefined}
+                  onChange={(event) =>
+                    onFormChange({ maxMultiplier: event.target.value })
+                  }
+                  placeholder={t("apiKeys.maxMultiplierPlaceholder")}
+                />
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-sm text-muted-foreground"
+                >
+                  ×
+                </span>
+              </div>
+            }
+          >
+            {errors.maxMultiplier ? (
+              <FieldError>{errors.maxMultiplier}</FieldError>
+            ) : null}
+          </SectionCard>
+        )}
 
         <KeyResponsesWsField
           value={form.responsesWsMode}

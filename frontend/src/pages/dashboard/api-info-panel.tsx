@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { Check, CodeXml, Copy, Settings } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import * as features from "@/features";
 import { useAuth } from "@/hooks/use-auth";
 import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard";
 import { Badge } from "@/components/ui/badge";
@@ -17,6 +18,7 @@ import { QueryError, type QueryErrorProps } from "@/components/ui/query-error";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { PublicSystemSettings } from "@/lib/api";
+import { useService } from "@/lib/service";
 import { usePublicSettings } from "@/lib/swr";
 import { resolveApiBase } from "./utils";
 
@@ -300,6 +302,7 @@ function ProtocolTabBody({
         </pre>
       </div>
 
+      {features.prices && (
       <div className="rounded-lg border bg-card px-3 py-2.5 text-xs text-muted-foreground">
         <span className="font-medium text-foreground">{t("dashboard.api.optionalHeaders")}:</span>{" "}
         <code className="rounded bg-muted px-1 py-0.5 font-mono text-foreground">
@@ -307,13 +310,27 @@ function ProtocolTabBody({
         </code>{" "}
         — {t("dashboard.api.maxMultiplierHeaderHelp")}
       </div>
+      )}
     </div>
   );
 }
 
+type ApiBase = Pick<PublicSystemSettings, "api_base_url">;
+
+function useServiceBase() {
+  const { data, error, isLoading, isValidating, mutate } = useService();
+  const settings: ApiBase | undefined = data && {
+    api_base_url: data.serving ?? `http://${data.listen}`,
+  };
+  return { data: settings, error, isLoading, isValidating, mutate };
+}
+
+/** Where clients reach this gateway: what the site says, or else the address of the service. */
+const useApiBase = features.accounts ? () => usePublicSettings() : useServiceBase;
+
 interface ApiInfoPanelProps extends QueryErrorProps {
   failed?: boolean;
-  settings: PublicSystemSettings | undefined;
+  settings: ApiBase | undefined;
   loading?: boolean;
 }
 
@@ -376,7 +393,7 @@ export function ApiInfoPanel({
 export function ApiInfoDialogButton() {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
-  const settings = usePublicSettings();
+  const settings = useApiBase();
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>

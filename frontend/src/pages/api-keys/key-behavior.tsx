@@ -1,3 +1,4 @@
+import * as features from "@/features";
 import type {
   ApiKey,
   RequestPolicies,
@@ -41,8 +42,10 @@ export function keyBehaviorFromKey(key: ApiKey): KeyBehaviorForm {
 export function keyBehaviorInput(form: KeyBehaviorForm) {
   return {
     reasoning_envelope_enabled: form.reasoningEnvelopeEnabled,
-    request_capture_mode: form.requestCaptureMode,
-    request_capture_retention: form.requestCaptureRetention,
+    ...(features.capture && {
+      request_capture_mode: form.requestCaptureMode,
+      request_capture_retention: form.requestCaptureRetention,
+    }),
     responses_ws_mode: form.responsesWsMode,
     capability_overrides: [],
   };

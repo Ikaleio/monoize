@@ -13,7 +13,7 @@ export function seriesColors(rows: UsageBucket[], field: "model" | "key") {
 }
 
 /** DH-8b: the configured base URL, or the current origin when it is empty. */
-export function resolveApiBase(settings: PublicSystemSettings | undefined): {
+export function resolveApiBase(settings: Pick<PublicSystemSettings, "api_base_url"> | undefined): {
   url: string;
   isFallback: boolean;
 } {

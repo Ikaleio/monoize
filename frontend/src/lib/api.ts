@@ -12,7 +12,7 @@ import type {
   PriceView,
   SaveModelPriceInput,
 } from "./price-sheet";
-import type { ResponsesOptions, ResponsesWsMode } from "./responses-policy";
+import type { ResponsesOptions } from "./responses-policy";
 
 export const API_BASE = "/api/dashboard";
 
@@ -244,14 +244,6 @@ export interface ModelRedirectRule {
   replace: string;
 }
 
-export type RequestCaptureMode = "off" | "on";
-
-/** How long abnormal requests of a key stay recorded. Normal ones stay for one hour at most. */
-export type RequestCaptureRetention = "5m" | "1h" | "24h" | "7d";
-
-/** Group routing strategy for an API key. */
-export type ApiKeyGroupRoutingMode = "auto" | "lowest_price" | "custom";
-
 import type {
   CapabilityPatch,
   CapabilityRuleView,
@@ -278,74 +270,15 @@ import type {
   UpdatePaymentChannelInput,
 } from "./recharge-types";
 export type * from "./recharge-types";
+import type {
+  ApiKey,
+  ApiKeyCreated,
+  CreateApiKeyInput,
+  UpdateApiKeyInput,
+} from "./key-types";
+export type * from "./key-types";
 import type { PublicSystemSettings, SystemSettings } from "./system-settings";
 export type * from "./system-settings";
-
-export interface ApiKey extends RequestPolicies {
-  id: string;
-  name: string;
-  key_prefix: string;
-  key: string;
-  created_at: string;
-  expires_at?: string;
-  last_used_at?: string;
-  enabled: boolean;
-  sub_account_enabled: boolean;
-  sub_account_balance_nano_usd: string;
-  sub_account_balance_usd: string;
-  model_limits: string[];
-  ip_whitelist: string[];
-  group_routing_mode: ApiKeyGroupRoutingMode;
-  group_ids: string[];
-  max_multiplier?: string | null;
-  transforms: TransformRuleConfig[];
-  model_redirects: ModelRedirectRule[];
-  reasoning_envelope_enabled: boolean;
-  request_capture_mode: RequestCaptureMode;
-  request_capture_retention: RequestCaptureRetention;
-  responses_ws_mode: ResponsesWsMode;
-}
-
-export type ApiKeyCreated = ApiKey;
-
-export interface CreateApiKeyInput extends Partial<RequestPolicies> {
-  name: string;
-  expires_in_days?: number;
-  sub_account_enabled?: boolean;
-  sub_account_balance_nano_usd?: string;
-  model_limits?: string[];
-  ip_whitelist?: string[];
-  group_routing_mode?: ApiKeyGroupRoutingMode;
-  group_ids?: string[];
-  max_multiplier?: string;
-  transforms?: TransformRuleConfig[];
-  model_redirects?: ModelRedirectRule[];
-  reasoning_envelope_enabled?: boolean;
-  request_capture_mode?: RequestCaptureMode;
-  request_capture_retention?: RequestCaptureRetention;
-  responses_ws_mode?: ResponsesWsMode;
-}
-
-export interface UpdateApiKeyInput extends Partial<RequestPolicies> {
-  name?: string;
-  enabled?: boolean;
-  sub_account_enabled?: boolean;
-  sub_account_balance_nano_usd?: string;
-  expected_sub_account_balance_nano_usd?: string;
-  model_limits?: string[];
-  ip_whitelist?: string[];
-  group_routing_mode?: ApiKeyGroupRoutingMode;
-  group_ids?: string[];
-  max_multiplier?: string | null;
-  transforms?: TransformRuleConfig[];
-  /** `null` clears the expiry (TM-UPD-0). */
-  expires_at?: string | null;
-  model_redirects?: ModelRedirectRule[];
-  reasoning_envelope_enabled?: boolean;
-  request_capture_mode?: RequestCaptureMode;
-  request_capture_retention?: RequestCaptureRetention;
-  responses_ws_mode?: ResponsesWsMode;
-}
 
 export type ToolPriceUnit = "1k_calls" | "minute" | "session";
 
@@ -922,6 +855,11 @@ export interface ProbeChannelWebsocketResult {
   error: string | null;
 }
 
+export const basedOn = (path: string, revision?: string) =>
+  revision === undefined
+    ? path
+    : `${path}?revision=${encodeURIComponent(revision)}`;
+
 class ApiClient {
   /** Returns the answer as it is, or throws the error that it reports. */
   async send(path: string, options: RequestInit = {}): Promise<Response> {
@@ -1269,28 +1207,39 @@ class ApiClient {
     return this.request(`/tokens/${id}`);
   }
 
-  async createApiKey(input: CreateApiKeyInput): Promise<ApiKeyCreated> {
-    return this.request("/tokens", {
+  // `revision` names the state of the config file that a write is based on, where keys live in one.
+  async createApiKey(
+    input: CreateApiKeyInput,
+    revision?: string,
+  ): Promise<ApiKeyCreated> {
+    return this.request(basedOn("/tokens", revision), {
       method: "POST",
       body: JSON.stringify(input),
     });
   }
 
-  async updateApiKey(id: string, input: UpdateApiKeyInput): Promise<ApiKey> {
-    return this.request(`/tokens/${id}`, {
+  async updateApiKey(
+    id: string,
+    input: UpdateApiKeyInput,
+    revision?: string,
+  ): Promise<ApiKey> {
+    return this.request(basedOn(`/tokens/${id}`, revision), {
       method: "PUT",
       body: JSON.stringify(input),
     });
   }
 
-  async deleteApiKey(id: string): Promise<void> {
-    await this.request(`/tokens/${id}`, { method: "DELETE" });
+  async deleteApiKey(id: string, revision?: string): Promise<void> {
+    await this.request(basedOn(`/tokens/${id}`, revision), {
+      method: "DELETE",
+    });
   }
 
   async batchDeleteApiKeys(
     ids: string[],
+    revision?: string,
   ): Promise<{ success: boolean; deleted_count: number }> {
-    return this.request("/tokens/batch-delete", {
+    return this.request(basedOn("/tokens/batch-delete", revision), {
       method: "POST",
       body: JSON.stringify({ ids }),
     });

@@ -18,6 +18,7 @@ import { Badge } from "@/components/ui/badge";
 import { CellTooltip } from "./cell-tooltip";
 import { ChannelDetails } from "./channel-details";
 import { RequestIpCell } from "./request-ip";
+import { RequestIdentity } from "./request-identity";
 import { RetryAttemptList } from "./retry-attempt-list";
 import { useRollingCount } from "./rolling-count";
 import { TimingBadges } from "./timing-badges";
@@ -116,14 +117,6 @@ export function LogRowCells({
   const outputTooltipOpenChange = bindTooltipOpenChange("output");
   const costTooltipOpenChange = bindTooltipOpenChange("cost");
 
-  const internalSourceDisplay =
-    !log.api_key?.name && log.request_kind === "playground"
-      ? t("requestLogs.playgroundSource")
-      : !log.api_key?.name && log.request_kind === "active_probe_connectivity"
-        ? t("requestLogs.modelProbe")
-        : null;
-  const tokenName = internalSourceDisplay || log.api_key?.name;
-  const tokenDisplay = tokenName || "-";
   const providerDisplay =
     log.provider?.name?.trim() || log.provider?.id || null;
   const retryCount = triedProvidersOf(log).length;
@@ -834,63 +827,13 @@ export function LogRowCells({
 
       {!compact && modelCell}
 
-      {features.apiKeys && (!compact || tokenName || isAdmin) && (
-        <td
-          data-pair=""
-          className="align-middle leading-4 md:min-w-24 md:whitespace-nowrap md:px-2 md:py-1"
-        >
-          {compact && (
-            <span className="block font-sans text-xs text-muted-foreground">
-              {[
-                isAdmin && t("requestLogs.username"),
-                tokenName && t("requestLogs.tokenName"),
-              ]
-                .filter(Boolean)
-                .join(" / ")}
-            </span>
-          )}
-          <span
-            className={cn(
-              "inline-flex items-start",
-              compact
-                ? "max-w-full flex-wrap items-center gap-x-1 whitespace-normal [overflow-wrap:anywhere]"
-                : "max-w-24 flex-col",
-            )}
-          >
-            {isAdmin && (
-              <span className="max-w-full text-xs font-medium text-foreground md:h-4 md:truncate">
-                {log.user?.username || "-"}
-              </span>
-            )}
-            {compact ? (
-              tokenName && (
-                <span className="text-[13px]">
-                  {isAdmin && (
-                    <span aria-hidden className="text-muted-foreground">
-                      /{" "}
-                    </span>
-                  )}
-                  {tokenName}
-                </span>
-              )
-            ) : (
-              <CellTooltip
-                onOpenChange={tokenTooltipOpenChange}
-                triggerClassName={cn(
-                  "h-4 max-w-full",
-                  isAdmin
-                    ? "text-[10px] text-muted-foreground"
-                    : "text-[11px] text-muted-foreground",
-                )}
-                trigger={
-                  <span className="min-w-0 truncate">{tokenDisplay}</span>
-                }
-              >
-                <span className="text-xs">{tokenDisplay}</span>
-              </CellTooltip>
-            )}
-          </span>
-        </td>
+      {features.apiKeys && (
+        <RequestIdentity
+          log={log}
+          compact={compact !== undefined}
+          showUser={features.accounts && isAdmin}
+          onTooltipOpenChange={tokenTooltipOpenChange}
+        />
       )}
 
       {compact && modelCell}

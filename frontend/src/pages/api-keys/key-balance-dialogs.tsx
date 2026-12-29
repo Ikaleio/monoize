@@ -25,7 +25,7 @@ import {
 import {
   transferToSubAccountAndRefresh,
   updateApiKeyOptimistic,
-} from "@/lib/swr";
+} from "@/lib/key-mutations";
 
 function TransferPreviewLine({
   unlimited,

@@ -88,5 +88,11 @@
 		"chooseModel": "Choose a model",
 		"listHint": "Claude Code does not show this name in its own model list, but it works when you choose it here.",
 		"search": "Search or enter a model name"
+	},
+	"apiKeys": {
+		"requireKey": "Require an API key",
+		"requireKeyHelp": "While this is off, any program on this computer can use Monoize without a key; a wrong key is still refused.",
+		"unnamed": "Unnamed key",
+		"searchKeys": "Search by name, key or model..."
 	}
 }

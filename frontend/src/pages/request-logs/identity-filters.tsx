@@ -1,4 +1,5 @@
 import { useId, useMemo, useRef, useState } from 'react'
+import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { Check, ChevronDown, Search } from 'lucide-react'
 import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso'
@@ -6,15 +7,17 @@ import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { QueryError } from '@/components/ui/query-error'
 import { Skeleton } from '@/components/ui/skeleton'
+import * as features from '@/features'
 import type { ApiKey, User } from '@/lib/api'
 import { useApiKeys, useUserApiKeys, useUsers } from '@/lib/swr'
 import { cn } from '@/lib/utils'
+import { keyName } from '../api-keys/key-form-state'
 import type { LogTerms } from './search'
 
 type Item = Pick<User, 'id' | 'username' | 'email'> | Pick<ApiKey, 'id' | 'name' | 'key_prefix'>
 const rowHeight = 36
+const itemLabel = (item: Item, t: TFunction) => ('username' in item ? item.username : keyName(item, t))
 const itemValue = (item: Item) => ('username' in item ? item.username : item.id)
-const itemLabel = (item: Item) => ('username' in item ? item.username : item.name)
 const itemDetail = (item: Item) => ('username' in item ? item.email : item.key_prefix)
 
 interface PickerProps {
@@ -49,7 +52,7 @@ function FilterPicker({
 	const user = kind === 'user'
 	const label = t(user ? 'requestLogs.filterUsername' : 'requestLogs.filterToken')
 	const all = t(user ? 'requestLogs.filterUsernamePlaceholder' : 'requestLogs.allTokens')
-	const placeholder = t(user ? 'users.searchPlaceholder' : 'apiKeys.searchPlaceholder')
+	const placeholder = t(user ? 'users.searchPlaceholder' : features.groups ? 'apiKeys.searchPlaceholder' : 'apiKeys.searchKeys')
 	const title = disabledReason || (value ? selectedLabel : all)
 	const query = search.trim().toLowerCase()
 	const matches = useMemo(
@@ -57,12 +60,12 @@ function FilterPicker({
 			query
 				? items.filter(
 						item =>
-							itemLabel(item).toLowerCase().includes(query) ||
+							itemLabel(item, t).toLowerCase().includes(query) ||
 							itemDetail(item)?.toLowerCase().includes(query) ||
 							item.id.toLowerCase().includes(query)
 					)
 				: items,
-		[items, query]
+		[items, query, t]
 	)
 	// The unfiltered list starts with “All”. Do not copy the directory to prepend it.
 	const offset = query ? 0 : 1
@@ -152,7 +155,7 @@ function FilterPicker({
 							itemContent={index => {
 								const item = matches[index - offset]
 								const selected = (item ? itemValue(item) : '') === value
-								const name = item ? itemLabel(item) : all
+								const name = item ? itemLabel(item, t) : all
 								const detail = item && itemDetail(item)
 								return (
 									<div
@@ -208,11 +211,11 @@ interface IdentityFiltersProps {
 	isAdmin: boolean
 	username: string
 	apiKeyId: string
-	keyName?: string
+	nameInLog?: string
 	onChange: (patch: LogTerms) => void
 }
 
-export function IdentityFilters({ isAdmin, username, apiKeyId, keyName, onChange }: IdentityFiltersProps) {
+export function IdentityFilters({ isAdmin, username, apiKeyId, nameInLog, onChange }: IdentityFiltersProps) {
 	const { t } = useTranslation()
 	const [userOpen, setUserOpen] = useState(false)
 	const users = useUsers(undefined, isAdmin && (userOpen || !!username))
@@ -227,7 +230,7 @@ export function IdentityFilters({ isAdmin, username, apiKeyId, keyName, onChange
 		() => (apiKeyId ? keys.data?.find(key => key.id === apiKeyId) : undefined),
 		[apiKeyId, keys.data]
 	)
-	const selectedLabel = selected?.name || keyName || t('requestLogs.selectedToken')
+	const selectedLabel = (selected && keyName(selected, t)) || nameInLog || t('requestLogs.selectedToken')
 	// A shared link can refer to a deleted key or specify a key without a username.
 	const items = useMemo(
 		() =>

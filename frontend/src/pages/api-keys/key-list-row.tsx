@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ArrowRightLeft, Coins, Pencil, Trash2 } from "lucide-react";
+import * as features from "@/features";
 import { GroupsBadge } from "@/components/GroupsBadge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -17,7 +18,7 @@ import { formatUsdDecimal } from "@/lib/exact-decimal";
 import { formatDate } from "@/lib/format-time";
 import { resolveKeyEffectiveGroups } from "@/lib/group-access";
 import { cn } from "@/lib/utils";
-import { displayedKeyPrefix, type KeyFormTab } from "./key-form-state";
+import { displayedKey, keyName, type KeyFormTab } from "./key-form-state";
 import { ApiKeyPolicyBadges } from "./key-policy-badges";
 
 const WIDE_ONLY = "hidden [@container(min-width:56rem)]:block";
@@ -41,9 +42,10 @@ function ApiKeyRowActions({
   onDelete,
 }: RowActionsProps) {
   const { t } = useTranslation();
+  const name = keyName(apiKey, t);
   return (
     <>
-      {apiKey.sub_account_enabled ? (
+      {features.billing && apiKey.sub_account_enabled ? (
         <Button
           variant="ghost"
           size="icon"
@@ -55,7 +57,7 @@ function ApiKeyRowActions({
           <ArrowRightLeft />
         </Button>
       ) : null}
-      {apiKey.sub_account_enabled && canManageSystem ? (
+      {features.billing && apiKey.sub_account_enabled && canManageSystem ? (
         <Button
           variant="ghost"
           size="icon"
@@ -71,7 +73,7 @@ function ApiKeyRowActions({
         variant="ghost"
         size="icon"
         className="size-11 touch-manipulation sm:size-8"
-        aria-label={t("common.editItem", { name: apiKey.name })}
+        aria-label={t("common.editItem", { name })}
         onClick={() => onEdit(apiKey)}
       >
         <Pencil />
@@ -80,7 +82,7 @@ function ApiKeyRowActions({
         variant="ghost"
         size="icon"
         className="size-11 touch-manipulation sm:size-8"
-        aria-label={t("common.deleteItem", { name: apiKey.name })}
+        aria-label={t("common.deleteItem", { name })}
         onClick={() => onDelete(apiKey)}
       >
         <Trash2 className="text-error-foreground" />
@@ -108,6 +110,7 @@ interface RowCellPieces {
 
 function ApiKeyRowCells(p: RowCellPieces) {
   const { t } = useTranslation();
+  const name = keyName(p.apiKey, t);
   return (
     <>
       <DataListCell primary className="max-md:hidden">
@@ -115,7 +118,7 @@ function ApiKeyRowCells(p: RowCellPieces) {
           {!p.compact ? (
             <Checkbox
               checked={p.selected}
-              aria-label={p.apiKey.name}
+              aria-label={name}
               onCheckedChange={() => p.onToggleSelect(p.apiKey.id)}
             />
           ) : null}
@@ -124,9 +127,9 @@ function ApiKeyRowCells(p: RowCellPieces) {
               "min-w-0 flex-1 truncate font-medium",
               (!p.apiKey.enabled || p.expired) && "text-muted-foreground",
             )}
-            title={p.apiKey.name}
+            title={name}
           >
-            {p.apiKey.name}
+            {name}
           </span>
           {!p.compact ? (
             <span className={cn("shrink-0", NARROW_ONLY)}>
@@ -150,7 +153,7 @@ function ApiKeyRowCells(p: RowCellPieces) {
             onEditPolicies={(tab) => p.onEdit(p.apiKey, tab)}
           />
           {!p.compact ? p.expiry : null}
-          {p.apiKey.sub_account_enabled ? (
+          {features.billing && p.apiKey.sub_account_enabled ? (
             <span className="whitespace-nowrap">
               <span className="text-muted-foreground">
                 {t("apiKeys.subAccountEnabled")}{" "}
@@ -163,9 +166,11 @@ function ApiKeyRowCells(p: RowCellPieces) {
           {p.actions}
         </div>
       </DataListCell>
-      <DataListCell label={t("apiKeys.groupColumn")} className={WIDE_ONLY}>
-        {p.groupBadge}
-      </DataListCell>
+      {features.groups && (
+        <DataListCell label={t("apiKeys.groupColumn")} className={WIDE_ONLY}>
+          {p.groupBadge}
+        </DataListCell>
+      )}
       <DataListCell label={t("apiKeys.keyPrefix")} className={WIDE_ONLY}>
         {p.keyPrefix}
       </DataListCell>
@@ -178,7 +183,7 @@ function ApiKeyRowCells(p: RowCellPieces) {
       <DataListCell label={t("apiKeys.expires")} className={WIDE_ONLY}>
         {p.expiry}
       </DataListCell>
-      {p.showSubAccountColumn ? (
+      {features.billing && p.showSubAccountColumn ? (
         <DataListCell
           label={t("apiKeys.subAccountEnabled")}
           align="end"
@@ -215,6 +220,7 @@ export interface ApiKeyListRowProps extends RowActionsProps {
 export function ApiKeyListRow(props: ApiKeyListRowProps) {
   const { t } = useTranslation();
   const { apiKey, expired } = props;
+  const name = keyName(apiKey, t);
   const routingMode = apiKey.group_routing_mode ?? "auto";
   const effectiveGroupIds = resolveKeyEffectiveGroups(
     routingMode,
@@ -231,7 +237,7 @@ export function ApiKeyListRow(props: ApiKeyListRowProps) {
   const keyPrefix = (
     <span className="inline-flex min-w-0 max-w-full items-center gap-1 align-middle">
       <code className="truncate text-muted-foreground">
-        {displayedKeyPrefix(apiKey)}…
+        {displayedKey(apiKey)}
       </code>
       {apiKey.key ? <CopyButton value={apiKey.key} /> : null}
     </span>
@@ -257,7 +263,7 @@ export function ApiKeyListRow(props: ApiKeyListRowProps) {
     <Switch
       className="align-middle"
       checked={apiKey.enabled}
-      aria-label={t("common.enableItem", { name: apiKey.name })}
+      aria-label={t("common.enableItem", { name })}
       onCheckedChange={() => props.onToggleEnabled(apiKey)}
     />
   );
@@ -278,7 +284,7 @@ export function ApiKeyListRow(props: ApiKeyListRowProps) {
         <Checkbox
           className="relative after:absolute after:-inset-2"
           checked={props.selected}
-          aria-label={apiKey.name}
+          aria-label={name}
           onCheckedChange={() => props.onToggleSelect(apiKey.id)}
         />
       }
@@ -288,12 +294,12 @@ export function ApiKeyListRow(props: ApiKeyListRowProps) {
             (!apiKey.enabled || expired) && "text-muted-foreground",
           )}
         >
-          {apiKey.name}
+          {name}
         </span>
       }
       subtitle={
         <>
-          {displayedKeyPrefix(apiKey)}… · {expiry}
+          {displayedKey(apiKey)} · {expiry}
         </>
       }
       trailing={
@@ -301,7 +307,7 @@ export function ApiKeyListRow(props: ApiKeyListRowProps) {
           {apiKey.key ? (
             <CopyButton
               value={apiKey.key}
-              label={`${t("common.copy")} ${apiKey.name}`}
+              label={`${t("common.copy")} ${name}`}
             />
           ) : null}
           {enabledSwitch}

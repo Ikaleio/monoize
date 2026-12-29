@@ -805,10 +805,10 @@ export function RequestLogsPage() {
 						>
 							<div className='flex flex-wrap items-center gap-2 px-1 pb-1 pt-2 [&>button:focus-visible]:border-ring [&>button:focus-visible]:ring-[3px] [&>button:focus-visible]:ring-ring/50 [&>button:focus-visible]:ring-offset-0'>
 								{features.apiKeys && <IdentityFilters
-									isAdmin={isAdmin}
+									isAdmin={features.accounts && isAdmin}
 									username={urlUsername}
 									apiKeyId={urlApiKeyId}
-									keyName={urlApiKeyId ? visibleLogs.find(log => log.api_key?.id === urlApiKeyId)?.api_key?.name : undefined}
+									nameInLog={urlApiKeyId ? visibleLogs.find(log => log.api_key?.id === urlApiKeyId)?.api_key?.name : undefined}
 									onChange={updateParams}
 								/>}
 								<div className='flex min-h-9 min-w-0 max-w-full flex-wrap items-center gap-1 rounded-md border border-input bg-background px-2 focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50'>

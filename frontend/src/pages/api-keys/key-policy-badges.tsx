@@ -13,6 +13,7 @@ import {
   ShieldOff,
   type LucideIcon,
 } from "lucide-react";
+import * as features from "@/features";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { HoverPopover } from "@/components/ui/hover-popover";
@@ -101,7 +102,7 @@ function collectPolicyItems(
       detail: summarizeList(apiKey.ip_whitelist, 3, more),
     });
   }
-  if (apiKey.max_multiplier != null) {
+  if (features.prices && apiKey.max_multiplier != null) {
     items.push({
       key: "max-multiplier",
       category: "routing",
@@ -142,7 +143,7 @@ function collectPolicyItems(
       ),
     });
   }
-  if (apiKey.request_capture_mode === "on") {
+  if (features.capture && apiKey.request_capture_mode === "on") {
     items.push({
       key: "request-capture",
       category: "behavior",
