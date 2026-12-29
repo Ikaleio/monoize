@@ -255,6 +255,26 @@ async fn spool_literals(
 }
 
 impl RegisteredTurn<'_> {
+    fn reset_checkpoint(&self, prepared: &mut PreparedTurn) {
+        // Drop the trigger, old transcript and decoded prefix. An append may still need the
+        // controls of this turn, including instructions whose text is on disk.
+        let old = std::mem::take(&mut prepared.history);
+        prepared.history.literal = old.literal;
+        if old.controls_have_spools {
+            for (key, value) in &prepared.request {
+                if key != "input" {
+                    prepared
+                        .history
+                        .payload
+                        .inherit_referenced(&old.payload, value);
+                }
+            }
+            prepared.history.controls_have_spools = true;
+        }
+        prepared.decoded_history = None;
+        prepared.incoming_file_ids.clear();
+    }
+
     async fn dispatch(
         &self,
         prepared: &mut PreparedTurn,
@@ -277,6 +297,11 @@ impl RegisteredTurn<'_> {
             "Responses WebSocket turn"
         );
 
+        let payload = Arc::new(crate::payload::Payload::default());
+        payload.inherit(&prepared.history.payload);
+        if self.checkpoint {
+            self.reset_checkpoint(prepared);
+        }
         let bridge = TurnBridge {
             conn: conn.clone(),
             limits: ResponsesWebsocketLimits::current(),
@@ -284,18 +309,12 @@ impl RegisteredTurn<'_> {
             public_id: self.public_id.clone(),
             control,
             state: self.state.clone(),
-            input_items: if self.checkpoint {
-                0
-            } else {
-                prepared.history.items
-            },
+            input_items: prepared.history.items,
             oversized: prepared.oversized,
             input_bytes: self.input_bytes,
         };
         let mut request = Value::Object(std::mem::take(&mut prepared.request));
         let ws_prefix = prepared.ws_prefix.take();
-        let payload = Arc::new(crate::payload::Payload::default());
-        payload.inherit(&prepared.history.payload);
         if prepared.history.literal {
             request = match spool_literals(request, payload.clone()).await {
                 Ok(request) => request,
@@ -397,15 +416,8 @@ impl RegisteredTurn<'_> {
             }
             return None;
         }
-        // Discard the trigger as well as the old transcript and its decoded prefix. The next
-        // turn can continue solely by id, without resending the checkpoint.
-        let mut history = if self.checkpoint {
-            ItemHistory::default()
-        } else {
-            prepared.history
-        };
-        if !self.checkpoint
-            && !history.literal
+        let mut history = prepared.history;
+        if !history.literal
             && let Some(slot) = prepared.decoded_history
             && let Ok(mut slot) = slot.lock()
             && let Some(decoded) = slot.take()
@@ -414,14 +426,11 @@ impl RegisteredTurn<'_> {
         }
         let output_file_ids = std::mem::take(&mut outcome.output.file_ids);
         let mut files_bound = true;
-        if (!self.checkpoint && !prepared.incoming_file_ids.is_empty())
-            || !output_file_ids.is_empty()
-        {
+        if !prepared.incoming_file_ids.is_empty() || !output_file_ids.is_empty() {
             files_bound = match self.state.file_scope() {
                 Some(channel) => prepared
                     .incoming_file_ids
                     .into_iter()
-                    .filter(|_| !self.checkpoint)
                     .chain(output_file_ids)
                     .all(|id| bind_file(&mut history.file_scopes, id, &channel).is_ok()),
                 None => self.state.local_warmup() && output_file_ids.is_empty(),

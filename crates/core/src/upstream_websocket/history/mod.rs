@@ -72,6 +72,7 @@ pub(super) struct Basis {
     phases: Arc<[(usize, Digest)]>,
     cached_bytes: usize,
     ongoing: bool,
+    replaces_input: bool,
     pub baseline: Option<Arc<SessionBaseline>>,
     /// Controls an explicit parent depends on.
     compatibility: Digest,
@@ -315,6 +316,7 @@ impl History {
         // second writer can therefore measure the immutable controls instead.
         let strict = strict.get_mut().finish();
         let controls = writer.get_mut().finish();
+        let replaces_input = items.last().is_some_and(responses::compaction_trigger);
         let basis = Basis {
             input: Mark {
                 len: items.len(),
@@ -324,8 +326,13 @@ impl History {
             dialect,
             marks: prefixes.marks,
             phases: prefixes.phases(cached.as_deref()),
-            cached_bytes: size,
+            cached_bytes: if replaces_input {
+                non_input_bytes
+            } else {
+                size
+            },
             ongoing: items.iter().any(canonical::is_model_output),
+            replaces_input,
             baseline: baseline
                 .then(|| SessionBaseline::measure(body, controls))
                 .flatten(),
@@ -553,7 +560,16 @@ impl Basis {
 
     /// The state of the conversation after `output`. `replays_calls` says that the next request can
     /// name this response and leave out its calls.
-    pub(super) fn completed(self, output: Transcript, replays_calls: bool) -> Option<Tip> {
+    pub(super) fn completed(mut self, output: Transcript, replays_calls: bool) -> Option<Tip> {
+        if self.replaces_input {
+            // Match the next request against the replacement window. The upstream already
+            // knows the checkpoint by id, so it should get only the suffix on this socket.
+            self.input = Mark::default();
+            self.upstream_input = None;
+            self.marks = Marks::default();
+            self.phases = Arc::default();
+            self.without_calls = None;
+        }
         let items = replay(output)?;
         if items.is_empty()
             || self
