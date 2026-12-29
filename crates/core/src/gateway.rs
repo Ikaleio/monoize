@@ -22,6 +22,15 @@ use std::sync::{Arc, LazyLock};
 use tokio::sync::{Mutex, OnceCell};
 use tokio::time::sleep;
 
+/// Whether this host runs recovery probes for every supported route or only
+/// for explicitly configured ones. Replicas do not schedule probes.
+#[derive(Clone, Copy)]
+pub enum ActiveProbes {
+    All,
+    Configured,
+    Off,
+}
+
 pub struct GatewayInputs {
     pub host: Arc<dyn Host>,
     pub routes: Arc<dyn Routes>,
@@ -30,7 +39,7 @@ pub struct GatewayInputs {
     pub http_clients: HttpClients,
     pub image_transform_cache: Arc<ImageTransformCache>,
     pub capture: Option<Arc<dyn Capture>>,
-    pub active_probes: bool,
+    pub active_probes: ActiveProbes,
     pub metrics: PrometheusHandle,
     pub shutdown: Arc<AtomicBool>,
     pub tasks: TaskTracker,
@@ -43,7 +52,7 @@ pub struct Gateway {
     pub(crate) routes: Arc<dyn Routes>,
     pub(crate) capabilities: Arc<dyn Capabilities>,
     pub(crate) capture: Option<Arc<dyn Capture>>,
-    pub(crate) active_probes: bool,
+    pub(crate) active_probes: ActiveProbes,
     pub tasks: TaskTracker,
     pub http_clients: HttpClients,
     pub metrics: PrometheusHandle,

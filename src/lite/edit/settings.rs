@@ -62,6 +62,23 @@ impl Settings {
     pub(in crate::lite) fn timeout(&self) -> u64 {
         self.editable.monoize_request_timeout_ms.unwrap()
     }
+    // The editor changes the root policy. Showing a profile overlay here would
+    // save its redirects and transforms a second time into the global list.
+    pub(super) fn global(&mut self, root: &crate::lite::config::LiteConfig) {
+        let policy = &root.policy;
+        let fields = &mut self.editable;
+        fields.global_model_redirects = Some(policy.redirects.clone());
+        fields.global_transforms = Some(policy.transforms.clone());
+        fields.global_media_policy = Some(policy.media_policy.clone().unwrap_or_default());
+        fields.global_downstream_wire = Some(policy.downstream_wire.clone().unwrap_or_default());
+        fields.global_capability_overrides = Some(policy.capability_overrides.clone());
+        fields.codex_model_ids = Some(policy.codex_models.clone().unwrap_or_else(|| {
+            crate::lite::config::exact_models(
+                &root.upstreams,
+                policy.advertise_models.as_deref().unwrap_or_default(),
+            )
+        }));
+    }
     pub(super) fn new(runtime: &MonoizeRuntimeConfig, allowlist: Vec<String>) -> Self {
         Self {
             editable: SettingsPatch {

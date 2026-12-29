@@ -1,6 +1,6 @@
 use super::*;
 use crate::monoize_routing::BUILTIN_REASONING_EFFORT_SUFFIXES;
-use crate::monoize_routing::{ChannelHealthState, MonoizeChannel, RecoveryMode};
+use crate::monoize_routing::{ChannelHealthState, MonoizeChannel};
 use crate::urp::Protocol;
 use std::sync::atomic::Ordering;
 
@@ -73,14 +73,6 @@ pub(super) fn channel_origin_key(base_url: &str) -> Option<String> {
 
 pub(super) fn is_shared_origin_status(status: Option<u16>) -> bool {
     matches!(status, Some(502 | 503 | 524))
-}
-
-pub fn channel_recovery_mode(state: &Gateway, provider_type: ProviderType) -> RecoveryMode {
-    if !state.active_probes || provider_type == ProviderType::Replicate {
-        RecoveryMode::Timed
-    } else {
-        RecoveryMode::Probe
-    }
 }
 
 /// Turns a suffix such as `-high` into the reasoning effort that it stands for.

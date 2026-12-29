@@ -2,7 +2,7 @@ use super::*;
 use monoize_core::monoize_routing::AffinityFailbackMode;
 
 // Collect before compilation turns exact models into unordered hash maps.
-pub(super) fn exact_models<'a>(
+pub(in crate::lite) fn exact_models<'a>(
     upstreams: &'a [LiteUpstreamConfig],
     advertised: &'a [String],
 ) -> Vec<String> {
@@ -155,7 +155,7 @@ impl ModelSpec {
     }
 }
 
-fn protocol(raw: &str) -> Result<MonoizeProviderType, String> {
+pub(in crate::lite) fn protocol(raw: &str) -> Result<MonoizeProviderType, String> {
     let name = match raw {
         "chat" | "openai_chat" => "chat_completion",
         "anthropic" => "messages",
@@ -343,6 +343,9 @@ impl LiteUpstreamConfig {
             self.active_probe_interval_seconds,
             self.active_probe_success_threshold.map(u64::from),
         ])?;
+        if self.channel_max_retries == Some(i32::MAX) {
+            return Err("channel_max_retries is too large".into());
+        }
         if self.channel_retry_interval_ms.is_some_and(|v| v < 0) {
             return Err("channel_retry_interval_ms must not be negative".into());
         }

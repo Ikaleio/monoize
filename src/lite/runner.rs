@@ -129,7 +129,34 @@ impl Gateway {
         self.lite
             .capabilities
             .replace(next.capability_rules.clone(), next.model_aliases.clone());
-        state.routing_config_revision.fetch_add(1, Ordering::AcqRel);
+        {
+            let mut health = state.channel_health.lock().unwrap();
+            state.routing_config_revision.fetch_add(1, Ordering::AcqRel);
+            health.retain(|key, _| {
+                let id = key.split_once("::").map_or(key.as_str(), |(id, _)| id);
+                let Some(before) = old
+                    .providers
+                    .iter()
+                    .find(|p| p.channels.iter().any(|c| c.id == id))
+                else {
+                    return false;
+                };
+                next.providers
+                    .iter()
+                    .find(|p| p.id == before.id)
+                    .is_some_and(|p| {
+                        p.channels == before.channels
+                            && p.circuit_breaker_enabled == before.circuit_breaker_enabled
+                            && p.per_model_circuit_break == before.per_model_circuit_break
+                            && p.active_probe_interval_seconds_override
+                                == before.active_probe_interval_seconds_override
+                            && p.active_probe_model_override == before.active_probe_model_override
+                            && p.active_probe_success_threshold_override
+                                == before.active_probe_success_threshold_override
+                            && p.active_probe_stream_override == before.active_probe_stream_override
+                    })
+            });
+        }
         let next_runtime = next.runtime_config.clone();
         let profile = next
             .active_profile
@@ -182,13 +209,14 @@ impl Gateway {
             http_clients,
             image_transform_cache,
             capture: None,
-            active_probes: false,
+            active_probes: monoize_core::gateway::ActiveProbes::Configured,
             metrics: METRICS.clone()?,
             shutdown: Arc::default(),
             tasks: Default::default(),
         })
         .await;
         state.start().await;
+        tokio::spawn(super::recovery::run(state.clone(), lite_runtime.clone()));
         let (routes_tx, _) = watch::channel(build_app(
             &state,
             lite_runtime.clone(),

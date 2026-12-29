@@ -19,8 +19,9 @@ use serde::Deserialize;
 use std::collections::{BTreeMap, HashSet};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use upstreams::{LiteChannelConfig, exact_models};
+use upstreams::LiteChannelConfig;
 pub(super) use upstreams::{LiteUpstreamConfig, compile_providers, ordered_pairs};
+pub(super) use upstreams::{exact_models, protocol};
 
 pub struct CompiledLiteSnapshot {
     pub listen: String,

@@ -12,6 +12,7 @@ mod listener;
 mod logging;
 mod models;
 mod profiles;
+mod recovery;
 mod reload;
 mod runner;
 mod service;

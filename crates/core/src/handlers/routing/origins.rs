@@ -1,4 +1,5 @@
 use super::*;
+use crate::monoize_routing::recovery::channel_recovery_mode;
 
 impl BreakerPolicy {
     pub(super) fn resolve(
@@ -20,7 +21,7 @@ impl BreakerPolicy {
                 .max(1),
             rate_limit_wait: runtime.rate_limit_wait(provider, channel),
             probe_interval: runtime.probe_interval(provider, channel),
-            recovery_mode: channel_recovery_mode(state, api),
+            recovery_mode: channel_recovery_mode(state, provider, channel, api),
         }
     }
 }

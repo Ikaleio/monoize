@@ -183,9 +183,9 @@ async fn reorder(
         .map_err(write_error)?;
     let updated_at = view
         .providers
-        .iter()
+        .first()
         .map(|p| p.updated_at)
-        .max()
+        .filter(|at| view.providers.iter().all(|p| p.updated_at == *at))
         .map(monoize_core::timestamps::rfc3339);
     Ok(Json(json!({"success":true,"updated_at":updated_at})))
 }

@@ -1,8 +1,9 @@
+use super::recovery::channel_recovery_mode;
 use super::{CreateMonoizeChannelInput, validate_channel_options};
 use crate::error::{AppError, AppResult};
 use crate::gateway::Gateway;
 use crate::handlers::channel_probe::ChannelProbeOutcome;
-use crate::handlers::routing::{channel_recovery_mode, health_key, now_ts};
+use crate::handlers::routing::{health_key, now_ts};
 use crate::monoize_routing::{ChannelHealthState, MonoizeChannel, MonoizeProvider};
 use axum::http::StatusCode;
 use serde::Deserialize;
@@ -30,7 +31,12 @@ pub async fn record_channel_test_health(
     let recovery = if outcome.ok {
         None
     } else {
-        let mode = channel_recovery_mode(state, channel.effective_api_type(model_id).0);
+        let mode = channel_recovery_mode(
+            state,
+            provider,
+            channel,
+            channel.effective_api_type(model_id).0,
+        );
         let runtime = state.monoize_runtime.read().await;
         let wait = mode.ordinary_wait(
             runtime.probe_interval(provider, channel),

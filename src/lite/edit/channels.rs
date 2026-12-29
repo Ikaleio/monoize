@@ -37,7 +37,12 @@ pub(super) fn save(
     if inputs.is_empty() {
         return Err(invalid("At least one channel is required."));
     }
-    let mut list = table.remove("channels");
+    let mut list = table.get_mut("channels").map(std::mem::take);
+    let position = list
+        .as_ref()
+        .and_then(Item::as_array_of_tables)
+        .and_then(|a| a.get(0))
+        .and_then(Table::position);
     let inline = list.as_ref().is_some_and(Item::is_array);
     let flat = list.is_none() && inputs.len() == 1;
     let mut rows = Vec::with_capacity(inputs.len());
@@ -48,6 +53,11 @@ pub(super) fn save(
             (Some(j), Some(items)) => std::mem::take(&mut items[j]),
             _ => new_row(inline),
         };
+        if let Some(position) = position
+            && let Some(t) = row.as_table_mut()
+        {
+            move_table(t, position);
+        }
         let own = row
             .as_table_like_mut()
             .ok_or_else(|| invalid("Channel IDs must be unique."))?;
@@ -95,6 +105,7 @@ pub(super) fn save(
         && rows[0].as_table_like().unwrap().is_empty()
         && (list.is_none() || old.len() > 1)
     {
+        table.remove("channels");
         return Ok(());
     }
     let mut channels = if inline {
@@ -112,7 +123,11 @@ pub(super) fn save(
                 .push(row.into_table().unwrap());
         }
     }
-    table.insert("channels", channels);
+    if let Some(slot) = table.get_mut("channels") {
+        *slot = channels;
+    } else {
+        table.insert("channels", channels);
+    }
     Ok(())
 }
 
@@ -128,7 +143,8 @@ impl ChannelEdit<'_> {
         if self.flat
             || (self.rows.len() == 1
                 && !self.rows[0].as_table_like().unwrap().contains_key(key)
-                && self.parent.contains_key(key))
+                && (self.parent.contains_key(key)
+                    || (key == "api_key" && self.parent.contains_key("api_key_env"))))
         {
             self.parent
         } else {
@@ -186,10 +202,23 @@ impl ChannelEdit<'_> {
         if input.name.trim().is_empty() {
             return Err(invalid("Channel name must not be empty."));
         }
+        let inherited = if self.rows.len() > 1
+            && !self.rows[self.index]
+                .as_table_like()
+                .unwrap()
+                .contains_key("protocol")
+        {
+            self.parent
+                .get("protocol")
+                .and_then(Item::as_str)
+                .and_then(|s| crate::lite::config::protocol(s).ok())
+        } else {
+            None
+        };
         self.write(
             "protocol",
             &input.provider_type,
-            prev.map(|c| &c.provider_type),
+            prev.map(|c| &c.provider_type).or(inherited.as_ref()),
             &MonoizeProviderType::Responses,
         )?;
         self.write(

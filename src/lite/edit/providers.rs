@@ -76,23 +76,23 @@ pub(in crate::lite) fn create(
         )+};
     }
     save!(
-    enabled=>true,
-    max_retries=>-1,
-    channel_max_retries=>0,
-    channel_retry_interval_ms=>0,
-    circuit_breaker_enabled=>true,
-    per_model_circuit_break=>false,
-    transforms=>Vec::new(),
-    media_policy=>Default::default(),
-    capability_overrides=>Vec::new(),
-    forwarding=>Default::default(),
-    honor_rate_limit_override=>None,
-    active_probe_interval_seconds_override=>None,
-    active_probe_success_threshold_override=>None,
-    active_probe_model_override=>None,
-    active_probe_stream_override=>None,
-    request_timeout_ms_override=>None,
-        );
+        enabled => true,
+        max_retries => -1,
+        channel_max_retries => 0,
+        channel_retry_interval_ms => 0,
+        circuit_breaker_enabled => true,
+        per_model_circuit_break => false,
+        transforms => Vec::new(),
+        media_policy => Default::default(),
+        capability_overrides => Vec::new(),
+        forwarding => Default::default(),
+        honor_rate_limit_override => None,
+        active_probe_interval_seconds_override => None,
+        active_probe_success_threshold_override => None,
+        active_probe_model_override => None,
+        active_probe_stream_override => None,
+        request_timeout_ms_override => None,
+    );
     channels::save(table, id, &[], body.channels)
 }
 
@@ -158,11 +158,10 @@ pub(in crate::lite) fn enable(
 }
 
 pub(in crate::lite) fn remove_upstream(doc: &mut DocumentMut, id: &str) -> Result<(), Error> {
-    let inline = owner(doc).get("use_upstreams").is_none()
-        && doc
-            .get("active_profile")
-            .and_then(Item::as_str)
-            .is_some_and(|name| doc["profiles"][name].get("upstreams").is_some());
+    let inline = doc
+        .get("active_profile")
+        .and_then(Item::as_str)
+        .is_some_and(|name| doc["profiles"][name].get("upstreams").is_some());
     let list = owner(doc)
         .get_mut("upstreams")
         .ok_or_else(|| invalid("No upstreams in the file."))?;

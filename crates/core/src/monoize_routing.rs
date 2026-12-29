@@ -7,6 +7,7 @@ pub mod groups;
 pub mod memory;
 mod probe;
 pub mod probes;
+pub mod recovery;
 pub mod redirects;
 mod runtime;
 mod types;

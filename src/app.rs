@@ -25,7 +25,6 @@ use monoize_core::http_clients::HttpClients;
 use monoize_core::image_transform_cache::ImageTransformCache;
 use monoize_core::monoize_routing::MonoizeRuntimeConfig;
 use serde_json::{Value, json};
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio::sync::Mutex;

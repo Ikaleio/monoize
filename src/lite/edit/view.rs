@@ -45,11 +45,19 @@ impl View {
             .map_or_else(Timestamp::now, |t| {
                 Timestamp::now().max(t + SignedDuration::from_millis(1))
             });
+        // The console assigns a reorder response's single timestamp to all rows.
+        let reordered = self.providers.len() == previous.providers.len()
+            && self.providers.iter().any(|p| {
+                previous
+                    .provider(&p.id)
+                    .is_ok_and(|old| p.priority != old.priority)
+            });
         for p in &mut self.providers {
             p.updated_at = next;
             if let Ok(old) = previous.provider(&p.id) {
                 p.created_at = old.created_at;
-                if old.priority == p.priority
+                if !reordered
+                    && old.priority == p.priority
                     && previous.fingerprints.get(&p.id) == self.fingerprints.get(&p.id)
                 {
                     p.updated_at = old.updated_at;
@@ -57,6 +65,15 @@ impl View {
             }
         }
     }
+}
+
+// A Table's Display omits all child tables, including channel credentials.
+fn fingerprint(item: &Item) -> [u8; 32] {
+    let text = match item.as_table() {
+        Some(table) => toml_edit::DocumentMut::from(table.clone()).to_string(),
+        None => item.to_string(),
+    };
+    Sha256::digest(text).into()
 }
 
 pub(super) fn revision(source: Option<&str>) -> String {
@@ -94,7 +111,7 @@ impl Prepared {
     }
 
     pub(super) fn compile(&mut self, source: &str) -> Result<(), Error> {
-        let doc = super::document(source)?;
+        let doc = super::document(source)?.into_mut();
         let view = &mut self.view;
         let state = &mut view.service;
         if let Some(listen) = doc.get("listen").and_then(Item::as_str) {
@@ -120,22 +137,23 @@ impl Prepared {
             .or_else(|| doc.get("upstreams"));
         for entry in array_items(entries) {
             if let Some(id) = string_field(entry, "id") {
-                view.fingerprints
-                    .insert(id.into(), Sha256::digest(entry.to_string()).into());
+                view.fingerprints.insert(id.into(), fingerprint(entry));
             }
         }
         view.proxy.clone_from(&snapshot.proxy_url);
         view.settings = Settings::new(&snapshot.runtime_config, allowlist);
         view.providers = snapshot.providers.clone();
-        if let Some(active) = profile
-            && active.get("use_upstreams").is_some()
-        {
-            let mut all = LiteConfig::parse(source).map_err(invalid)?.upstreams;
-            all.retain(|u| !view.providers.iter().any(|p| p.id == u.id));
-            let first = view.providers.len() as i32;
-            for mut p in compile_providers(all).map_err(invalid)? {
-                p.priority += first;
-                view.providers.push(p);
+        if let Some(active) = profile {
+            let root = LiteConfig::parse(source).map_err(invalid)?;
+            view.settings.global(&root);
+            if active.get("use_upstreams").is_some() {
+                let mut all = root.upstreams;
+                all.retain(|u| !view.providers.iter().any(|p| p.id == u.id));
+                let first = view.providers.len() as i32;
+                for mut p in compile_providers(all).map_err(invalid)? {
+                    p.priority += first;
+                    view.providers.push(p);
+                }
             }
         }
         self.snapshot = Some(snapshot);

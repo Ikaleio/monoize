@@ -272,7 +272,11 @@ async fn gateway_state(
         http_clients: services.http_clients,
         image_transform_cache: services.image_transform_cache,
         capture: Some(Arc::new(request_capture.clone())),
-        active_probes: !node.is_replica(),
+        active_probes: if node.is_replica() {
+            monoize_core::gateway::ActiveProbes::Off
+        } else {
+            monoize_core::gateway::ActiveProbes::All
+        },
         metrics,
         shutdown,
         tasks,

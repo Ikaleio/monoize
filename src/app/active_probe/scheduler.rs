@@ -1,11 +1,7 @@
 use super::*;
 use futures_util::StreamExt;
 use monoize_core::handlers::channel_probe::{ChannelProbeOutcome, prepare_channel_probe};
-use monoize_core::monoize_routing::failures::RetryableFailureClass;
-use monoize_core::monoize_routing::{
-    ChannelHealthState, ChannelProbe, MonoizeChannel, MonoizeProvider, MonoizeProviderType,
-    RecoveryMode, recovery_deadline, recovery_wait, select_channel_probe_model,
-};
+use monoize_core::monoize_routing::{MonoizeChannel, MonoizeProvider, recovery::*};
 
 /// Primary-only background loop that probes unhealthy channels and records each
 /// successful probe as a billed request log for the probe system user.
@@ -14,23 +10,6 @@ pub(in crate::app) struct ActiveProbeScheduler {
     pub(in crate::app) user_id: String,
     /// Keeps shutdown waiting until the loop has exited.
     pub(in crate::app) _task_registration: TaskRegistration,
-}
-
-struct DueKey {
-    key: String,
-    trip_id: u64,
-}
-
-struct ProbeJob<'a> {
-    due: &'a DueKey,
-    provider: &'a MonoizeProvider,
-    channel: &'a MonoizeChannel,
-    probe: ChannelProbe<'a>,
-    interval: u64,
-    success_threshold: u32,
-    timeout_ms: u64,
-    stream: bool,
-    rate_limit_wait: Option<u64>,
 }
 
 struct ProbeTick<'a> {
@@ -62,37 +41,8 @@ impl ActiveProbeScheduler {
         }
     }
 
-    async fn due_keys(&self) -> (u64, HashMap<String, Vec<DueKey>>) {
-        let health = self.state.gateway.channel_health.lock().unwrap();
-        let now = jiff::Timestamp::now().as_second();
-        let revision = self
-            .state
-            .gateway
-            .routing_config_revision
-            .load(Ordering::Acquire);
-        let mut keys: HashMap<String, Vec<DueKey>> = HashMap::new();
-        for (key, entry) in health.iter() {
-            if !entry.is_unhealthy(now)
-                || entry.recovery_mode != Some(RecoveryMode::Probe)
-                || !entry
-                    .next_recovery_at
-                    .is_some_and(|deadline| now >= deadline)
-            {
-                continue;
-            }
-            if let Some(trip_id) = entry.trip_id {
-                let channel_id = key.split_once("::").map_or(key.as_str(), |(id, _)| id);
-                keys.entry(channel_id.to_owned()).or_default().push(DueKey {
-                    key: key.clone(),
-                    trip_id,
-                });
-            }
-        }
-        (revision, keys)
-    }
-
     async fn tick(&self) {
-        let (revision, due) = self.due_keys().await;
+        let (revision, due) = due_keys(&self.state.gateway);
         if due.is_empty() || self.shutting_down() {
             return;
         }
@@ -148,57 +98,6 @@ impl ActiveProbeScheduler {
     }
 }
 
-fn build_probe_jobs<'a>(
-    due: &'a HashMap<String, Vec<DueKey>>,
-    providers: &'a [MonoizeProvider],
-    runtime: &MonoizeRuntimeConfig,
-) -> Vec<ProbeJob<'a>> {
-    let mut jobs = Vec::new();
-    for provider in providers {
-        for channel in &provider.channels {
-            let Some(keys) = due.get(&channel.id) else {
-                continue;
-            };
-            for due in keys {
-                let model_key = due.key.split_once("::").map(|(_, model)| model);
-                let logical_model = match (provider.per_model_circuit_break, model_key) {
-                    (true, Some(model)) => Some(model),
-                    (false, None) => select_channel_probe_model(
-                        provider,
-                        channel,
-                        runtime.active_probe_model.as_deref(),
-                    ),
-                    _ => None,
-                };
-                let Some(probe) =
-                    logical_model.and_then(|model| ChannelProbe::for_model(channel, model))
-                else {
-                    continue;
-                };
-                if probe.provider_type == MonoizeProviderType::Replicate {
-                    continue;
-                }
-                jobs.push(ProbeJob {
-                    due,
-                    provider,
-                    channel,
-                    probe,
-                    interval: runtime.probe_interval(provider, channel),
-                    timeout_ms: runtime.request_timeout(provider),
-                    stream: probe.is_completion() && runtime.probe_stream(provider, channel),
-                    success_threshold: channel
-                        .active_probe_success_threshold_override
-                        .or(provider.active_probe_success_threshold_override)
-                        .unwrap_or(runtime.active_success_threshold)
-                        .max(1),
-                    rate_limit_wait: runtime.rate_limit_wait(provider, channel),
-                });
-            }
-        }
-    }
-    jobs
-}
-
 fn log_probe_result(
     provider: &MonoizeProvider,
     channel: &MonoizeChannel,
@@ -229,24 +128,7 @@ impl ProbeTick<'_> {
         let Some(outcome) = self.execute_probe(&job, &http).await else {
             return;
         };
-        self.update_health(&job, &outcome).await;
-    }
-
-    fn current_trip(entry: &ChannelHealthState, due: &DueKey, now: i64) -> bool {
-        entry.trip_id == Some(due.trip_id) && entry.is_unhealthy(now)
-    }
-
-    async fn can_dispatch(&self, due: &DueKey) -> bool {
-        let health = self.scheduler.state.gateway.channel_health.lock().unwrap();
-        self.scheduler
-            .state
-            .gateway
-            .routing_config_revision
-            .load(Ordering::Acquire)
-            == self.revision
-            && health.get(&due.key).is_some_and(|entry| {
-                Self::current_trip(entry, due, jiff::Timestamp::now().as_second())
-            })
+        update_health(&self.scheduler.state.gateway, self.revision, &job, &outcome);
     }
 
     async fn admit_probe_log(
@@ -299,7 +181,9 @@ impl ProbeTick<'_> {
             ..
         } = job;
         let model_name = probe.logical_model;
-        if !self.can_dispatch(job.due).await || self.scheduler.shutting_down() {
+        if !can_dispatch(&self.scheduler.state.gateway, self.revision, job.due)
+            || self.scheduler.shutting_down()
+        {
             return None;
         }
         let prepared = match prepare_channel_probe(
@@ -342,7 +226,9 @@ impl ProbeTick<'_> {
             created_at: jiff::Timestamp::now(),
         };
         let request_log_reservation = Self::admit_probe_log(user_store, log_context).await?;
-        if !self.can_dispatch(job.due).await || self.scheduler.shutting_down() {
+        if !can_dispatch(&self.scheduler.state.gateway, self.revision, job.due)
+            || self.scheduler.shutting_down()
+        {
             if let Err(error) = user_store
                 .cancel_terminal_request_log(&request_log_reservation)
                 .await
@@ -396,45 +282,5 @@ impl ProbeTick<'_> {
             return None;
         }
         Some(outcome)
-    }
-
-    async fn update_health(&self, job: &ProbeJob<'_>, outcome: &ChannelProbeOutcome) {
-        let mut health = self.scheduler.state.gateway.channel_health.lock().unwrap();
-        // Revision advancement and the trip check share the health lock with the write.
-        if self
-            .scheduler
-            .state
-            .gateway
-            .routing_config_revision
-            .load(Ordering::Acquire)
-            != self.revision
-        {
-            return;
-        }
-        let Some(entry) = health.get_mut(&job.due.key) else {
-            return;
-        };
-        let now = jiff::Timestamp::now().as_second();
-        if !Self::current_trip(entry, job.due, now) {
-            return;
-        }
-        let wait = if outcome.ok {
-            entry.probe_success_count = entry.probe_success_count.saturating_add(1);
-            if entry.probe_success_count >= job.success_threshold {
-                entry.mark_success(now);
-                return;
-            }
-            job.interval
-        } else {
-            entry.probe_success_count = 0;
-            recovery_wait(
-                job.interval,
-                job.rate_limit_wait,
-                outcome.failure_class == Some(RetryableFailureClass::RateLimited),
-                outcome.retry_after_seconds,
-            )
-        };
-        entry.last_probe_at = Some(now);
-        entry.next_recovery_at = Some(recovery_deadline(now, wait));
     }
 }
