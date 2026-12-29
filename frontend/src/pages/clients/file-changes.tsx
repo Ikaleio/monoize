@@ -65,19 +65,21 @@ export function FileChanges({
             <p className="border-t px-3 py-2 font-mono text-xs text-error-foreground [overflow-wrap:anywhere]">
               {message}
             </p>
+          ) : change ? (
+            <pre
+              tabIndex={0}
+              className="max-h-48 overflow-auto border-t bg-muted/30 px-3 py-2 font-mono text-xs leading-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            >
+              {change.split("\n").map((line, index) => (
+                <div key={index} className={lineColor(line)}>
+                  {line || " "}
+                </div>
+              ))}
+            </pre>
           ) : (
-            change && (
-              <pre
-                tabIndex={0}
-                className="max-h-48 overflow-auto border-t bg-muted/30 px-3 py-2 font-mono text-xs leading-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-              >
-                {change.split("\n").map((line, index) => (
-                  <div key={index} className={lineColor(line)}>
-                    {line || " "}
-                  </div>
-                ))}
-              </pre>
-            )
+            <p className="border-t px-3 py-2 text-xs text-muted-foreground">
+              {t("clients.ownFile")}
+            </p>
           )}
         </li>
       ))}

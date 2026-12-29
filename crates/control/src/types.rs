@@ -99,6 +99,7 @@ pub enum ClientStatus {
 pub struct ClientFile {
     pub path: String,
     /// Only managed settings. Credentials are masked even on the private socket.
+    /// Empty for a file that belongs to Monoize as a whole.
     pub change: String,
     pub status: ClientStatus,
     pub message: Option<String>,

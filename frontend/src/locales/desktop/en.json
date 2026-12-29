@@ -80,6 +80,7 @@
 		"isListed": "In its model list",
 		"changed": "Changed by you",
 		"changedHint": "You changed settings that Monoize wrote. Your changes stay, and Undo takes out only the rest.",
+		"ownFile": "A file of Monoize's own. Undo deletes it.",
 		"unreadable": "Can't read settings",
 		"unreadableHint": "Fix {{path}}, then return to this page. Monoize leaves the file alone until then.",
 		"keyMissing": "Key deleted",

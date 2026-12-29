@@ -80,6 +80,7 @@
 		"isListed": "モデル一覧に追加済み",
 		"changed": "変更あり",
 		"changedHint": "Monoize が書き込んだ設定が変更されています。変更は残り、「元に戻す」はほかの部分だけを取り除きます。",
+		"ownFile": "Monoize 専用のファイルです。元に戻すと削除されます。",
 		"unreadable": "設定を読み取れません",
 		"unreadableHint": "{{path}} を修正してこの画面に戻ってください。それまで Monoize はこのファイルに触れません。",
 		"keyMissing": "キーが削除済み",

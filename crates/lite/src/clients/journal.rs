@@ -216,27 +216,12 @@ impl Entry {
     }
 
     fn preview(&self) -> ClientFile {
-        let change = match &self.edit {
-            Some(edit) => edit.change.clone(),
-            None => match self
-                .path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or_default()
-            {
-                "codex-models.json" => "Private model catalog for Codex",
-                "Claude Desktop - Monoize.json" => {
-                    "Import configuration with the gateway address, Claude models and a private key"
-                }
-                name if name.ends_with(".key") => "Private API key",
-                name if name.ends_with(".ts") => "Provider extension for Monoize",
-                _ => "Private settings for Monoize",
-            }
-            .into(),
-        };
         ClientFile {
             path: self.path.display().to_string(),
-            change,
+            change: self
+                .edit
+                .as_ref()
+                .map_or_else(String::new, |edit| edit.change.clone()),
             status: ClientStatus::Current,
             message: None,
         }
@@ -419,17 +404,20 @@ impl Changes {
             let file = files::owned(&entry.path)?;
             self.sources.update(serde_json::to_vec(&file).unwrap());
             let (next, mode) = match &entry.edit {
-                Some(edit) => edit.original(&file)?,
+                Some(edit) => {
+                    self.removed.push(ClientFile {
+                        change: edit
+                            .change
+                            .lines()
+                            .map(|line| line.replacen('+', "-", 1))
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                        ..entry.preview()
+                    });
+                    edit.original(&file)?
+                }
                 None => (None, None),
             };
-            let mut undo = entry.preview();
-            undo.change = if entry.edit.is_none() {
-                "Remove private file"
-            } else {
-                "Restore previous settings"
-            }
-            .into();
-            self.removed.push(undo);
             self.writes.push(Write { file, next, mode });
         }
         Ok(())

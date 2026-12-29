@@ -83,7 +83,7 @@ export interface ClientOption {
 
 export interface ClientFile {
   path: string;
-  /** One line per changed value, starting with `+` or `-`. Keys are masked. */
+  /** One line per changed value, starting with `+` or `-`. Keys are masked. Empty for Monoize's own files. */
   change: string;
   status: ClientStatus;
   /** Why the file cannot be read. */

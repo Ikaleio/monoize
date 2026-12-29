@@ -80,6 +80,7 @@
 		"isListed": "已加入模型清單",
 		"changed": "你修改過",
 		"changedHint": "你修改過 Monoize 寫入的設定。這些修改會保留，復原只移除其餘部分。",
+		"ownFile": "Monoize 自己的檔案，復原時會刪除。",
 		"unreadable": "無法讀取設定",
 		"unreadableHint": "請修復 {{path}} 後回到此頁。在此之前，Monoize 不會更動這個檔案。",
 		"keyMissing": "金鑰已刪除",
