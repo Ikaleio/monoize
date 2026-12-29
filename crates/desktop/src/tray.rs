@@ -1,13 +1,14 @@
 use crate::service::{Profile, Service};
 use crate::{Action, Proxy, preferences::Language};
 use anyhow::Result;
-use monoize_control::Health;
+use monoize_control::{ClientKind, Health};
 use std::sync::Arc;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem as Native};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
 pub struct Tray {
     icon: TrayIcon,
+    pub clients: Vec<(ClientKind, String)>,
     #[cfg(target_os = "macos")]
     application: Menu,
     labels: Labels,
@@ -22,6 +23,12 @@ impl Tray {
                 "quit" => Action::Quit,
                 "settings" => Action::Settings,
                 "default" => Action::Switch(None),
+                key if key.starts_with("launch:") => {
+                    let Ok(client) = serde_json::from_str(&key["launch:".len()..]) else {
+                        return;
+                    };
+                    Action::Launch(client)
+                }
                 key => {
                     let Some(name) = key.strip_prefix("profile:") else {
                         return;
@@ -40,10 +47,11 @@ impl Tray {
         Ok(Self {
             icon: builder
                 .with_tooltip("Monoize")
-                .with_menu(Box::new(labels.menu(None, &[])?))
+                .with_menu(Box::new(labels.menu(None, &[], &[])?))
                 .build()?,
             #[cfg(target_os = "macos")]
             application: labels.application()?,
+            clients: Vec::new(),
             labels,
         })
     }
@@ -58,8 +66,11 @@ impl Tray {
     }
 
     pub fn update(&self, state: Option<&Service>, profiles: &[Profile]) -> Result<()> {
-        self.icon
-            .set_menu(Some(Box::new(self.labels.menu(state, profiles)?)));
+        self.icon.set_menu(Some(Box::new(self.labels.menu(
+            state,
+            profiles,
+            &self.clients,
+        )?)));
         Ok(())
     }
 }
@@ -68,6 +79,7 @@ struct Labels {
     open: &'static str,
     quit: &'static str,
     settings: &'static str,
+    launch: &'static str,
     all: &'static str,
     offline: &'static str,
     running: &'static str,
@@ -117,6 +129,7 @@ fn labels(language: Language) -> Labels {
             "Monoize を終了",
         ),
         settings: text("Settings…", "设置…", "設定…", "設定…"),
+        launch: text("Launch", "启动", "啟動", "起動"),
         all: text("All upstreams", "全部上游", "所有上游", "すべての接続先"),
         offline: text(
             "Lite is offline",
@@ -150,7 +163,12 @@ fn labels(language: Language) -> Labels {
 }
 
 impl Labels {
-    fn menu(&self, state: Option<&Service>, profiles: &[Profile]) -> Result<Menu> {
+    fn menu(
+        &self,
+        state: Option<&Service>,
+        profiles: &[Profile],
+        clients: &[(ClientKind, String)],
+    ) -> Result<Menu> {
         let status = match state {
             None => self.offline,
             Some(s) if !matches!(s.health, Health::Running) => self.issue,
@@ -166,6 +184,14 @@ impl Labels {
             &MenuItem::with_id("open", self.open, true, None),
             &MenuItem::with_id("settings", self.settings, true, None),
         ])?;
+        if !clients.is_empty() {
+            let launch = tray_icon::menu::Submenu::new(self.launch, true);
+            for (kind, name) in clients {
+                let id = format!("launch:{}", serde_json::to_string(kind)?);
+                launch.append(&MenuItem::with_id(id, name, true, None))?;
+            }
+            menu.append(&launch)?;
+        }
         if let Some(state) = state
             && !profiles.is_empty()
         {

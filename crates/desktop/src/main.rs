@@ -9,10 +9,12 @@ mod page;
 mod preferences;
 mod service;
 mod streams;
+mod terminal;
 mod tray;
 
 use anyhow::Result;
-use commands::{Failure, Shell};
+use commands::{Failure, Outcome, Shell};
+use monoize_control::ClientKind;
 use page::{Message, Page};
 use preferences::{Frame, Preferences};
 use serde::Serialize;
@@ -32,8 +34,10 @@ enum Action {
     Settings,
     Quit,
     Switch(Option<String>),
+    Clients(u64, Vec<(ClientKind, String)>),
+    Launch(ClientKind),
     Page(u64, String),
-    Completed(u64, u64, Result<Option<Preferences>, Failure>),
+    Completed(u64, u64, Result<Outcome, Failure>),
     Service(Update),
     Stream(u64, streams::Output),
     Error(Failure),
@@ -48,6 +52,7 @@ struct Desktop {
     generation: u64,
     service: Option<Service>,
     profiles: Vec<Profile>,
+    client_request: u64,
     status: &'static str,
     settings: bool,
     check_engine: bool,
@@ -70,6 +75,7 @@ impl Desktop {
             generation: 0,
             service: None,
             profiles: Vec::new(),
+            client_request: 0,
             status: "connecting",
             settings: false,
             check_engine: true,
@@ -95,10 +101,18 @@ impl Desktop {
         Ok(())
     }
 
+    fn refresh_clients(&mut self) {
+        self.client_request += 1;
+        service::refresh_clients(self.proxy.clone(), self.client_request);
+    }
+
     fn close(&mut self) -> Result<()> {
         if let Some(page) = self.page.take() {
             let frame = Frame::capture(&page.window).or(self.frame);
             drop(page);
+            if self.service.is_some() {
+                self.refresh_clients();
+            }
             if let Some(frame) = frame {
                 self.frame = Some(frame);
                 frame.save()?;
@@ -146,6 +160,9 @@ impl Desktop {
                         }
                     });
                 }
+                if self.service.is_none() {
+                    self.refresh_clients();
+                }
                 self.service = Some(service);
                 self.status = "online";
             }
@@ -157,6 +174,7 @@ impl Desktop {
                     "missing"
                 };
                 self.profiles.clear();
+                self.tray.clients.clear();
             }
         }
         if self.status != previous {
@@ -199,8 +217,14 @@ impl Desktop {
                     self.check_engine = false;
                 }
                 let proxy = self.proxy.clone();
+                if matches!(shell, Shell::LaunchClient { .. }) && self.service.is_none() {
+                    return self.send(
+                        &json!({"id":id,"error":Failure::offline("Monoize Lite is not running.")}),
+                    );
+                }
+                let command = commands::run(shell, &page.window);
                 tokio::spawn(async move {
-                    let result = commands::run(shell).await;
+                    let result = command.await;
                     _ = proxy.send_event(Action::Completed(generation, id, result));
                 });
             }
@@ -212,10 +236,13 @@ impl Desktop {
         &mut self,
         generation: u64,
         id: u64,
-        result: Result<Option<Preferences>, Failure>,
+        result: Result<Outcome, Failure>,
     ) -> Result<()> {
-        let result = result.and_then(|prefs| {
-            if let Some(prefs) = prefs {
+        let result = result.and_then(|outcome| {
+            if let Outcome::Command(command) = outcome {
+                return Ok(Some(command));
+            }
+            if let Outcome::Preferences(prefs) = outcome {
                 self.prefs = prefs;
                 self.tray.language(prefs.language).map_err(Failure::other)?;
                 self.tray
@@ -225,12 +252,12 @@ impl Desktop {
                     page.theme(prefs).map_err(Failure::other)?;
                 }
             }
-            Ok(())
+            Ok(None)
         });
         // A reopened webview starts its own sequence of request IDs.
         if generation == self.generation {
             match result {
-                Ok(_) => self.send(&json!({"id":id,"value":null}))?,
+                Ok(value) => self.send(&json!({"id":id,"value":value}))?,
                 Err(error) => self.send(&json!({"id":id,"error":error}))?,
             }
         }
@@ -247,6 +274,27 @@ impl Desktop {
             Action::Page(generation, body) => {
                 if self.generation == generation {
                     self.dispatch(&body)?;
+                }
+            }
+            Action::Clients(request, clients) => {
+                if self.service.is_some() && request == self.client_request {
+                    self.tray.clients = clients;
+                    self.tray.update(self.service.as_ref(), &self.profiles)?;
+                }
+            }
+            Action::Launch(client) => {
+                self.open(host)?;
+                if self.service.is_none() {
+                    return Ok(());
+                }
+                if let Some(page) = &self.page {
+                    let choose = terminal::choose(client, &page.window);
+                    let proxy = self.proxy.clone();
+                    tokio::spawn(async move {
+                        if let Err(error) = choose.await {
+                            _ = proxy.send_event(Action::Error(error));
+                        }
+                    });
                 }
             }
             Action::Switch(name) => {

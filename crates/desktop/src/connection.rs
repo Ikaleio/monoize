@@ -26,6 +26,12 @@ fn strip_transport(headers: &mut HeaderMap) {
 
 pub async fn start(mut request: Request<Vec<u8>>) -> Result<Exchange> {
     let path = request.uri().path_and_query().context("Missing API path")?;
+    // The launch response includes credentials and belongs exclusively to the CLI.
+    ensure!(
+        !path.path().starts_with("/api/dashboard/clients/")
+            || !path.path().trim_end_matches('/').ends_with("/launch"),
+        "CLI-only endpoint"
+    );
     ensure!(
         path.path().starts_with(API)
             && !path

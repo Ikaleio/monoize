@@ -1,4 +1,4 @@
-use crate::{preferences::Preferences, service};
+use crate::{preferences::Preferences, service, terminal};
 use monoize_control::ClientKind;
 use serde::{Deserialize, Serialize};
 use std::{env, process::Command};
@@ -13,14 +13,23 @@ use std::{env, process::Command};
 pub enum Shell {
     Ready,
     Install,
+    LaunchClient { client: ClientKind },
+    ClientCommand { client: ClientKind },
     OpenConfig(Option<ConfigFile>),
     SavePreferences(Preferences),
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ConfigFile {
-    client: Option<ClientKind>,
+#[serde(untagged, deny_unknown_fields)]
+pub enum ConfigFile {
+    Service {},
+    Client { client: ClientKind, path: String },
+}
+
+pub enum Outcome {
+    Done,
+    Command(String),
+    Preferences(Preferences),
 }
 
 #[derive(Serialize)]
@@ -30,6 +39,13 @@ pub struct Failure {
 }
 
 impl Failure {
+    pub fn offline(error: impl ToString) -> Self {
+        Self {
+            code: "offline",
+            message: error.to_string(),
+        }
+    }
+
     pub fn other(error: impl ToString) -> Self {
         Self {
             code: "other",
@@ -38,26 +54,34 @@ impl Failure {
     }
 }
 
-pub async fn run(command: Shell) -> Result<Option<Preferences>, Failure> {
+pub fn run(
+    command: Shell,
+    window: &tao::window::Window,
+) -> std::pin::Pin<Box<dyn Future<Output = Result<Outcome, Failure>> + Send>> {
     match command {
-        Shell::Ready => Ok(None),
-        Shell::Install => {
+        Shell::Ready => Box::pin(std::future::ready(Ok(Outcome::Done))),
+        Shell::LaunchClient { client } => {
+            let result = terminal::choose(client, window);
+            Box::pin(async move { result.await.map(|_| Outcome::Done) })
+        }
+        Shell::ClientCommand { client } => {
+            Box::pin(async move { terminal::copy(client).map(Outcome::Command) })
+        }
+        Shell::Install => Box::pin(async {
             tokio::task::spawn_blocking(install)
                 .await
                 .map_err(Failure::other)??;
-            Ok(None)
-        }
-        Shell::SavePreferences(prefs) => {
+            Ok(Outcome::Done)
+        }),
+        Shell::SavePreferences(prefs) => Box::pin(async move {
             tokio::task::spawn_blocking(move || prefs.save())
                 .await
                 .map_err(Failure::other)?
                 .map_err(Failure::other)?;
-            Ok(Some(prefs))
-        }
-        Shell::OpenConfig(params) => {
-            let path = service::file(params.and_then(|p| p.client))
-                .await
-                .map_err(Failure::other)?;
+            Ok(Outcome::Preferences(prefs))
+        }),
+        Shell::OpenConfig(params) => Box::pin(async move {
+            let path = service::file(params.unwrap_or(ConfigFile::Service {})).await?;
             if !path.is_absolute() {
                 return Err(Failure::other("Invalid config file path"));
             }
@@ -65,28 +89,30 @@ pub async fn run(command: Shell) -> Result<Option<Preferences>, Failure> {
                 .await
                 .map_err(Failure::other)?
                 .map_err(Failure::other)?;
-            Ok(None)
-        }
+            Ok(Outcome::Done)
+        }),
     }
 }
 
-fn engine(argument: &str) -> Result<String, Failure> {
+pub fn engine_path() -> Result<std::path::PathBuf, Failure> {
     let path = env::current_exe()
         .map_err(Failure::other)?
         .with_file_name(format!("monoize-lite{}", env::consts::EXE_SUFFIX));
+    if !path.is_file() {
+        return Err(Failure {
+            code: "missing_command",
+            message: path.display().to_string(),
+        });
+    }
+    Ok(path)
+}
+
+fn engine(argument: &str) -> Result<String, Failure> {
+    let path = engine_path()?;
     let output = Command::new(&path)
         .arg(argument)
         .output()
-        .map_err(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                Failure {
-                    code: "missing_command",
-                    message: path.display().to_string(),
-                }
-            } else {
-                Failure::other(format!("{}: {error}", path.display()))
-            }
-        })?;
+        .map_err(|e| Failure::other(format!("{}: {e}", path.display())))?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     if !output.status.success() {
         return Err(Failure::other(format!(

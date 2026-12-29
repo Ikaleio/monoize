@@ -1,9 +1,13 @@
-use crate::{Action, Proxy, connection};
+use crate::{
+    Action, Proxy,
+    commands::{ConfigFile, Failure},
+    connection,
+};
 use anyhow::{Result, ensure};
 use eventsource_stream::Eventsource;
 use futures_util::StreamExt;
 use http_body_util::BodyExt;
-use monoize_control::{ClientKind, ClientState, SelectProfile};
+use monoize_control::{ClientAppKind, ClientKind, ClientMode, ClientState, SelectProfile};
 pub use monoize_control::{Profile, Service};
 use std::{path::PathBuf, time::Duration};
 use wry::http::{Request, header};
@@ -71,21 +75,62 @@ pub async fn switch(name: Option<String>) -> Result<()> {
     Ok(())
 }
 
-pub async fn file(client: Option<ClientKind>) -> Result<PathBuf> {
-    let path = if client.is_some() {
-        "/api/dashboard/clients"
-    } else {
-        "/api/dashboard/service"
-    };
-    let reply = connection::fetch(Request::get(path).body(Vec::new())?).await?;
-    ensure!(reply.status().is_success(), "{}", reply.status());
-    if let Some(client) = client {
-        let clients: Vec<ClientState> = serde_json::from_slice(reply.body())?;
-        return clients
-            .into_iter()
-            .find(|c| c.client == client)
-            .map(|c| c.config_path.into())
-            .ok_or_else(|| anyhow::anyhow!("Client settings unavailable"));
+async fn clients() -> Result<Vec<ClientState>, Failure> {
+    let request = Request::get("/api/dashboard/clients")
+        .body(Vec::new())
+        .map_err(Failure::other)?;
+    let reply = connection::fetch(request).await.map_err(Failure::offline)?;
+    if !reply.status().is_success() {
+        return Err(Failure::other(reply.status()));
     }
-    Ok(serde_json::from_slice::<Service>(reply.body())?.config_path)
+    serde_json::from_slice(reply.body()).map_err(Failure::other)
+}
+
+pub fn refresh_clients(proxy: Proxy, request: u64) {
+    tokio::spawn(async move {
+        if let Ok(clients) = clients().await {
+            let installed = clients
+                .into_iter()
+                .filter(|client| {
+                    client
+                        .apps
+                        .iter()
+                        .any(|app| app.kind == ClientAppKind::Cli && app.installed)
+                        && (client.modes.contains(&ClientMode::Launch)
+                            || (client.client == ClientKind::Fx
+                                && matches!(
+                                    client.active,
+                                    Some(ClientMode::Beside | ClientMode::Default)
+                                )))
+                })
+                .map(|c| (c.client, c.name))
+                .collect();
+            _ = proxy.send_event(Action::Clients(request, installed));
+        }
+    });
+}
+
+pub async fn file(file: ConfigFile) -> Result<PathBuf, Failure> {
+    if let ConfigFile::Client { client, path } = file {
+        // Never open an arbitrary page-supplied path, including a stale preview.
+        let listed = clients()
+            .await?
+            .into_iter()
+            .find(|item| item.client == client)
+            .is_some_and(|item| item.files.iter().any(|file| file.path == path));
+        if !listed {
+            return Err(Failure::other("File no longer listed for this client"));
+        }
+        return Ok(path.into());
+    }
+    let request = Request::get("/api/dashboard/service")
+        .body(Vec::new())
+        .map_err(Failure::other)?;
+    let reply = connection::fetch(request).await.map_err(Failure::offline)?;
+    if !reply.status().is_success() {
+        return Err(Failure::other(reply.status()));
+    }
+    Ok(serde_json::from_slice::<Service>(reply.body())
+        .map_err(Failure::other)?
+        .config_path)
 }

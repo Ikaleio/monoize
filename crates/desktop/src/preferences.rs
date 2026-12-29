@@ -1,7 +1,11 @@
 use anyhow::{Context, Result};
 use auto_launch::{AutoLaunch, AutoLaunchBuilder};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::{env, fs, io::ErrorKind, path::PathBuf};
+use std::{
+    env, fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
 use tao::window::{Theme, Window};
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize)]
@@ -104,6 +108,17 @@ fn write(name: &str, value: &impl Serialize) -> Result<()> {
     fs::write(&tmp, serde_json::to_vec(value)?)?;
     fs::rename(tmp, path)?;
     Ok(())
+}
+
+pub fn folder(client: &str) -> Option<PathBuf> {
+    read::<PathBuf>(&format!("folder-{client}"))
+        .ok()
+        .flatten()
+        .filter(|dir| dir.is_dir())
+}
+
+pub fn remember_folder(client: &str, dir: &Path) -> Result<()> {
+    write(&format!("folder-{client}"), &dir)
 }
 
 impl Preferences {
