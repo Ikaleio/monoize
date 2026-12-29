@@ -45,20 +45,34 @@ pub struct Profile {
     pub editable: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ClientKind {
-    ClaudeCode,
-    ClaudeDesktop,
-    Codex,
-    Omp,
-    Pi,
-    Opencode,
-    Fx,
-    Agy,
-    Kimi,
-    Zcode,
-    Dsh,
+macro_rules! client_kinds {
+    ($($variant:ident = $id:literal),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        pub enum ClientKind { $(#[serde(rename=$id)] $variant),+ }
+
+        impl ClientKind {
+            /// Stable ID used by the CLI and dashboard.
+            pub fn as_str(&self) -> &'static str {
+                match self { $(Self::$variant => $id),+ }
+            }
+        }
+
+        impl std::str::FromStr for ClientKind {
+            type Err = String;
+            fn from_str(value:&str) -> Result<Self,Self::Err> {
+                match value {
+                    $($id => Ok(Self::$variant),)+
+                    _=>Err(format!("Choose one of: {}.",[$($id),+].join(", "))),
+                }
+            }
+        }
+    };
+}
+
+client_kinds! {
+    ClaudeCode = "claude_code", ClaudeDesktop = "claude_desktop", Codex = "codex",
+    Omp = "omp", Pi = "pi", Opencode = "opencode", Fx = "fx", Agy = "agy",
+    Kimi = "kimi", Zcode = "zcode", Dsh = "dsh",
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -156,6 +170,7 @@ pub struct ClientUndo {
 pub struct ClientLaunch {
     pub program: String,
     pub args: Vec<String>,
+    pub unset_env: Vec<String>,
     pub env: std::collections::BTreeMap<String, String>,
 }
 

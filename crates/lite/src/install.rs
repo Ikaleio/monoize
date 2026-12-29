@@ -137,10 +137,7 @@ fn prepare_fx() -> io::Result<()> {
 }
 
 pub(super) fn launch(client: ClientKind, args: Vec<String>) -> Result<(), String> {
-    let url = format!(
-        "/api/dashboard/clients/{}/launch",
-        super::clients::id(client)
-    );
+    let url = format!("/api/dashboard/clients/{}/launch", client.as_str());
     let spec: ClientLaunch = (|| {
         if client == ClientKind::Fx && io::stdin().is_terminal() {
             prepare_fx()?;
@@ -154,9 +151,34 @@ pub(super) fn launch(client: ClientKind, args: Vec<String>) -> Result<(), String
             e.to_string()
         }
     })?;
+    let mut spec = spec;
+    let mut args = args;
+    if client == ClientKind::Dsh {
+        if args.is_empty() {
+            spec.args[0] = "web".into();
+        } else if matches!(args[0].as_str(), "web" | "headless") {
+            spec.args[0] = args.remove(0);
+        }
+    }
+    if client == ClientKind::Kimi
+        && std::env::vars_os()
+            .any(|(name, _)| name.to_str().is_some_and(|s| s.starts_with("KIMI_MODEL_")))
+    {
+        return Err(
+            "Remove the existing KIMI_MODEL_ overrides before launching Kimi Code through Lite."
+                .into(),
+        );
+    }
     let mut command = Command::new(&spec.program);
+    for name in spec.unset_env {
+        command.env_remove(name);
+    }
+    let flags = &args[..args
+        .iter()
+        .position(|arg| arg == "--")
+        .unwrap_or(args.len())];
     let implicit = spec.args.iter().filter(|flag| {
-        !matches!(flag.as_str(), "--standalone" | "--no-server") || !args.contains(flag)
+        !matches!(flag.as_str(), "--standalone" | "--no-server") || !flags.contains(flag)
     });
     command.args(implicit).args(args).envs(spec.env);
     #[cfg(unix)]
@@ -177,7 +199,7 @@ pub(super) fn undo(client: Option<ClientKind>) -> Result<(), String> {
     let mut url = String::from("/api/dashboard/clients");
     if let Some(kind) = client {
         url.push('/');
-        url.push_str(&super::clients::id(kind));
+        url.push_str(kind.as_str());
     }
     let result: ClientUndo = match call("DELETE", &url, Duration::from_secs(30), None) {
         Ok(result) => result,

@@ -27,6 +27,7 @@ fn paths() -> Vec<PathBuf> {
                 ".bun/bin",
                 ".volta/bin",
                 ".opencode/bin",
+                ".kimi-code/bin",
                 ".cargo/bin",
                 "scoop/shims",
             ]
@@ -85,26 +86,57 @@ fn output(program: impl AsRef<std::ffi::OsStr>, args: &[&str]) -> Option<String>
 
 pub(super) fn program(bin: &str) -> Option<PathBuf> {
     static PATHS: LazyLock<Vec<PathBuf>> = LazyLock::new(paths);
-    PATHS.iter().find_map(|dir| {
-        let path = dir.join(bin);
-        #[cfg(windows)]
-        return ["exe", "cmd", "bat"]
-            .into_iter()
-            .map(|ext| path.with_extension(ext))
-            .find(|p| p.is_file());
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let meta = path.metadata().ok()?;
-            (meta.is_file() && meta.permissions().mode() & 0o111 != 0).then_some(path)
-        }
-    })
+    let configured = match bin {
+        "kimi" => env::var_os("KIMI_INSTALL_DIR").map(|p| PathBuf::from(p).join("bin")),
+        "zcode" => env::var_os("ZCODE_DIST_BIN_DIR").map(PathBuf::from),
+        _ => None,
+    };
+    configured
+        .iter()
+        .filter(|p| p.is_absolute())
+        .chain(PATHS.iter())
+        .find_map(|dir| {
+            let path = dir.join(bin);
+            // The desktop packages may put a GUI executable under the CLI name.
+            if matches!(bin, "opencode" | "zcode")
+                && let Ok(real) = path.canonicalize()
+                && (real.starts_with("/opt/ZCode") && real.ends_with("zcode")
+                    || real.starts_with("/opt/OpenCode")
+                    || real.ends_with("OpenCode.app/Contents/MacOS/OpenCode")
+                    || real.ends_with("ZCode.app/Contents/MacOS/ZCode")
+                    || real == Path::new("/usr/bin/opencode")
+                        && Path::new("/usr/share/opencode/opencode-cli").is_file())
+            {
+                let cli = PathBuf::from("/usr/share/opencode/opencode-cli");
+                return (bin == "opencode" && cli.is_file()).then_some(cli);
+            }
+            #[cfg(windows)]
+            return ["exe", "cmd", "bat"]
+                .into_iter()
+                .map(|ext| path.with_extension(ext))
+                .find(|p| p.is_file());
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let meta = path.metadata().ok()?;
+                (meta.is_file() && meta.permissions().mode() & 0o111 != 0).then_some(path)
+            }
+        })
 }
 
 type Versions = HashMap<PathBuf, (Option<SystemTime>, Option<String>)>;
 static VERSIONS: LazyLock<Mutex<Versions>> = LazyLock::new(Default::default);
 
 pub(super) fn version(path: &Path, probe: bool) -> Option<String> {
+    // Even --version can remove an installer's backup in Kimi Code 2.11.
+    if path.file_stem().is_some_and(|s| s == "kimi") {
+        return npm_version(path, "@moonshot-ai/kimi-code");
+    }
+    if path.file_stem().is_some_and(|s| s == "dsh")
+        && let Some(v) = npm_version(path, "@deepseek-ai/dsh")
+    {
+        return Some(v);
+    }
     let stamp = fs::metadata(path).ok()?.modified().ok();
     let mut versions = VERSIONS.lock().unwrap();
     if let Some((old, value)) = versions.get(path)
@@ -145,6 +177,10 @@ fn bundle(name: &str) -> Option<(PathBuf, String)> {
         "Claude" => (&["Claude"], "com.anthropic.claudefordesktop"),
         "Antigravity" => (&["Antigravity"], "com.google.antigravity"),
         "Antigravity IDE" => (&["Antigravity IDE"], "com.google.antigravity-ide"),
+        "Kimi Code" => (&["Kimi Code"], "com.kimi.code.desktop"),
+        "ZCode" => (&["ZCode"], "dev.zcode.app"),
+        "DeepSeek Harness" => (&["DeepSeek Harness"], "com.deepseek.dsh"),
+        "OpenCode" => (&["OpenCode"], "ai.opencode.desktop"),
         _ => return None,
     };
     for root in [
@@ -202,6 +238,10 @@ fn app_version(name: &str) -> Option<String> {
         "Claude" => "claude-desktop",
         "Antigravity" => "antigravity-app",
         "Antigravity IDE" => "antigravity-ide",
+        "OpenCode" => "opencode-desktop",
+        "Kimi Code" => "kimi-code",
+        "ZCode" => "zcode",
+        "DeepSeek Harness" => "deepseek-harness",
         _ => return None,
     };
     let info = output(
@@ -220,6 +260,19 @@ struct Package {
 
 fn manifest(path: &Path) -> Option<Package> {
     serde_json::from_reader(fs::File::open(path).ok()?).ok()
+}
+
+fn npm_version(path: &Path, name: &str) -> Option<String> {
+    let resolved = path.canonicalize().ok()?;
+    let parent = resolved.parent()?;
+    [
+        parent.join("../package.json"),
+        parent.join("node_modules").join(name).join("package.json"),
+    ]
+    .iter()
+    .filter_map(|p| manifest(p))
+    .find(|pkg| pkg.name == name)
+    .map(|pkg| pkg.version)
 }
 
 fn vscode(prefix: &str) -> Option<String> {
@@ -309,6 +362,7 @@ pub(super) fn application(
     use monoize_control::ClientAppKind;
     let name = match (client, kind) {
         (super::ClientKind::Agy, ClientAppKind::Desktop) => "Antigravity",
+        (super::ClientKind::Kimi, ClientAppKind::Desktop) => "Kimi Code",
         (super::ClientKind::Agy, ClientAppKind::Ide) => "Antigravity IDE",
         _ => return Err(invalid("This client does not support direct app launch.")),
     };
@@ -344,7 +398,7 @@ pub(super) fn apps(client: &super::Client) -> Vec<monoize_control::ClientApp> {
             version,
         });
     };
-    let gui = agy && cfg!(target_os = "macos");
+    let gui = (agy || client.kind == super::ClientKind::Kimi) && cfg!(target_os = "macos");
     if let Some(name) = client.desktop {
         let label = match name {
             "Codex" => "ChatGPT (Codex)",

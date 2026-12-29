@@ -147,6 +147,8 @@ impl Catalog {
                     }
                     "role_image" => self.image_targets().cloned().collect(),
                     "web_search" => vec!["cached".into(), "live".into(), "disabled".into()],
+                    "profile" => vec!["headless".into(), "web".into(), "desktop".into()],
+                    "title" => vec!["primary".into()],
                     "thinking" | "reasoning" => {
                         let levels = levels(selected?);
                         if levels.is_empty() {
@@ -204,6 +206,11 @@ impl Catalog {
         match id {
             "role_image" => self.image_targets().any(|name| name == value),
             "web_search" => matches!(value, "cached" | "live" | "disabled"),
+            "profile" => {
+                matches!(value, "headless" | "web")
+                    || (value == "desktop" && settings.mode == super::ClientMode::Beside)
+            }
+            "title" => value == "primary",
             "thinking" | "reasoning" => self.select(settings).is_some_and(|(_, p)| {
                 p.reasoning_levels
                     .iter()

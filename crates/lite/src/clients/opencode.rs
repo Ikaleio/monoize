@@ -10,7 +10,7 @@ pub(super) const CLIENT: Client = Client {
     kind: ClientKind::Opencode,
     name: "OpenCode",
     bin: "opencode",
-    desktop: None,
+    desktop: Some("OpenCode"),
     ide: None,
     modes: &[ClientMode::Launch, ClientMode::Beside, ClientMode::Default],
     options: &["model", "small_model"],

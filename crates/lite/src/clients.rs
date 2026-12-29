@@ -5,15 +5,18 @@ mod claude;
 mod claude_desktop;
 mod codex;
 mod detect;
+mod dsh;
 mod files;
 mod fx;
 mod journal;
 mod keys;
+mod kimi;
 mod omp;
 mod opencode;
 mod pi;
 mod roles;
 mod settings;
+mod zcode;
 
 use crate::edit::{self, Error, View, invalid};
 use catalog::Catalog;
@@ -49,11 +52,10 @@ const CLIENTS: &[Client] = &[
     opencode::CLIENT,
     fx::CLIENT,
     agy::CLIENT,
+    kimi::CLIENT,
+    zcode::CLIENT,
+    dsh::CLIENT,
 ];
-
-pub(super) fn id(kind: ClientKind) -> String {
-    serde_json::to_value(kind).unwrap().as_str().unwrap().into()
-}
 
 #[derive(Serialize, Deserialize)]
 struct Record {
@@ -164,7 +166,7 @@ impl Client {
                 .find(|(id, profile)| claude_desktop::supported(id, profile))
                 .ok_or_else(claude_desktop::no_models);
         }
-        if matches!(action, Action::App(_)) {
+        if matches!(action, Action::App(_)) && self.kind == ClientKind::Agy {
             return catalog
                 .models
                 .first()
@@ -238,7 +240,7 @@ impl Client {
         if matches!(action, Action::Refresh) || mode == ClientMode::Export {
             return Ok(PathBuf::new());
         }
-        if (mode != ClientMode::Launch || self.kind == ClientKind::Agy)
+        if (mode != ClientMode::Launch || matches!(self.kind, ClientKind::Agy | ClientKind::Kimi))
             && !matches!(action, Action::Launch)
             && detect::apps(self).iter().any(|app| app.installed)
             && detect::program(self.bin).is_none()

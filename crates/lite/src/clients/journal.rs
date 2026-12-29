@@ -120,6 +120,7 @@ fn rollback(writes: &[Write]) -> Result<(), Error> {
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Entry {
     pub path: PathBuf,
+    link: Option<PathBuf>,
     format: Format,
     mode: Option<u32>,
     original: Option<String>,
@@ -172,14 +173,34 @@ impl Entry {
     }
 
     pub fn undo(&self) -> Result<(), Error> {
+        if let Some(path) = &self.link
+            && !path.is_symlink()
+        {
+            let replacement = files::read(path)?;
+            if self.copied(&replacement) {
+                let (source, mode) = self.original(&replacement)?;
+                replacement.replace(source.as_deref(), mode)?;
+            }
+        }
         let file = files::read(&self.path)?;
         let (source, mode) = self.original(&file)?;
         file.replace(source.as_deref(), mode)
+    }
+
+    // ZCode can atomically replace the leaf symlink while normalizing a
+    // provider list. Only touch its detached copy if it still has our key.
+    fn copied(&self, file: &files::ClientFile) -> bool {
+        self.format == Format::Json
+            && self.link.as_ref() == Some(&file.path)
+            && file.source.as_deref().is_some_and(|text| {
+                super::zcode::has_copy(self.original.as_deref(), &self.written, text)
+            })
     }
 }
 
 pub(super) struct Target {
     pub file: files::ClientFile,
+    link: Option<PathBuf>,
     format: Format,
     original: Option<String>,
     mode: Option<u32>,
@@ -189,7 +210,10 @@ pub(super) struct Target {
 impl Target {
     pub fn open(path: &Path, format: Format, previous: &[Entry]) -> Result<Self, Error> {
         let file = files::read(path)?;
-        let (original, mode) = match previous.iter().find(|e| e.path == file.path) {
+        let (original, mode) = match previous
+            .iter()
+            .find(|e| e.path == file.path || e.copied(&file))
+        {
             Some(entry) => entry.original(&file)?,
             None => (file.source.clone(), file.mode),
         };
@@ -198,6 +222,7 @@ impl Target {
             .map_err(|e| settings::explain(path, e))?;
         Ok(Self {
             file,
+            link: path.is_symlink().then(|| path.to_owned()),
             format,
             original,
             mode,
@@ -228,6 +253,7 @@ impl Changes {
     ) -> Result<(), Error> {
         let Target {
             file,
+            link,
             format,
             original,
             mode,
@@ -274,6 +300,7 @@ impl Changes {
         }
         self.files.push(Entry {
             path,
+            link,
             format,
             original,
             mode,
@@ -344,6 +371,7 @@ fn describe(out: &mut String, prefix: &str, value: &Value, token: &str) {
                 "ANTHROPIC_AUTH_TOKEN"
                     | "experimental_bearer_token"
                     | "apiKey"
+                    | "api_key"
                     | "inferenceGatewayApiKey"
             )
         ) {
