@@ -19,6 +19,8 @@ use crate::urp::{
 pub struct ModelProfile {
     pub protocol: Option<ProviderType>,
     pub context_window: Option<i64>,
+    /// Normal working band, which may be smaller than the absolute API limit.
+    working: Option<i64>,
     pub input_limit: Option<i64>,
     pub output_limit: Option<i64>,
     pub image_input: Option<bool>,
@@ -26,6 +28,9 @@ pub struct ModelProfile {
     pub image_only: bool,
     /// The normalized model actually selected by the channel, not its public alias.
     pub canonical: String,
+    upstream: Option<String>,
+    catalog_efforts: bool,
+    catalog_output: bool,
     pub(crate) tool_search: Option<bool>,
     pub(crate) priority: Option<bool>,
     pub(crate) original_detail: bool,
@@ -195,12 +200,53 @@ pub(super) async fn profiles<'a>(
             if let Some(metadata) = metadata {
                 profile.apply_limits(metadata);
             }
+            profile.upstream = upstream.filter(|name| name != &profile.canonical);
             (visible, profile)
         })
         .collect())
 }
 
 impl ModelProfile {
+    /// A working size for clients that would otherwise delay compaction until the more
+    /// expensive part of the context window. A hard model limit is not a working size.
+    pub fn working_window(&self) -> Option<i64> {
+        let context = self.context_window?;
+        let input = self.input_limit.unwrap_or(context);
+        Some(context.min(input).min(self.working.unwrap_or(272_000)))
+    }
+
+    /// A generic protocol default isn't evidence about a model's own limits or controls.
+    pub fn needs_metadata(&self) -> bool {
+        !self.image_only
+            && self.protocol.is_some()
+            && (self.context_window.is_none()
+                || self.output_limit.is_none()
+                || self.image_input.is_none())
+    }
+
+    /// Complete only absent or generic fields. Match the selected upstream, never a public
+    /// alias that may have been redirected to a different vendor by the key.
+    pub fn supplement(&mut self, catalog: &crate::models_dev::Catalog) {
+        let id = self.upstream.as_deref().unwrap_or(&self.canonical);
+        let Some(hints) = catalog.lookup(id) else {
+            return;
+        };
+        self.input_limit = hints.input.or(self.input_limit).or(hints.context);
+        self.context_window = self.context_window.or(hints.context).or(hints.input);
+        if let Some(band) = hints.working {
+            self.working = Some(self.working.map_or(band, |old| old.min(band)));
+        }
+        self.image_input = self.image_input.or(hints.image);
+        if self.catalog_output {
+            self.output_limit = hints.output.or(self.output_limit);
+        }
+        if self.catalog_efforts
+            && let Some(efforts) = &hints.efforts
+        {
+            self.reasoning_levels = Some(efforts.clone());
+        }
+    }
+
     fn apply_limits(&mut self, metadata: &ModelTokenLimits) {
         let input = metadata.max_input_tokens.filter(|&limit| limit > 0);
         let context = metadata.max_tokens.filter(|&limit| limit > 0);
@@ -248,6 +294,12 @@ impl Upstream<'_> {
         let model = resolution.parsed;
         let overrides = &state.request_config().runtime.global_capability_overrides;
         let mut restrict_efforts = caps.reasoning_style == ReasoningStyle::Unsupported;
+        let mut catalog_efforts = !restrict_efforts;
+        let mut catalog_output = true;
+        for rule in catalog.matched_patches(&resolution.matched_rule_ids) {
+            catalog_efforts &= rule.supported_efforts.is_none() && rule.reasoning_style.is_none();
+            catalog_output &= rule.default_max_tokens.is_none();
+        }
         let mut tool_search = caps.supports_tool_search.then_some(true);
         let mut priority = caps.supports_priority.then_some(true);
         for rule in overrides
@@ -258,6 +310,8 @@ impl Upstream<'_> {
             .chain(&patch)
         {
             restrict_efforts |= rule.supported_efforts.is_some();
+            catalog_efforts &= rule.supported_efforts.is_none() && rule.reasoning_style.is_none();
+            catalog_output &= rule.default_max_tokens.is_none();
             tool_search = rule.supports_tool_search.or(tool_search);
             priority = rule.supports_priority.or(priority);
         }
@@ -297,9 +351,18 @@ impl Upstream<'_> {
             urp::compat::supports_web_search(wire, upstream)
         });
         let context_window = context_window(&model);
+        // The public Gemini Pro price changes beyond 200k. Modern Claude models with
+        // a native 1M window use the same rate throughout. Unknown bands use the
+        // gateway's historical working size, never an invented hard model limit.
+        let working = match model.family.as_str() {
+            "gemini-pro" => Some(200_000),
+            family if family.starts_with("claude-") => context_window,
+            _ => None,
+        };
         ModelProfile {
             protocol: Some(protocol),
             context_window,
+            working,
             input_limit: context_window,
             output_limit: caps
                 .default_max_tokens
@@ -316,6 +379,9 @@ impl Upstream<'_> {
             tool_search: tool_search.or(matches!(protocol, Messages | Gemini).then_some(true)),
             priority,
             canonical: model.canonical,
+            upstream: None,
+            catalog_efforts,
+            catalog_output,
             websocket,
             native_compaction,
             image_generation,

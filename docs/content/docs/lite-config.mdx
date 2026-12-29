@@ -19,6 +19,7 @@ Some fields can read an environment variable, written as `${NAME}`. If the varia
 | `active_profile` | string | — | Profile in use |
 | `watch` | boolean | `true` | Reload when the file changes. When off, only `SIGHUP` triggers a reload |
 | `proxy_url` | string | — | Proxy for reaching upstreams: `http`, `https`, `socks5`, or `socks5h` |
+| `models_dev` | boolean | `true` | When you connect or launch a client with missing model details, Lite downloads [models.dev](https://models.dev/experimental/v2.0/api.json) at most once a day and caches token limits, image input and reasoning levels for offline use. |
 | `request_timeout_ms` | integer | `300000` | Timeout for upstream requests, in milliseconds |
 | `stream_idle_timeout_ms` | integer | `120000` | Longest wait for the next piece of a streaming response, in milliseconds |
 | `disconnect_mode` | string | `"immediate"` | What to do with a reply that is still being generated when the client leaves: `exact`, `balanced`, or `immediate`. See [When the client disconnects](./billing.mdx#when-the-client-disconnects) |

@@ -1,9 +1,11 @@
+mod metadata;
+
 use super::{Client, Error, Record, defaults, invalid, roles};
 use crate::{
     auth::{CompiledLiteInbound, keys::Key},
     edit::View,
 };
-use monoize_control::{ClientOption, ClientSettings};
+use monoize_control::{ClientKind, ClientOption, ClientSettings};
 use monoize_core::{
     config::ProviderType,
     handlers::{ModelProfile, model_profile, model_profiles},
@@ -78,12 +80,23 @@ impl Catalog {
                 }
                 let profile = rt
                     .block_on(model_profile(gateway, auth.clone(), value))
-                    .map_err(|_| invalid("Choose a model this client's key can use."))?;
+                    .map_err(|_| {
+                        invalid(format!(
+                            "Choose a model this key can use for {}.",
+                            model_setting(id)
+                        ))
+                    })?;
                 if !conversation(&profile) {
-                    return Err(invalid("Choose a conversation model."));
+                    return Err(invalid(format!(
+                        "Choose a conversation model for {}.",
+                        model_setting(id)
+                    )));
                 }
                 models.push((value.clone(), profile));
             }
+        }
+        if view.models_dev && models.iter().any(|(_, profile)| profile.needs_metadata()) {
+            metadata::complete(gateway, &mut models, wanted.is_some());
         }
         Ok(Self {
             models,
@@ -109,7 +122,7 @@ impl Catalog {
     /// A single process-wide limit can protect unfamiliar model IDs, but must
     /// not shrink the selected conversation's window to that of a side task.
     pub fn context_ceiling(&self, settings: &ClientSettings, main: &ModelProfile) -> Option<i64> {
-        let window = main.context_window?;
+        let window = main.working_window()?;
         let mut foreign = !self.select(settings)?.0.starts_with("claude-");
         for (id, value) in &settings.options {
             if !model_option(id) {
@@ -117,7 +130,7 @@ impl Catalog {
             }
             foreign |= !value.starts_with("claude-");
             let (_, profile) = self.models.iter().find(|(name, _)| name == value)?;
-            if profile.context_window? < window {
+            if profile.working_window()? < window {
                 return None;
             }
         }
@@ -185,9 +198,29 @@ impl Catalog {
                 || value.chars().any(char::is_control)
                 || !self.valid_choice(client, settings, id, value)
             {
-                return Err(invalid(
-                    "Choose a supported model and options for this client.",
-                ));
+                let known = client.options.contains(&id.as_str())
+                    || roles::table(client.kind).iter().any(|role| role.id == id);
+                if !known {
+                    return Err(invalid(format!(
+                        "{} does not support this option.",
+                        client.name
+                    )));
+                }
+                // Never echo arbitrary input. A model in the catalog is already visible to
+                // this key, while an invalid option value could be a pasted credential.
+                let model = if model_option(id) {
+                    self.models.iter().find(|(name, _)| name == value)
+                } else {
+                    self.select(settings)
+                };
+                let label = id.replace('_', " ");
+                let message = match model {
+                    Some((name, _)) => {
+                        format!("Choose a supported {label} for {name} in {}.", client.name)
+                    }
+                    None => format!("Choose a supported {label} in {}.", client.name),
+                };
+                return Err(invalid(message));
             }
         }
         Ok(())
@@ -222,6 +255,21 @@ impl Catalog {
                 .iter()
                 .any(|(name, profile)| name == value && supports(id, profile)),
         }
+    }
+}
+
+fn model_setting(id: &str) -> String {
+    match id {
+        "model" => "the conversation".into(),
+        "small_model" => "small tasks".into(),
+        _ => [ClientKind::Codex, ClientKind::ClaudeCode, ClientKind::Agy]
+            .into_iter()
+            .flat_map(roles::table)
+            .find(|role| role.id == id)
+            .map_or_else(
+                || "this role".into(),
+                |role| role.id.trim_start_matches("role_").replace('_', " "),
+            ),
     }
 }
 

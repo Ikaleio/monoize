@@ -22,6 +22,7 @@ pub mod http_clients;
 pub mod image_transform_cache;
 mod keyed_hash;
 pub mod media;
+pub mod models_dev;
 pub mod monoize_routing;
 pub mod payload;
 pub mod request_log;

@@ -1,8 +1,8 @@
 mod models_dev;
 use crate::db::DbPool;
 use jiff::Timestamp;
-pub use models_dev::normalize_model_id;
 pub(crate) use models_dev::{group_models_dev_variants, official_variant};
+pub use monoize_core::models_dev::normalize_model_id;
 use sea_orm::{ConnectionTrait, TransactionTrait};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;

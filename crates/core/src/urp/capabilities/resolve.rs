@@ -23,6 +23,16 @@ pub struct CapabilityCatalog {
 }
 
 impl CapabilityCatalog {
+    pub(crate) fn matched_patches<'a>(
+        &'a self,
+        ids: &'a [String],
+    ) -> impl Iterator<Item = &'a CapabilityPatch> {
+        self.rules
+            .iter()
+            .filter(|rule| ids.contains(&rule.id))
+            .map(|rule| &rule.patch)
+    }
+
     /// Load the built-in capability rules without aliases.
     pub fn builtin() -> Self {
         Self::with_overrides(Vec::new(), Vec::new())

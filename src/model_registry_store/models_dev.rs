@@ -1,5 +1,4 @@
 use super::*;
-use std::collections::{BTreeMap, BTreeSet};
 
 impl ModelRegistryStore {
     /// Fetch models.dev and upsert metadata rows (MP-Y10). Metadata rows no
@@ -166,16 +165,6 @@ fn prepare_metadata_writes(
     (metadata_writes, skipped)
 }
 
-#[derive(Clone)]
-pub(crate) struct SyncProviderVariant {
-    pub(crate) provider_id: String,
-    pub(crate) official: bool,
-    pub(crate) max_input_tokens: Option<i64>,
-    pub(crate) max_output_tokens: Option<i64>,
-    pub(crate) max_tokens: Option<i64>,
-    pub(crate) raw: Value,
-}
-
 struct ModelsDevMetadataWrite {
     model_name: String,
     provider_id: String,
@@ -186,237 +175,28 @@ struct ModelsDevMetadataWrite {
     raw_json: String,
 }
 
-/// Bind provider aliases only through an unambiguous lab/model identity.
-/// A reseller's rate is never used to price the corresponding lab model.
+pub(crate) type SyncProviderVariant = monoize_core::models_dev::Variant<Value>;
+
+fn same_cost(left: &Value, right: &Value) -> bool {
+    left["cost"] == right["cost"]
+}
+
 pub(crate) fn group_models_dev_variants(
     root: &Value,
-) -> Result<Vec<(String, Vec<SyncProviderVariant>)>, String> {
-    let providers = root
-        .as_object()
-        .ok_or("parse_failed: expected v2 providers")?;
-    let mut grouped: BTreeMap<String, Vec<SyncProviderVariant>> = BTreeMap::new();
-    let mut identities: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut official: BTreeMap<String, Vec<SyncProviderVariant>> = BTreeMap::new();
-    for (provider, data) in providers {
-        let models = data["models"]
-            .as_object()
-            .ok_or_else(|| format!("parse_failed: missing {provider}.models"))?;
-        for (name, model) in models {
-            let id = normalize_model_id(name, Some(provider));
-            if id.is_empty() || should_ignore_sync_model(&id) {
-                continue;
-            }
-            if model["id"].as_str() != Some(name) || !model["type"].is_string() {
-                return Err(format!("parse_failed: invalid v2 model {provider}/{name}"));
-            }
-            // Workers AI also hosts third-party models. Only Cloudflare's own
-            // namespace supplies the missing lab identity for Clef.
-            let cloudflare_id = (provider == "cloudflare-workers-ai")
-                .then(|| name.strip_prefix("@cf/cloudflare/"))
-                .flatten()
-                .map(|slug| format!("cloudflare/{slug}"));
-            let lab_id = model["canonical_id"].as_str().or(cloudflare_id.as_deref());
-            let is_official = match lab_id.and_then(|s| s.split_once('/')) {
-                Some((lab, _)) => {
-                    provider == lab
-                        || matches!(
-                            (lab, provider.as_str()),
-                            ("cloudflare", "cloudflare-workers-ai")
-                                | ("amazon", "amazon-bedrock")
-                                | ("microsoft", "azure")
-                                | ("tencent", "tencent-tokenhub")
-                                | ("bytedance-seed", "volcengine")
-                        )
-                }
-                None => official_provider_for_model(&id) == Some(provider.as_str()),
-            };
+) -> Result<monoize_core::models_dev::Groups<Value>, String> {
+    monoize_core::models_dev::group(
+        root,
+        |model, _| {
             let mut raw = model.clone();
             if let Some(cost) = raw.get_mut("cost") {
                 crate::price_sheet::stringify_prices(cost);
             }
-            let limit = &model["limit"];
-            let v = SyncProviderVariant {
-                provider_id: provider.clone(),
-                official: is_official,
-                max_input_tokens: limit.get("input").and_then(value_to_i64),
-                max_output_tokens: limit.get("output").and_then(value_to_i64),
-                max_tokens: limit.get("context").and_then(value_to_i64),
-                raw,
-            };
-            let identity = lab_id
-                .map(str::to_lowercase)
-                .unwrap_or_else(|| format!("{provider}/{id}"));
-            if is_official {
-                let canonical = normalize_model_id(&identity, Some(provider));
-                identities
-                    .entry(canonical)
-                    .or_default()
-                    .insert(identity.clone());
-                official
-                    .entry(identity.clone())
-                    .or_default()
-                    .push(v.clone());
-            }
-            if is_official || lab_id.is_some() {
-                identities.entry(id.clone()).or_default().insert(identity);
-            }
-            grouped.entry(id).or_default().push(v);
-        }
-    }
-    if official.is_empty() {
-        return Err("parse_failed: no first-party v2 models".into());
-    }
-    for (id, keys) in identities {
-        if keys.len() != 1
-            || grouped
-                .get(&id)
-                .is_some_and(|v| v.iter().any(|x| x.official))
-        {
-            continue;
-        }
-        let Some(sources) = keys.first().and_then(|k| official.get(k)) else {
-            continue;
-        };
-        let first = &sources[0];
-        if sources.iter().all(|v| v.raw["cost"] == first.raw["cost"]) {
-            grouped.entry(id).or_default().push(first.clone());
-        }
-    }
-    Ok(grouped.into_iter().collect())
+            raw
+        },
+        same_cost,
+    )
 }
 
 pub(crate) fn official_variant(variants: &[SyncProviderVariant]) -> Option<&SyncProviderVariant> {
-    let mut eligible = variants.iter().filter(|v| v.official);
-    let first = eligible.next()?;
-    eligible
-        .all(|v| v.raw["cost"] == first.raw["cost"])
-        .then_some(first)
-}
-
-/// MP-Y8 official family→provider table: a case-insensitive prefix test on
-/// the canonical model id, first matching row wins. `o<digit>` is the letter
-/// `o` followed by an ASCII digit.
-const OFFICIAL_FAMILY_PROVIDERS: &[(&str, &str)] = &[
-    ("gpt-", "openai"),
-    ("text-embedding-", "openai"),
-    ("voxtral-", "mistral"),
-    ("wan", "alibaba"),
-    ("chatgpt-", "openai"),
-    ("claude-", "anthropic"),
-    ("gemini-", "google"),
-    ("gemma-", "google"),
-    ("grok-", "xai"),
-    ("deepseek-", "deepseek"),
-    ("mistral-", "mistral"),
-    ("codestral-", "mistral"),
-    ("pixtral-", "mistral"),
-    ("ministral-", "mistral"),
-    ("magistral-", "mistral"),
-    ("devstral-", "mistral"),
-    ("qwen", "alibaba"),
-    ("qwq-", "alibaba"),
-    ("qvq-", "alibaba"),
-    ("llama-", "meta"),
-    ("command-", "cohere"),
-    ("kimi-", "moonshotai"),
-    ("moonshot-", "moonshotai"),
-    ("glm-", "zhipuai"),
-    ("minimax-", "minimax"),
-    ("step-", "stepfun"),
-    ("sonar", "perplexity"),
-    ("solar-", "upstage"),
-    ("phi-", "azure"),
-    ("mimo-", "xiaomi"),
-    ("mercury", "inception"),
-];
-
-/// Maps a canonical (bare, lowercase) model ID to its official provider ID on
-/// models.dev per MP-Y8. Returns `None` for unrecognized families.
-pub(crate) fn official_provider_for_model(model_id: &str) -> Option<&'static str> {
-    let lower = model_id.to_ascii_lowercase();
-    // OpenAI o-series: "o" followed by a digit (o1, o3-pro, o4-mini, etc.)
-    if lower.starts_with('o') && lower.as_bytes().get(1).is_some_and(|b| b.is_ascii_digit()) {
-        return Some("openai");
-    }
-    OFFICIAL_FAMILY_PROVIDERS
-        .iter()
-        .find(|(prefix, _)| lower.starts_with(prefix))
-        .map(|(_, provider)| *provider)
-}
-
-pub(crate) fn should_ignore_sync_model(model_id: &str) -> bool {
-    model_id == "auto"
-        || model_id.ends_with("-thinking")
-        || model_id.ends_with(":thinking")
-        || model_id.ends_with("-think")
-}
-
-fn value_to_i64(value: &Value) -> Option<i64> {
-    value
-        .as_i64()
-        .or_else(|| value.as_u64().and_then(|v| i64::try_from(v).ok()))
-}
-
-const KNOWN_PROVIDER_PREFIXES: &[&str] = &[
-    "openai",
-    "anthropic",
-    "google",
-    "xai",
-    "mistral",
-    "deepseek",
-    "cohere",
-    "meta",
-    "minimax",
-    "perplexity",
-    "stepfun",
-    "zhipuai",
-    "nvidia",
-    "moonshotai",
-    "alibaba",
-    "amazon-bedrock",
-    "vercel",
-    "openrouter",
-    "azure",
-    "groq",
-    "fireworks",
-    "together",
-    "cloudflare",
-    "replicate",
-];
-
-fn strip_provider_prefix_once<'a>(segment: &'a str, provider: &str) -> Option<&'a str> {
-    segment
-        .strip_prefix(&format!("{provider}--"))
-        .or_else(|| segment.strip_prefix(&format!("{provider}.")))
-}
-
-fn is_known_provider_prefix(prefix: &str) -> bool {
-    KNOWN_PROVIDER_PREFIXES.contains(&prefix)
-}
-
-pub fn normalize_model_id(raw: &str, provider_hint: Option<&str>) -> String {
-    let mut segment = raw.rsplit('/').next().unwrap_or(raw).to_ascii_lowercase();
-
-    if let Some(hint) = provider_hint {
-        let hint = hint.to_ascii_lowercase();
-        if let Some(rest) = strip_provider_prefix_once(&segment, &hint) {
-            segment = rest.to_string();
-        }
-    }
-
-    if let Some((prefix, _)) = segment.split_once("--")
-        && is_known_provider_prefix(prefix)
-        && let Some(rest) = strip_provider_prefix_once(&segment, prefix)
-    {
-        segment = rest.to_string();
-    }
-
-    if let Some((prefix, _)) = segment.split_once('.')
-        && is_known_provider_prefix(prefix)
-        && let Some(rest) = strip_provider_prefix_once(&segment, prefix)
-    {
-        segment = rest.to_string();
-    }
-
-    segment
+    monoize_core::models_dev::official_variant(variants, same_cost)
 }

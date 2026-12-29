@@ -131,7 +131,7 @@ impl ClientFile {
     }
 }
 
-fn write(path: &Path, bytes: Option<&[u8]>, mode: u32) -> io::Result<()> {
+pub(super) fn write(path: &Path, bytes: Option<&[u8]>, mode: u32) -> io::Result<()> {
     let Some(bytes) = bytes else {
         return match fs::remove_file(path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),

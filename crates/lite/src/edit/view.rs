@@ -28,6 +28,7 @@ pub(crate) struct View {
     pub access: Option<Arc<Access>>,
     pub gateway: Option<monoize_core::gateway::Gateway>,
     pub proxy: Option<String>,
+    pub models_dev: bool,
     fingerprints: HashMap<String, [u8; 32]>,
     anonymous: HashMap<String, Vec<Option<[u8; 32]>>>,
 }
@@ -165,6 +166,7 @@ impl Prepared {
                 access: None,
                 gateway: None,
                 proxy: None,
+                models_dev: false,
                 fingerprints: HashMap::new(),
                 anonymous: HashMap::new(),
             },
@@ -218,6 +220,7 @@ impl Prepared {
         // literal input for editing, including unselected providers.
         let mut raw = LiteConfig::parse(source).map_err(invalid)?;
         view.proxy = raw.proxy_url.take();
+        view.models_dev = raw.models_dev.unwrap_or(true);
         if let Some(active) = profile {
             view.settings.global(&raw);
             if active.get("upstreams").is_some() {

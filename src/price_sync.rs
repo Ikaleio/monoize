@@ -25,7 +25,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-const MODELS_DEV_URL: &str = "https://models.dev/experimental/v2.0/api.json";
+use monoize_core::models_dev::URL as MODELS_DEV_URL;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// MP-A6: `changes` is truncated to at most 500 entries.
@@ -116,16 +116,7 @@ pub struct SyncPlan {
 /// The v2 catalog includes all model types by default.
 pub async fn fetch_models_dev_root(http: &reqwest::Client) -> Result<Value, String> {
     let root = fetch_json(http, MODELS_DEV_URL, None).await?;
-    for provider in ["openai", "anthropic", "google", "deepseek"] {
-        if !root[provider]["models"]
-            .as_object()
-            .is_some_and(|models| !models.is_empty())
-        {
-            return Err(format!(
-                "parse_failed: incomplete v2 catalog, missing {provider}"
-            ));
-        }
-    }
+    monoize_core::models_dev::validate(&root)?;
     Ok(root)
 }
 

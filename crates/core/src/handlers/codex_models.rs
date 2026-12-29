@@ -219,9 +219,9 @@ fn codex_model_descriptor(model_id: &str, priority: usize, profile: &ModelProfil
         "input_modalities": modalities,
         "supports_search_tool": profile.tool_search == Some(true)
     });
-    if let Some(window) = profile.context_window {
+    if let Some(window) = profile.working_window() {
         descriptor["context_window"] = window.into();
-        descriptor["max_context_window"] = window.into();
+        descriptor["max_context_window"] = profile.context_window.into();
     }
     if let Some(limit) = profile
         .input_limit
