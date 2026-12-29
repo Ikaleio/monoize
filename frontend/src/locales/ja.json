@@ -851,7 +851,8 @@
 			"any": "すべてのリクエスト",
 			"auxiliary": "バックグラウンド処理",
 			"subagent": "サブエージェント",
-			"compaction": "会話の圧縮"
+			"compaction": "会話の圧縮",
+			"title": "会話のタイトル"
 		},
 		"modelRedirectPattern": "モデルパターン",
 		"modelRedirectReplacement": "置換先モデル",

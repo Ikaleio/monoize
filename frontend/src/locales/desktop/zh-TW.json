@@ -170,7 +170,8 @@
 		"roleTask": "委派的任務",
 		"roleAdvisor": "參考意見",
 		"roleWidget": "元件產生",
-		"roleJudge": "評判"
+		"roleJudge": "評判",
+		"roleTitle": "對話標題"
 	},
 	"apiKeys": {
 		"requireKey": "要求 API 金鑰",

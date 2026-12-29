@@ -170,7 +170,8 @@
 		"roleTask": "委派的任务",
 		"roleAdvisor": "参考意见",
 		"roleWidget": "组件生成",
-		"roleJudge": "评判"
+		"roleJudge": "评判",
+		"roleTitle": "对话标题"
 	},
 	"apiKeys": {
 		"requireKey": "要求 API 密钥",

@@ -23,7 +23,7 @@ import { isRedirectPatternInvalid } from "./redirect-pattern";
 
 /** Stands for a rule that applies to every request. */
 const ANY = "any";
-const KINDS: RequestKind[] = ["auxiliary", "subagent", "compaction"];
+const KINDS: RequestKind[] = ["auxiliary", "subagent", "compaction", "title"];
 
 interface ModelRedirectsEditorProps {
   value: ModelRedirectRule[];

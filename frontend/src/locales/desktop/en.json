@@ -171,7 +171,8 @@
 		"roleTask": "Delegated tasks",
 		"roleAdvisor": "Second opinion",
 		"roleWidget": "Widget generation",
-		"roleJudge": "Judging"
+		"roleJudge": "Judging",
+		"roleTitle": "Conversation titles"
 	},
 	"apiKeys": {
 		"requireKey": "Require an API key",

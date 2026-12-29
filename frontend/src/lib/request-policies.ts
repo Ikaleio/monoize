@@ -49,7 +49,7 @@ export type DownstreamChatReasoningWire =
   "standard" | "reasoning_content" | "summary_only" | "think_xml";
 
 /** What a request is for, where the client says so. */
-export type RequestKind = "auxiliary" | "subagent" | "compaction";
+export type RequestKind = "auxiliary" | "subagent" | "compaction" | "title";
 
 export interface ModelRedirectRule {
   pattern: string;

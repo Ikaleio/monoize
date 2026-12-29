@@ -855,7 +855,8 @@
 			"any": "Any request",
 			"auxiliary": "Background work",
 			"subagent": "Subagents",
-			"compaction": "Compaction"
+			"compaction": "Compaction",
+			"title": "Conversation title"
 		},
 		"modelRedirectPattern": "Model pattern",
 		"modelRedirectReplacement": "Replacement model",

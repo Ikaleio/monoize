@@ -851,7 +851,8 @@
 			"any": "所有請求",
 			"auxiliary": "背景工作",
 			"subagent": "子代理",
-			"compaction": "對話壓縮"
+			"compaction": "對話壓縮",
+			"title": "對話標題"
 		},
 		"modelRedirectPattern": "模型匹配模式",
 		"modelRedirectReplacement": "目標模型",

@@ -107,6 +107,7 @@ export const OPTIONS: Record<OptionId, OptionTexts> = {
   role_subagent: { labelKey: "clients.roleSubagent", common: true },
   role_auxiliary: { labelKey: "clients.roleAuxiliary", common: true },
   role_review: { labelKey: "clients.roleReview", common: true },
+  role_title: { labelKey: "clients.roleTitle" },
   role_web: { labelKey: "clients.optionSearch" },
   role_compaction: { labelKey: "clients.roleCompaction" },
   role_smol: { labelKey: "clients.roleSmol", common: true },

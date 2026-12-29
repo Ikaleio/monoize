@@ -35,6 +35,7 @@ export type RoleId = `role_${
   | "subagent"
   | "auxiliary"
   | "review"
+  | "title"
   | "web"
   | "compaction"
   | "smol"
@@ -117,7 +118,9 @@ const CLIENTS = "/dashboard/clients";
 
 // The clients' files change without the service, so they are read again on every visit.
 export const useClients = () =>
-  useSWR(CLIENTS, () => api.request<Client[]>("/clients"));
+  useSWR(CLIENTS, () => api.request<Client[]>("/clients"), {
+    dedupingInterval: 0,
+  });
 
 /** The command that starts a client through the gateway in the user's terminal. */
 export const useClientCommand = (client: ClientKind) =>

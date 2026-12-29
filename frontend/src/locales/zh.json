@@ -851,7 +851,8 @@
 			"any": "所有请求",
 			"auxiliary": "后台任务",
 			"subagent": "子代理",
-			"compaction": "对话压缩"
+			"compaction": "对话压缩",
+			"title": "对话标题"
 		},
 		"modelRedirectPattern": "模型匹配模式",
 		"modelRedirectReplacement": "目标模型",

@@ -170,7 +170,8 @@
 		"roleTask": "任せた作業",
 		"roleAdvisor": "別の意見",
 		"roleWidget": "ウィジェット生成",
-		"roleJudge": "判定"
+		"roleJudge": "判定",
+		"roleTitle": "会話のタイトル"
 	},
 	"apiKeys": {
 		"requireKey": "API キーを必須にする",
