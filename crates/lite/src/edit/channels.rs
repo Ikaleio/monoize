@@ -211,7 +211,7 @@ impl ChannelEdit<'_> {
             self.parent
                 .get("protocol")
                 .and_then(Item::as_str)
-                .and_then(|s| crate::lite::config::protocol(s).ok())
+                .and_then(|s| crate::config::protocol(s).ok())
         } else {
             None
         };

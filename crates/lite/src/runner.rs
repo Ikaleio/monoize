@@ -21,15 +21,25 @@ use tokio::sync::watch;
 
 /// Handles non-server `monoize lite` subcommands synchronously, or returns
 /// `Ok(Some(run_args))` when `monoize lite [run]` was invoked.
-pub fn dispatch_cli(args: impl IntoIterator<Item = String>) -> Result<Option<LiteRunArgs>, String> {
+pub fn dispatch_cli(
+    args: impl IntoIterator<Item = String>,
+    standalone: bool,
+) -> Result<Option<LiteRunArgs>, String> {
     let ansi = term::stdout_color();
+    let command = |text: String| {
+        if standalone {
+            text.replace("monoize lite", "monoize-lite")
+        } else {
+            text
+        }
+    };
     match super::parse_args(args)? {
         LiteCommand::Help => {
-            println!("{}", term::render_help(ansi));
+            println!("{}", command(term::render_help(ansi)));
         }
         LiteCommand::Init { config, force } => {
             init_config(&config, force)?;
-            println!("{}", term::render_init(&config, ansi));
+            println!("{}", command(term::render_init(&config, ansi)));
         }
         LiteCommand::Check { config } => {
             let run = LiteRunArgs {
@@ -48,7 +58,7 @@ pub fn dispatch_cli(args: impl IntoIterator<Item = String>) -> Result<Option<Lit
             println!("{}", term::render_use(&profile, &config, ansi));
         }
         LiteCommand::Run(run) => return Ok(Some(run)),
-        LiteCommand::Install { config } => super::install::install(&config)?,
+        LiteCommand::Install { config } => super::install::install(&config, standalone)?,
         LiteCommand::Uninstall => super::install::uninstall()?,
         LiteCommand::Status => super::install::status()?,
     }

@@ -8,6 +8,8 @@
 !crates/core/**
 !crates/control
 !crates/control/**
+!crates/lite
+!crates/lite/**
 !vendor/sea-orm-migration
 !vendor/sea-orm-migration/**
 !frontend

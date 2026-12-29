@@ -5,7 +5,7 @@ use monoize_core::monoize_routing::{
 };
 use toml_edit::ArrayOfTables;
 
-pub(in crate::lite) fn conflict() -> Error {
+pub(crate) fn conflict() -> Error {
     error(
         ErrorCode::ProviderConflict,
         "The provider or its channels changed. Reload before saving.",
@@ -46,7 +46,7 @@ fn entry<'a>(doc: &'a mut DocumentMut, id: &str) -> Result<&'a mut dyn TableLike
     Ok(list[i].as_table_like_mut().unwrap())
 }
 
-pub(in crate::lite) fn create(
+pub(crate) fn create(
     doc: &mut DocumentMut,
     id: &str,
     body: CreateMonoizeProviderInput,
@@ -96,7 +96,7 @@ pub(in crate::lite) fn create(
     channels::save(table, id, &[], body.channels)
 }
 
-pub(in crate::lite) fn update(
+pub(crate) fn update(
     doc: &mut DocumentMut,
     view: &View,
     id: &str,
@@ -137,7 +137,7 @@ pub(in crate::lite) fn update(
     Ok(())
 }
 
-pub(in crate::lite) fn enable(
+pub(crate) fn enable(
     doc: &mut DocumentMut,
     view: &View,
     id: &str,
@@ -157,7 +157,7 @@ pub(in crate::lite) fn enable(
     Ok(())
 }
 
-pub(in crate::lite) fn remove_upstream(doc: &mut DocumentMut, id: &str) -> Result<(), Error> {
+pub(crate) fn remove_upstream(doc: &mut DocumentMut, id: &str) -> Result<(), Error> {
     let inline = doc
         .get("active_profile")
         .and_then(Item::as_str)
@@ -179,7 +179,7 @@ pub(in crate::lite) fn remove_upstream(doc: &mut DocumentMut, id: &str) -> Resul
     Ok(())
 }
 
-pub(in crate::lite) fn reorder(
+pub(crate) fn reorder(
     doc: &mut DocumentMut,
     view: &View,
     input: ReorderProvidersInput,

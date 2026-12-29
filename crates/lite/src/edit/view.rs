@@ -1,5 +1,5 @@
 use super::{array_items, invalid, settings::Settings, string_field};
-use crate::lite::{
+use crate::{
     CompiledLiteSnapshot,
     config::{DEFAULT_LISTEN, LiteConfig, compile_providers},
     listener::Access,
@@ -11,13 +11,13 @@ use sha2::{Digest, Sha256};
 use std::{collections::HashMap, path::Path, sync::Arc};
 use toml_edit::{Item, Table, Value};
 
-pub(in crate::lite) struct Prepared {
+pub(crate) struct Prepared {
     pub view: View,
     pub snapshot: Option<CompiledLiteSnapshot>,
 }
 
 #[derive(Clone)]
-pub(in crate::lite) struct View {
+pub(crate) struct View {
     pub service: Service,
     pub profiles: Vec<Profile>,
     pub providers: Vec<MonoizeProvider>,
@@ -84,7 +84,7 @@ pub(super) fn revision(source: Option<&str>) -> String {
 }
 
 impl Prepared {
-    pub(in crate::lite) fn new(path: &Path, source: Option<&str>) -> Self {
+    pub(crate) fn new(path: &Path, source: Option<&str>) -> Self {
         Self {
             view: View {
                 service: Service {
@@ -161,7 +161,7 @@ impl Prepared {
     }
 }
 
-pub(in crate::lite) fn profiles(doc: &Table) -> Vec<Profile> {
+pub(crate) fn profiles(doc: &Table) -> Vec<Profile> {
     let Some(profiles) = doc.get("profiles").and_then(Item::as_table_like) else {
         return Vec::new();
     };

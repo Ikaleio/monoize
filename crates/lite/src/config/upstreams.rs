@@ -2,7 +2,7 @@ use super::*;
 use monoize_core::monoize_routing::AffinityFailbackMode;
 
 // Collect before compilation turns exact models into unordered hash maps.
-pub(in crate::lite) fn exact_models<'a>(
+pub(crate) fn exact_models<'a>(
     upstreams: &'a [LiteUpstreamConfig],
     advertised: &'a [String],
 ) -> Vec<String> {
@@ -38,7 +38,7 @@ pub(in crate::lite) fn exact_models<'a>(
 }
 
 #[derive(Deserialize)]
-pub(in crate::lite) struct LiteUpstreamConfig {
+pub(crate) struct LiteUpstreamConfig {
     pub id: String,
     name: Option<String>,
     #[serde(default)]
@@ -112,7 +112,7 @@ enum ModelSpec {
     Mapping(toml::Table),
 }
 
-pub(in crate::lite) fn ordered_pairs(
+pub(crate) fn ordered_pairs(
     table: toml::Table,
 ) -> impl Iterator<Item = Result<(String, String), String>> {
     table.into_iter().map(|(pattern, value)| match value {
@@ -155,7 +155,7 @@ impl ModelSpec {
     }
 }
 
-pub(in crate::lite) fn protocol(raw: &str) -> Result<MonoizeProviderType, String> {
+pub(crate) fn protocol(raw: &str) -> Result<MonoizeProviderType, String> {
     let name = match raw {
         "chat" | "openai_chat" => "chat_completion",
         "anthropic" => "messages",
@@ -327,9 +327,9 @@ fn check_intervals(values: &[Option<u64>]) -> Result<(), String> {
 }
 
 impl LiteUpstreamConfig {
-    pub(in crate::lite) fn compile(mut self, priority: i32) -> Result<MonoizeProvider, String> {
+    pub(crate) fn compile(mut self, priority: i32) -> Result<MonoizeProvider, String> {
         let mut discarded_wire = monoize_core::urp::compat::wire::DownstreamWireOptions::default();
-        crate::lite::profiles::prepare_policy(
+        crate::profiles::prepare_policy(
             &mut self.transforms,
             &mut self.media_policy,
             &mut discarded_wire,
@@ -401,7 +401,7 @@ impl LiteUpstreamConfig {
     }
 }
 
-pub(in crate::lite) fn compile_providers(
+pub(crate) fn compile_providers(
     upstreams: Vec<LiteUpstreamConfig>,
 ) -> Result<Vec<MonoizeProvider>, String> {
     let mut providers = Vec::with_capacity(upstreams.len());

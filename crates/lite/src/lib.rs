@@ -19,10 +19,7 @@ mod service;
 pub mod term;
 
 pub use auth::CompiledLiteInbound;
-pub use cli::{
-    HELP, LiteCommand, LiteRunArgs, LogFormat, RootCliOutcome, dispatch_root_cli, init_config,
-    parse_args,
-};
+pub use cli::{HELP, LiteCommand, LiteRunArgs, LogFormat, init_config, parse_args};
 pub use config::{CompiledLiteSnapshot, load_config};
 pub use logging::{FlushGuard, init_logging};
 pub use models::ModelListUpstream;
@@ -320,4 +317,59 @@ fn build_app(state: &Gateway, lite: Arc<LiteRuntime>, proxies: TrustedProxyConfi
         .layer(axum::middleware::from_fn(
             monoize_core::handlers::gemini::remove_query_key,
         ))
+}
+
+/// Run the gateway, either in the foreground or under the per-user service manager.
+pub fn run(run_args: LiteRunArgs) -> Result<(), String> {
+    let _log_guard = init_lite_process(&run_args)?;
+    if run_args.service {
+        return run_service(
+            run_args.config,
+            serve_lite,
+            monoize_core::gateway::server::shutdown_signal,
+        );
+    }
+    let snapshot = load_config(&run_args)?;
+    let rt = snapshot
+        .options
+        .resources()
+        .workers
+        .build()
+        .map_err(|e| e.to_string())?;
+    rt.block_on(run_foreground(
+        run_args,
+        snapshot,
+        serve_lite,
+        monoize_core::gateway::server::shutdown_signal(Arc::default()),
+    ))
+}
+
+fn serve_lite(
+    listener: tokio::net::TcpListener,
+    active: tokio::sync::watch::Receiver<axum::Router>,
+    stopping: tokio::sync::oneshot::Receiver<()>,
+    released: tokio::sync::oneshot::Sender<()>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let (ws_force_close, _) = tokio::sync::watch::channel(());
+        let http_window =
+            monoize_core::gateway::server::shutdown_window("MONOIZE_SHUTDOWN_HTTP_DRAIN_SECS", 30);
+        let mut connections = monoize_core::gateway::server::serve(
+            listener,
+            active,
+            stopping,
+            ws_force_close.clone(),
+        )
+        .await;
+        let _ = released.send(());
+        let finish = async {
+            while connections.join_next().await.is_some() {}
+            ws_force_close.closed().await;
+        };
+        if tokio::time::timeout(http_window, finish).await.is_err() {
+            connections.shutdown().await;
+            ws_force_close.send_replace(());
+            ws_force_close.closed().await;
+        }
+    })
 }

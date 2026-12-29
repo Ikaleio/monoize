@@ -1,0 +1,43 @@
+[package]
+name = "monoize-lite"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+monoize-control = { path = "../control" }
+monoize-core = { path = "../core" }
+async-trait.workspace = true
+axum.workspace = true
+comfy-table = { version = "8.0.1", default-features = false, features = ["custom_styling"] }
+futures-util.workspace = true
+hex.workspace = true
+hyper = { version = "1", features = ["client", "http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+ipnet.workspace = true
+jiff.workspace = true
+mimalloc.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+ring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+toml = { version = "0.9.5", features = ["preserve_order"] }
+toml_edit = "0.23.10"
+tower = { version = "0.5", features = ["util"] }
+tower-http.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+yansi = "1.0.1"
+
+[target."cfg(windows)".dependencies]
+interprocess = { version = "2.4.8", default-features = false, features = ["tokio"] }
+widestring = "1"

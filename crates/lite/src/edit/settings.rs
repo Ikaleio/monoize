@@ -11,7 +11,7 @@ use std::collections::HashMap;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(in crate::lite) struct SettingsPatch {
+pub(crate) struct SettingsPatch {
     global_model_redirects: Option<Vec<ModelRedirectRule>>,
     codex_model_ids: Option<Vec<String>>,
     global_transforms: Option<Vec<TransformRuleConfig>>,
@@ -26,7 +26,7 @@ pub(in crate::lite) struct SettingsPatch {
 }
 
 #[derive(Clone, Serialize)]
-pub(in crate::lite) struct Settings {
+pub(crate) struct Settings {
     #[serde(flatten)]
     editable: SettingsPatch,
     reasoning_suffix_map: HashMap<String, String>,
@@ -59,12 +59,12 @@ impl Default for Settings {
 }
 
 impl Settings {
-    pub(in crate::lite) fn timeout(&self) -> u64 {
+    pub(crate) fn timeout(&self) -> u64 {
         self.editable.monoize_request_timeout_ms.unwrap()
     }
     // The editor changes the root policy. Showing a profile overlay here would
     // save its redirects and transforms a second time into the global list.
-    pub(super) fn global(&mut self, root: &crate::lite::config::LiteConfig) {
+    pub(super) fn global(&mut self, root: &crate::config::LiteConfig) {
         let policy = &root.policy;
         let fields = &mut self.editable;
         fields.global_model_redirects = Some(policy.redirects.clone());
@@ -73,7 +73,7 @@ impl Settings {
         fields.global_downstream_wire = Some(policy.downstream_wire.clone().unwrap_or_default());
         fields.global_capability_overrides = Some(policy.capability_overrides.clone());
         fields.codex_model_ids = Some(policy.codex_models.clone().unwrap_or_else(|| {
-            crate::lite::config::exact_models(
+            crate::config::exact_models(
                 &root.upstreams,
                 policy.advertise_models.as_deref().unwrap_or_default(),
             )
@@ -114,11 +114,7 @@ impl Settings {
 }
 
 impl SettingsPatch {
-    pub(in crate::lite) fn apply(
-        mut self,
-        doc: &mut DocumentMut,
-        current: &View,
-    ) -> Result<(), Error> {
+    pub(crate) fn apply(mut self, doc: &mut DocumentMut, current: &View) -> Result<(), Error> {
         let old = &current.settings.editable;
         for timeout in [
             &mut self.monoize_request_timeout_ms,

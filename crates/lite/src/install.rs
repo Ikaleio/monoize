@@ -55,7 +55,18 @@ fn query(timeout: Duration) -> Result<Service, String> {
         .map_err(|e| format!("Cannot contact Monoize Lite: {e}"))
 }
 
-pub(super) fn install(config: &Path) -> Result<(), String> {
+pub(super) fn current_path() -> Option<std::path::PathBuf> {
+    query(Duration::from_secs(1)).ok().map(|v| v.config_path)
+}
+
+#[cfg(unix)]
+fn running(config: &Path) -> bool {
+    query(Duration::from_secs(1)).is_ok_and(|state| {
+        state.config_path == config && state.version == env!("CARGO_PKG_VERSION")
+    })
+}
+
+pub(super) fn install(config: &Path, standalone: bool) -> Result<(), String> {
     if !config.try_exists().map_err(|e| e.to_string())? {
         let starter = format!(
             "# Add an upstream in Monoize Desktop or below.\nlisten = \"{DEFAULT_LISTEN}\"\n"
@@ -63,12 +74,14 @@ pub(super) fn install(config: &Path) -> Result<(), String> {
         write_config(config, &starter, false)?;
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    platform::install(&exe, config)?;
+    platform::install(&exe, config, standalone)?;
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         let result = query(deadline.saturating_duration_since(Instant::now()));
         match result {
-            Ok(state) if state.config_path == config => {
+            Ok(state)
+                if state.config_path == config && state.version == env!("CARGO_PKG_VERSION") =>
+            {
                 println!(
                     "{}",
                     term::styled(
@@ -78,6 +91,9 @@ pub(super) fn install(config: &Path) -> Result<(), String> {
                     )
                 );
                 return show(&state);
+            }
+            Ok(state) if state.config_path == config && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(100))
             }
             Ok(state) => {
                 return Err(format!(
@@ -191,7 +207,7 @@ mod platform {
         Ok(())
     }
 
-    pub(super) fn install(exe: &Path, config: &Path) -> Result<(), String> {
+    pub(super) fn install(exe: &Path, config: &Path, standalone: bool) -> Result<(), String> {
         let home = std::env::home_dir().ok_or("Set HOME to install Lite.")?;
         let path = plist(&home);
         let plist = format!(
@@ -199,7 +215,7 @@ mod platform {
 <plist version="1.0"><dict>
   <key>Label</key><string>{LABEL}</string>
   <key>ProgramArguments</key><array>
-    <string>{}</string><string>lite</string><string>service</string><string>-c</string><string>{}</string>
+    <string>{}</string>{}<string>service</string><string>-c</string><string>{}</string>
   </array>
   <key>EnvironmentVariables</key><dict>
     <key>HOME</key><string>{}</string>
@@ -210,6 +226,11 @@ mod platform {
 </dict></plist>
 "#,
             xml(exe),
+            if standalone {
+                ""
+            } else {
+                "<string>lite</string>"
+            },
             xml(config),
             xml(&home)
         );
@@ -217,8 +238,7 @@ mod platform {
         let target = format!("{domain}/{LABEL}");
         if std::fs::read_to_string(&path).is_ok_and(|s| s == plist)
             && command("/bin/launchctl", &["print", &target]).is_ok()
-            && query(Duration::from_secs(1))
-                .is_ok_and(|state| Path::new(&state.config_path) == config)
+            && running(config)
         {
             return Ok(());
         }
@@ -259,12 +279,12 @@ mod platform {
             .replace('\n', "\\n")
     }
 
-    pub(super) fn install(exe: &Path, config: &Path) -> Result<(), String> {
+    pub(super) fn install(exe: &Path, config: &Path, standalone: bool) -> Result<(), String> {
         let contents = format!(
             r#"[Unit]
 Description=Monoize Lite
 [Service]
-ExecStart=":{}" lite service -c "{}"
+ExecStart=":{}" {}service -c "{}"
 LimitNOFILE=8192
 Restart=on-failure
 RestartSec=2
@@ -272,6 +292,7 @@ RestartSec=2
 WantedBy=default.target
 "#,
             quote(exe),
+            if standalone { "" } else { "lite " },
             quote(config)
         );
         let path = unit()?;
@@ -283,7 +304,15 @@ WantedBy=default.target
         command("systemctl", &["--user", "enable", UNIT])?;
         command(
             "systemctl",
-            &["--user", if changed { "restart" } else { "start" }, UNIT],
+            &[
+                "--user",
+                if changed || !running(config) {
+                    "restart"
+                } else {
+                    "start"
+                },
+                UNIT,
+            ],
         )?;
         Ok(())
     }
@@ -338,11 +367,11 @@ mod platform {
         Ok(())
     }
 
-    pub(super) fn install(exe: &Path, config: &Path) -> Result<(), String> {
+    pub(super) fn install(exe: &Path, config: &Path, standalone: bool) -> Result<(), String> {
         let literal = |path: &Path| path.to_string_lossy().replace('\'', "''");
         task(&format!(
             r#"
-$action = New-ScheduledTaskAction -Execute '{}' -Argument 'lite service -c "{}"'
+$action = New-ScheduledTaskAction -Execute '{}' -Argument '{}service -c "{}"'
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $sid
 $principal = New-ScheduledTaskPrincipal -UserId $sid -LogonType Interactive -RunLevel Limited
 $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
@@ -352,6 +381,7 @@ Register-ScheduledTask -TaskName $name -Action $action -Principal $principal -Tr
 Start-ScheduledTask -TaskName $name
 "#,
             literal(exe),
+            if standalone { "" } else { "lite " },
             literal(config)
         ))
     }

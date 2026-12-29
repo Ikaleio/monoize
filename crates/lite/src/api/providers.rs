@@ -1,5 +1,5 @@
 use super::{Control, View, api_error, console_error};
-use crate::lite::edit;
+use crate::edit;
 use axum::{
     Json, Router,
     extract::{Path, State},

@@ -13,7 +13,7 @@ use futures_util::{StreamExt, stream};
 use monoize_core::error::{AppError, AppResult};
 use std::{convert::Infallible, time::Duration};
 
-pub(in crate::lite) fn routes() -> Router<Control> {
+pub(crate) fn routes() -> Router<Control> {
     Router::new()
         .route("/request-logs", get(list))
         .route("/request-logs/stream", get(live))
