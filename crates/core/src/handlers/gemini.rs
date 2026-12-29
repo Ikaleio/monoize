@@ -268,45 +268,43 @@ async fn get_models_inner(state: &Gateway, request: Request) -> AppResult<Respon
     {
         return answer;
     }
+    let access = model_discovery::Access::new(&auth, request.headers());
     let models = visible_models(state, request.headers(), auth).await?;
     let detail = model_tail(request.uri().path())
         .map(|tail| visible_model(&models, &parse_model(tail)?))
         .transpose()?;
     let selected = detail.map(std::slice::from_ref).unwrap_or(&models);
-    let targets: Vec<_> = selected.iter().map(|model| model.target.as_ref()).collect();
-    let metadata = state.host.token_limits(&targets).await.map_err(|err| {
-        AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "model_store_error", err)
-    })?;
-    let descriptor = |m: &VisibleModel| model_descriptor(&m.id, metadata.get(m.target.as_ref()));
-    if let Some(model) = detail {
-        return Ok(Json(descriptor(model)).into_response());
+    let profiles = model_discovery::profiles(state, selected.iter(), access).await?;
+    let mut descriptors = profiles
+        .into_iter()
+        .map(|(model, profile)| model_descriptor(&model.id, profile));
+    if detail.is_some() {
+        return Ok(Json(descriptors.next().expect("selected model")).into_response());
     }
     #[derive(serde::Serialize)]
     struct List {
         models: Vec<Value>,
     }
     Ok(Json(List {
-        models: selected.iter().map(descriptor).collect(),
+        models: descriptors.collect(),
     })
     .into_response())
 }
 
-fn model_descriptor(
-    id: &str,
-    metadata: Option<&crate::monoize_routing::ModelTokenLimits>,
-) -> Value {
+fn model_descriptor(id: &str, profile: ModelProfile) -> Value {
     let mut model = json!({
         "name": format!("models/{id}"),
         "displayName": id,
         "supportedGenerationMethods": ["generateContent", "streamGenerateContent", "countTokens"],
     });
-    if let Some(metadata) = metadata {
-        if let Some(limit) = metadata.max_input_tokens {
-            model["inputTokenLimit"] = json!(limit);
-        }
-        if let Some(limit) = metadata.max_output_tokens {
-            model["outputTokenLimit"] = json!(limit);
-        }
+    if let Some(levels) = profile.reasoning_levels {
+        model["thinking"] = json!(!levels.is_empty());
+    }
+    if let Some(limit) = profile.input_limit {
+        model["inputTokenLimit"] = json!(limit);
+    }
+    if let Some(limit) = profile.output_limit {
+        model["outputTokenLimit"] = json!(limit);
     }
     model
 }

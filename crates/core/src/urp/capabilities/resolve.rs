@@ -53,6 +53,26 @@ impl CapabilityCatalog {
         }
     }
 
+    /// Apply request-level policy in routing order, from global to provider to channel.
+    pub(crate) fn resolve_for_channel(
+        &self,
+        protocol: Option<Protocol>,
+        dialect: Option<ChatDialect>,
+        upstream: &str,
+        logical: &str,
+        overrides: [&[ScopedCapabilityOverride]; 2],
+        channel: Option<&CapabilityPatch>,
+    ) -> ResolvedModelCapabilities {
+        let mut caps = self.resolve(protocol, dialect, upstream, None).capabilities;
+        for rules in overrides {
+            caps.apply_scoped_overrides(rules, logical);
+        }
+        if let Some(patch) = channel {
+            caps.apply_patch(patch);
+        }
+        caps
+    }
+
     pub fn resolve(
         &self,
         protocol: Option<Protocol>,

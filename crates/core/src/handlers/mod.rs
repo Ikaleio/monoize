@@ -15,6 +15,7 @@ pub(crate) mod helpers;
 pub(crate) mod image_api;
 mod incoming;
 mod json_forward;
+mod model_discovery;
 pub(crate) mod responses_history;
 mod responses_websocket;
 pub mod routing;
@@ -52,6 +53,7 @@ use auth_preflight::auth_tenant_with_gemini_key;
 use caller::Caller;
 use helpers::*;
 use json_forward::*;
+pub use model_discovery::{ModelProfile, model_profile};
 use routing::*;
 use usage::*;
 
@@ -152,13 +154,7 @@ async fn discover_models(
     let codex_context = (!anthropic
         && model.is_none()
         && !state.request_config().runtime.codex_model_ids.is_empty())
-    .then(|| codex_models::CodexDiscoveryContext {
-        effective_groups: auth.effective_groups.clone(),
-        max_multiplier: effective_max_multiplier(
-            auth.max_multiplier,
-            parse_max_multiplier_header(headers),
-        ),
-    });
+    .then(|| model_discovery::Access::new(&auth, headers));
     let models = visible_models(state, headers, auth).await?;
     let detail = model
         .as_deref()
@@ -217,8 +213,7 @@ async fn visible_models(
     headers: &HeaderMap,
     mut auth: crate::auth::AuthResult,
 ) -> AppResult<Arc<[VisibleModel]>> {
-    auth.max_multiplier =
-        effective_max_multiplier(auth.max_multiplier, parse_max_multiplier_header(headers));
+    auth.max_multiplier = resolve_max_multiplier_header(headers, &auth);
     let catalog = state
         .request_routes()
         .await

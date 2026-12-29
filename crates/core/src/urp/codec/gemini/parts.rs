@@ -129,7 +129,11 @@ fn kind(owner: &Role, reader: &mut Reader) -> Option<Kind> {
         (Some("text"), None) => text(reader),
         (Some(name @ ("inlineData" | "fileData")), None) => media(name, assistant, reader),
         (Some("functionCall"), None) if assistant => tool_call(reader),
-        (Some("functionResponse"), None) if *owner == Role::User => tool_result(reader),
+        // Some histories repeat the role of the call on its reply. The part itself identifies
+        // the result; leaving it opaque would make the preceding signed call look unanswered.
+        (Some("functionResponse"), None) if assistant || *owner == Role::User => {
+            tool_result(reader)
+        }
         (Some("executableCode"), None) if assistant => executable_code(reader),
         (Some("codeExecutionResult"), None) if assistant => code_result(reader),
         (Some("toolCall"), None) if assistant => builtin_call(reader),
