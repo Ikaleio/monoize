@@ -130,7 +130,13 @@ impl ModelIndex {
             Vec::new()
         };
         ratio_key.sort_unstable();
-        let allowed_models = auth.effective_model_limits();
+        // The cache key reserves an empty vector for unrestricted access. An empty
+        // intersection of the key and plan is the opposite and needs no lookup.
+        let allowed_models = match auth.effective_model_allowlist() {
+            Some(allowed) if allowed.is_empty() => return Arc::from([]),
+            Some(allowed) => allowed,
+            None => Vec::new(),
+        };
         let policy = Policy {
             groups: auth.effective_groups,
             ceiling: auth.max_multiplier,

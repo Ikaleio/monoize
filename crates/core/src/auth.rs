@@ -57,12 +57,6 @@ impl AuthResult {
         }
     }
 
-    /// Flat allowlist for caches/indexing (empty means unrestricted unless both
-    /// `model_limits` and `plan_model_limits` are non-empty and disjoint).
-    pub fn effective_model_limits(&self) -> Vec<String> {
-        self.effective_model_allowlist().unwrap_or_default()
-    }
-
     pub fn allows_model(&self, logical_model: &str) -> bool {
         match self.effective_model_allowlist() {
             None => true,
