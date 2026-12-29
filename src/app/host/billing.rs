@@ -159,7 +159,7 @@ fn billed_service<'a>(
         matches!(tier, Tier::Priority | Tier::Ultrafast)
             || tier.as_str().eq_ignore_ascii_case("fast")
     };
-    let asked = requested.tier.clone().or_else(|| speed(requested));
+    let asked = speed(requested).or_else(|| requested.tier.clone());
     let served = reported.and_then(|service| speed(service).or_else(|| service.tier.clone()));
     let is_openai = matches!(
         provider_type,

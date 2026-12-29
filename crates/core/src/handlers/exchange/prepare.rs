@@ -75,6 +75,9 @@ impl Call {
             );
         }
         let (body, cached_prefix) = encoded?;
+        if let Some(protocol) = attempt.provider_type.wire() {
+            attempt.requested_service = codecs::sent_service(protocol, &body);
+        }
         let path = self.path(attempt, &model, is_stream, body.operation());
         let tap = self.capture.as_ref().map(|capture| {
             capture.clone().attempt(AttemptInfo {
@@ -296,7 +299,7 @@ impl Call {
 
     fn encode(
         &self,
-        attempt: &MonoizeAttempt,
+        attempt: &mut MonoizeAttempt,
         mut request: Request,
         losses: &mut Losses,
     ) -> Result<(Body, Option<CachedInputPrefix>), Failure> {
@@ -305,6 +308,7 @@ impl Call {
             value,
         };
         let Some(protocol) = attempt.provider_type.wire() else {
+            attempt.requested_service.clone_from(&request.service);
             let origin = attempt.relayed_origin(self.client, self.gemini_v1);
             // The far server has accounts of its own.
             scope::forget_account(&mut request);

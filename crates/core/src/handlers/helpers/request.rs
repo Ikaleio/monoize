@@ -130,7 +130,8 @@ pub(in crate::handlers) fn build_routing_stub(
     max_multiplier: Option<Multiplier>,
 ) -> RequestRoutingMeta {
     RequestRoutingMeta {
-        requested_service: req.service.clone(),
+        // Generation can translate or drop the tier. Only its encoder knows what was sent.
+        requested_service: urp::Service::default(),
         model: req.model.clone(),
         max_multiplier,
         affinity_explicit: stable_affinity_field(req, session),

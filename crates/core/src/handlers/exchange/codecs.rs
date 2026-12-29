@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::urp::{
-    ApiError, Losses, Protocol, StreamEvent, Unsupported,
+    ApiError, Losses, Protocol, Service, StreamEvent, Tier, Unsupported,
     codec::chat::NamedPaths,
     codec::images::{self, Body, Operation},
     codec::{
@@ -30,6 +30,31 @@ pub(in crate::handlers) fn encode_request(
         Protocol::OpenrouterImage => images::openrouter::encode_request(request, upstream, losses),
         Protocol::Replicate => images::replicate::encode_request(request, upstream, losses),
     }
+}
+
+/// Meter what this channel actually requested, including operator overrides. A tier that the
+/// encoder left out must not be billed just because a different protocol accepted it.
+pub(super) fn sent_service(protocol: Protocol, body: &Body) -> Service {
+    let Body::Json { value, .. } = body else {
+        return Service::default();
+    };
+    let field = |key: &str| value.get(key).and_then(Value::as_str);
+    let tier = match protocol {
+        Protocol::Gemini => field("serviceTier").or_else(|| field("service_tier")),
+        Protocol::Messages | Protocol::Responses | Protocol::ChatCompletion => {
+            field("service_tier")
+        }
+        _ => return Service::default(),
+    };
+    let mut service = Service {
+        tier: tier.map(|name| Tier::read(protocol, name)),
+        ..Service::default()
+    };
+    if protocol == Protocol::Messages {
+        service.speed = field("speed").map(str::to_owned);
+        service.region = field("inference_geo").map(str::to_owned);
+    }
+    service
 }
 
 /// The members of a Chat reply that the operator named for the model of this attempt.
