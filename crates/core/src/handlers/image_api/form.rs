@@ -33,14 +33,7 @@ pub(super) async fn read(request: Request, state: &Gateway) -> AppResult<Vec<For
 }
 
 fn unreadable(error: MultipartError) -> AppError {
-    if crate::payload::is_body_limit(&error) {
-        return AppError::new(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "request_too_large",
-            "request body exceeds the configured size limit",
-        );
-    }
-    limits::invalid(error.to_string())
+    crate::payload::body_failure(&error).unwrap_or_else(|| limits::invalid(error.to_string()))
 }
 
 async fn read_text(part: &mut Field<'_>, name: &str) -> AppResult<String> {

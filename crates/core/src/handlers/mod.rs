@@ -235,13 +235,8 @@ async fn visible_models(
         .visible(auth, &runtime.compiled_global_model_redirects, group_ratios))
 }
 
-/// SE1e: the body-limit layer rejects an oversized `Content-Length` before any
-/// handler runs, so its plain-text 413 is rendered natively here. Runs inside
-/// the request-id layers, which supply the canonical id.
-pub(crate) async fn native_body_limit_middleware(
-    request: axum::extract::Request,
-    next: axum::middleware::Next,
-) -> Response {
+/// The ingress layer can reject a request before its own handler runs.
+pub(crate) fn ingress_error(request: &Request, error: AppError) -> Response {
     let path = request.uri().path();
     let protocol = match path.strip_prefix("/api").unwrap_or(path) {
         "/v1/urp" => DownstreamProtocol::Urp,
@@ -250,31 +245,14 @@ pub(crate) async fn native_body_limit_middleware(
         }
         "/v1/chat/completions" => DownstreamProtocol::ChatCompletions,
         "/v1/messages" | "/v1/messages/count_tokens" => DownstreamProtocol::AnthropicMessages,
+        "/v1/images/generations" | "/v1/images/edits" => DownstreamProtocol::Images,
+        "/v1beta/decisions" => return decisions::gemini_error(error),
         _ if gemini::is_gemini_request(request.method(), path) => DownstreamProtocol::Gemini,
-        _ => return next.run(request).await,
+        _ => return error.into_response(),
     };
-    let request_id = request.headers().get("x-request-id").cloned();
-    let response = next.run(request).await;
-    // A handler's own 413 is already a native JSON error.
-    let plain_text = response
-        .headers()
-        .get(axum::http::header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.starts_with("text/plain"));
-    if response.status() != StatusCode::PAYLOAD_TOO_LARGE || !plain_text {
-        return response;
-    }
-    let err = AppError::new(
-        StatusCode::PAYLOAD_TOO_LARGE,
-        "request_too_large",
-        "request body exceeds the configured size limit",
-    );
-    let request_id = request_id.as_ref().and_then(|value| value.to_str().ok());
-    let request_id = match request_id {
-        Some(id) => messages_wire_request_id(id),
-        None => messages_wire_request_id(&uuid::Uuid::new_v4().to_string()),
-    };
-    error_response(protocol, err, Some(&request_id))
+    let request_id = (protocol == DownstreamProtocol::AnthropicMessages)
+        .then(|| messages_wire_request_id(&canonical_request_id(request.headers())));
+    error_response(protocol, error, request_id.as_deref())
 }
 
 /// The canonical request id keyed by request logs: the (middleware-normalized) `x-request-id`.

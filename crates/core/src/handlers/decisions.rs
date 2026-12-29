@@ -8,22 +8,24 @@ use std::borrow::Cow;
 
 pub(crate) async fn create_system_one(
     State(state): State<Gateway>,
-    uri: axum::http::Uri,
-    headers: HeaderMap,
-    JsonBody(body): JsonBody,
+    request: Request,
 ) -> AppResult<Response> {
-    let state = state.with_client_wire(ProviderType::SystemOne, &uri, &headers);
+    let headers = request.headers().clone();
     let auth = auth_tenant(&headers, &state).await?;
+    let state = state.with_client_wire(ProviderType::SystemOne, request.uri(), &headers);
+    let JsonBody(body) = JsonBody::from_request(request, &state).await?;
     create_decision(state, auth, headers, body, DecisionFormat::SystemOne).await
 }
 
 /// OpenAI and OpenRouter share the path. Only OpenAI lists the questions.
 pub(crate) async fn create_decisions(
     State(state): State<Gateway>,
-    uri: axum::http::Uri,
-    headers: HeaderMap,
-    JsonBody(body): JsonBody,
+    request: Request,
 ) -> AppResult<Response> {
+    let headers = request.headers().clone();
+    let auth = auth_tenant(&headers, &state).await?;
+    let uri = request.uri().clone();
+    let JsonBody(body) = JsonBody::from_request(request, &state).await?;
     let (provider_type, format) = match body.get("questions") {
         Some(Value::Object(_)) => (
             ProviderType::OpenrouterDecisions,
@@ -35,7 +37,6 @@ pub(crate) async fn create_decisions(
         ),
     };
     let state = state.with_client_wire(provider_type, &uri, &headers);
-    let auth = auth_tenant(&headers, &state).await?;
     create_decision(state, auth, headers, body, format).await
 }
 
@@ -54,7 +55,7 @@ pub(crate) async fn create_gemini_decisions(
 }
 
 /// This API of Gemini names an error by a word in `code`, where the others have the HTTP status.
-fn gemini_error(error: AppError) -> Response {
+pub(super) fn gemini_error(error: AppError) -> Response {
     // An error of Gemini itself goes out as it came.
     if error.reported.is_some() {
         return error.into_response();

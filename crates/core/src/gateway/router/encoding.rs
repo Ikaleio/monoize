@@ -6,13 +6,15 @@ use async_compression::tokio::bufread::{GzipDecoder, ZstdDecoder};
 use async_compression::zstd::DParameter;
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, StatusCode, header};
-use futures_util::{StreamExt, stream};
+use futures_util::{Stream, StreamExt, TryStreamExt, stream};
 use std::io;
+use std::time::Duration;
 use tokio::io::AsyncRead;
 use tokio::sync::Semaphore;
 use tokio_util::io::{ReaderStream, StreamReader};
 
 const WINDOW_LOG: u32 = 23;
+const INPUT_IDLE: Duration = Duration::from_secs(15);
 static DECODERS: Semaphore = Semaphore::const_new(16);
 
 pub(super) enum Codec {
@@ -44,7 +46,17 @@ impl Codec {
         }
     }
 
-    pub(super) fn decode(self, body: Body) -> Option<Body> {
+    // Only the authenticated handler polls the body. Requests awaiting
+    // authentication must hold neither a decoder slot nor a window reservation.
+    pub(super) fn decode(self, body: Body) -> Body {
+        let start = stream::once(async move {
+            self.open(body)
+                .ok_or_else(|| io::Error::from(io::ErrorKind::ResourceBusy))
+        });
+        Body::from_stream(start.try_flatten())
+    }
+
+    fn open(self, body: Body) -> Option<impl Stream<Item = io::Result<Bytes>> + Send> {
         let permit = DECODERS.try_acquire().ok()?;
         let window = match self {
             Self::Zstd => 1 << WINDOW_LOG,
@@ -53,20 +65,24 @@ impl Codec {
         let charge = Charge::reserve(Kind::Work, window + 8 * CHUNK)?;
         // Yield on input as well as output: skippable frames can consume an
         // entire upload without producing even one byte.
-        let input = stream::unfold(
-            (body.into_data_stream(), Bytes::new()),
-            |(mut stream, mut bytes)| async move {
-                if bytes.is_empty() {
-                    match stream.next().await? {
-                        Ok(chunk) => bytes = chunk,
-                        Err(error) => return Some((Err(io::Error::other(error)), (stream, bytes))),
+        let data = body
+            .into_data_stream()
+            .filter(|chunk| std::future::ready(!matches!(chunk, Ok(bytes) if bytes.is_empty())));
+        let input = stream::unfold((data, Bytes::new()), |(mut stream, mut bytes)| async move {
+            if bytes.is_empty() {
+                match tokio::time::timeout(INPUT_IDLE, stream.next()).await {
+                    Ok(Some(Ok(chunk))) => bytes = chunk,
+                    Ok(Some(Err(error))) => {
+                        return Some((Err(io::Error::other(error)), (stream, bytes)));
                     }
+                    Ok(None) => return None,
+                    Err(_) => return Some((Err(io::ErrorKind::TimedOut.into()), (stream, bytes))),
                 }
-                tokio::task::yield_now().await;
-                let chunk = bytes.split_to(bytes.len().min(CHUNK));
-                Some((Ok(chunk), (stream, bytes)))
-            },
-        );
+            }
+            tokio::task::yield_now().await;
+            let chunk = bytes.split_to(bytes.len().min(CHUNK));
+            Some((Ok(chunk), (stream, bytes)))
+        });
         let input = StreamReader::new(input);
         // Read through the final frame and reject a truncated or corrupt tail.
         let reader: std::pin::Pin<Box<dyn AsyncRead + Send>> = match self {
@@ -89,7 +105,7 @@ impl Codec {
                 chunk.map_err(classify)
             }
         });
-        Some(Body::from_stream(chunks))
+        Some(chunks)
     }
 }
 

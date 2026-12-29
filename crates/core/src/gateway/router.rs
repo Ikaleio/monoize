@@ -1,6 +1,7 @@
 //! Shared forwarding routes and the order of middleware around each host's endpoints.
 use super::Gateway;
 use crate::client_ip::TrustedProxyConfig;
+use crate::error::AppError;
 use axum::{
     Router,
     body::Body,
@@ -91,9 +92,6 @@ pub fn layers(app: Router, state: &Gateway, proxies: TrustedProxyConfig) -> Rout
         state.capture.is_some(),
         payload_middleware,
     ))
-    .layer(axum::middleware::from_fn(
-        crate::handlers::native_body_limit_middleware,
-    ))
     .layer(PropagateRequestIdLayer::new(
         axum::http::header::HeaderName::from_static("x-request-id"),
     ))
@@ -172,61 +170,56 @@ async fn payload_middleware(
 ) -> axum::response::Response {
     let large = crate::payload::large_route(request.method(), request.uri().path());
     let limit = crate::payload::http_limit(large);
-    let length = request
+    let mut length = request
         .headers()
         .get(header::CONTENT_LENGTH)
         .and_then(|length| length.to_str().ok())
         .and_then(|length| length.parse::<u64>().ok());
     if length.is_some_and(|length| length > limit as u64) {
-        return (
-            axum::http::StatusCode::PAYLOAD_TOO_LARGE,
-            "request body exceeds the configured size limit",
-        )
-            .into_response();
+        let message = "request body exceeds the configured size limit";
+        if !large {
+            return (StatusCode::PAYLOAD_TOO_LARGE, message).into_response();
+        }
+        let error = AppError::new(StatusCode::PAYLOAD_TOO_LARGE, "request_too_large", message);
+        return crate::handlers::ingress_error(&request, error);
     }
+    let codec = if large && request.headers().contains_key(header::CONTENT_ENCODING) {
+        match encoding::Codec::parse(request.headers()) {
+            Ok(codec) => codec,
+            Err(status) => {
+                let error = AppError::new(
+                    status,
+                    "unsupported_content_encoding",
+                    "unsupported content encoding",
+                );
+                return crate::handlers::ingress_error(&request, error);
+            }
+        }
+    } else {
+        None
+    };
     let (mut parts, body) = request.into_parts();
     let mut limited = Body::new(http_body_util::Limited::new(body, limit));
-    let mut length = length;
-    if parts.method == axum::http::Method::POST
-        && parts.headers.contains_key(header::CONTENT_ENCODING)
-    {
-        let codec = match encoding::Codec::parse(&parts.headers) {
-            Ok(codec) => codec,
-            Err(status) => return (status, "unsupported content encoding").into_response(),
-        };
-        if let Some(codec) = codec {
-            let Some(decoded) = codec.decode(limited) else {
-                return (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    [(header::RETRY_AFTER, "1")],
-                    "request decoder capacity exhausted",
-                )
-                    .into_response();
-            };
-            parts.headers.remove(header::CONTENT_ENCODING);
-            parts.headers.remove(header::CONTENT_LENGTH);
-            length = None;
-            limited = Body::new(http_body_util::Limited::new(decoded, limit));
-        }
+    if let Some(codec) = codec {
+        parts.headers.remove(header::CONTENT_ENCODING);
+        parts.headers.remove(header::CONTENT_LENGTH);
+        length = None;
+        limited = Body::new(http_body_util::Limited::new(codec.decode(limited), limit));
     }
-    let forward = next.run(Request::from_parts(parts, limited));
+    let request = Request::from_parts(parts, limited);
     if large {
         let bytes = length.map_or(crate::resources::MIB, |len| len as usize);
         let Some(_turn) = crate::resources::memory::admit_turn("http", bytes) else {
-            return (
-                axum::http::StatusCode::SERVICE_UNAVAILABLE,
-                [(header::RETRY_AFTER, "1")],
-                "node memory budget exhausted",
-            )
-                .into_response();
+            let error = crate::payload::ingress_busy("node memory budget exhausted");
+            return crate::handlers::ingress_error(&request, error);
         };
-        let watched = crate::capture::watching(capture_enabled, forward);
+        let watched = crate::capture::watching(capture_enabled, next.run(request));
         let (response, capture) = crate::payload::scoped(Arc::default(), watched).await;
         match capture {
             Some(capture) => capture.answer(response),
             None => response,
         }
     } else {
-        forward.await
+        next.run(request).await
     }
 }

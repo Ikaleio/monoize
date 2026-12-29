@@ -412,13 +412,7 @@ impl CompiledLiteInbound {
         strip_prefix(request, prefix);
         request.extensions_mut().remove::<QueryKey>();
         let headers = request.headers_mut();
-        for name in [
-            "authorization",
-            "x-api-key",
-            "x-goog-api-key",
-            "api-key",
-            "proxy-authorization",
-        ] {
+        for &name in monoize_core::upstream::AUTH_HEADERS {
             headers.remove(name);
         }
         let mut value = HeaderValue::from_str(&hex::encode(digest)).expect("hex digest");

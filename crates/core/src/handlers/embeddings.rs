@@ -18,15 +18,15 @@ pub(super) struct GeminiEmbedding {
 
 pub(crate) async fn create_embeddings(
     State(state): State<Gateway>,
-    uri: axum::http::Uri,
-    headers: HeaderMap,
-    JsonBody(body): JsonBody,
+    request: Request,
 ) -> AppResult<Response> {
+    let headers = request.headers().clone();
     let state = state
-        .with_client_wire(ProviderType::ChatCompletion, &uri, &headers)
+        .with_client_wire(ProviderType::ChatCompletion, request.uri(), &headers)
         .for_request()
         .await;
     let auth = auth_tenant(&headers, &state).await?;
+    let JsonBody(body) = JsonBody::from_request(request, &state).await?;
     let model = body
         .get("model")
         .and_then(Value::as_str)

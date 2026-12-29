@@ -103,19 +103,22 @@ pub(crate) fn client_header_parts(input: &str) -> Option<(&str, Option<&str>, &s
     None
 }
 
+/// Credential headers that must not survive a change of authentication.
+pub const AUTH_HEADERS: &[&str] = &[
+    "authorization",
+    "x-api-key",
+    "x-dsh-auth-token",
+    "x-goog-api-key",
+    "x-zcode-intranet-token",
+    "api-key",
+    "proxy-authorization",
+];
+
 /// True for headers carrying upstream credentials.
 pub fn is_auth_header(name: &str) -> bool {
-    [
-        "authorization",
-        "x-api-key",
-        "x-dsh-auth-token",
-        "x-goog-api-key",
-        "x-zcode-intranet-token",
-        "api-key",
-        "proxy-authorization",
-    ]
-    .iter()
-    .any(|key| name.eq_ignore_ascii_case(key))
+    AUTH_HEADERS
+        .iter()
+        .any(|key| name.eq_ignore_ascii_case(key))
 }
 
 /// These defaults are attached after the routing layer resolves extra headers.
@@ -169,7 +172,7 @@ pub fn forwarded_response_headers(headers: &reqwest::header::HeaderMap) -> Forwa
                 _ => {
                     name.starts_with("anthropic-ratelimit-")
                         || name.starts_with("x-ratelimit-")
-                        || is_account_header(name)
+                        || forwardable_account_header(name)
                 }
             };
             allowed && !connection_nominates(headers, name)
@@ -178,9 +181,21 @@ pub fn forwarded_response_headers(headers: &reqwest::header::HeaderMap) -> Forwa
         .collect()
 }
 
-/// Identity, credit and quota-window headers of the upstream account. The
-/// account belongs to the operator, so `mask_sensitive_info` keeps them from clients.
+/// Account selectors are private to the credential in use. A request-only
+/// selector must not become an allowed response header when masking is off.
 pub(crate) fn is_account_header(name: &str) -> bool {
+    matches!(
+        name,
+        "chatgpt-account-id"
+            | "x-openai-fedramp"
+            | "openai-project"
+            | "anthropic-user-profile-id"
+            | "x-goog-user-project"
+    ) || forwardable_account_header(name)
+}
+
+/// Account headers that clients may see when `mask_sensitive_info` is off.
+fn forwardable_account_header(name: &str) -> bool {
     matches!(
         name,
         "anthropic-organization-id" | "anthropic-workspace-id" | "openai-organization"

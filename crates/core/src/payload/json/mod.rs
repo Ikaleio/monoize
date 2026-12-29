@@ -104,6 +104,8 @@ pub(crate) enum ReadError {
     #[error("{0}")]
     Transport(String),
     #[error("{0}")]
+    Incoming(axum::Error),
+    #[error("{0}")]
     Invalid(String),
     #[error(transparent)]
     Json(#[from] serde_json::Error),

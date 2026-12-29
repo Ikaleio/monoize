@@ -166,19 +166,45 @@ pub(crate) fn large_route(method: &axum::http::Method, path: &str) -> bool {
         ) || crate::handlers::gemini::model_tail(path).is_some())
 }
 
-pub(crate) fn is_body_limit(error: &dyn std::error::Error) -> bool {
+pub(crate) fn ingress_busy(message: &'static str) -> crate::error::AppError {
+    use axum::http::{StatusCode, header};
+    let mut error =
+        crate::error::AppError::new(StatusCode::SERVICE_UNAVAILABLE, "overloaded", message)
+            .with_type("server_error");
+    error
+        .forwarded_headers
+        .push((header::RETRY_AFTER, header::HeaderValue::from_static("1")));
+    error
+}
+
+pub(crate) fn body_failure(error: &dyn std::error::Error) -> Option<crate::error::AppError> {
+    use crate::error::AppError;
+    use axum::http::StatusCode;
     let mut cause = error.source();
     while let Some(source) = cause {
+        let kind = source.downcast_ref::<io::Error>().map(io::Error::kind);
         if source.is::<http_body_util::LengthLimitError>()
-            || source
-                .downcast_ref::<io::Error>()
-                .is_some_and(|err| err.kind() == io::ErrorKind::FileTooLarge)
+            || kind == Some(io::ErrorKind::FileTooLarge)
         {
-            return true;
+            return Some(AppError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "request_too_large",
+                "request body exceeds the configured size limit",
+            ));
+        }
+        if kind == Some(io::ErrorKind::ResourceBusy) {
+            return Some(ingress_busy("request decoder capacity exhausted"));
+        }
+        if kind == Some(io::ErrorKind::TimedOut) {
+            return Some(AppError::new(
+                StatusCode::REQUEST_TIMEOUT,
+                "request_timeout",
+                "request body timed out",
+            ));
         }
         cause = source.source();
     }
-    false
+    None
 }
 
 pub(crate) struct JsonBody(pub(crate) Value);
@@ -230,18 +256,19 @@ impl<S: Send + Sync> axum::extract::FromRequest<S> for JsonBody {
                 format!("body exceeds {limit} bytes"),
             ));
         }
-        let stream = request.into_body().into_data_stream().map(|chunk| {
-            chunk.map_err(|error| {
-                if is_body_limit(&error) {
-                    return ReadError::Limit(limit);
-                }
-                ReadError::Transport(error.to_string())
-            })
-        });
+        let stream = request
+            .into_body()
+            .into_data_stream()
+            .map(|chunk| chunk.map_err(ReadError::Incoming));
         json::read_request_json(stream, payload, limit, content_length)
             .await
             .map(Self)
             .map_err(|error| {
+                if let ReadError::Incoming(source) = &error
+                    && let Some(failure) = body_failure(source)
+                {
+                    return failure;
+                }
                 let (status, code) = match error {
                     ReadError::Limit(_) | ReadError::JsonLimit { .. } => {
                         (StatusCode::PAYLOAD_TOO_LARGE, "request_too_large")

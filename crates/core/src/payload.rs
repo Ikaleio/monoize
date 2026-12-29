@@ -26,8 +26,8 @@ pub(crate) use snapshot::Snapshot;
 pub use spool::Spool;
 pub(crate) use spool::{SpoolWriter, publish_disk_usage, spill_cold};
 pub(crate) use stream::{
-    JsonBody, file_stream, http_limit, is_body_limit, json_response, json_stream, large_route,
-    read_utf8_chunks,
+    JsonBody, body_failure, file_stream, http_limit, ingress_busy, json_response, json_stream,
+    large_route, read_utf8_chunks,
 };
 pub use stream::{rewrite_large, spool_utf8};
 

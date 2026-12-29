@@ -12,18 +12,10 @@ use std::io::{self, Write};
 /// Keeps the requests of a session on one provider of OpenRouter. No other upstream reads it.
 const SESSION_ID: &str = "x-session-id";
 
-// These select the account that owns the credential. A channel may still
-// specify its own selectors explicitly, after the client headers are merged.
+// A Referer may contain a path credential. Explicit templates are applied
+// separately after these defaults and wildcard rules.
 pub(super) fn may_forward(name: &str, forward_client_key: bool) -> bool {
-    forward_client_key
-        || !matches!(
-            name,
-            "chatgpt-account-id"
-                | "x-openai-fedramp"
-                | "anthropic-workspace-id"
-                | "openai-organization"
-                | "openai-project"
-        )
+    name != "referer" && (forward_client_key || !crate::upstream::is_account_header(name))
 }
 
 // Only protocol metadata belongs here. Authentication, content framing and
