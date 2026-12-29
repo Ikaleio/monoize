@@ -49,25 +49,31 @@ impl Exchange {
         let usage = meter.usage.as_ref();
         self.record
             .channel(&call.auth, call.log_context(), attempt, usage);
-        mark_channel_success(&call.state, attempt).await;
-        refresh_channel_affinity(&call.state, attempt).await;
         if let Some(turn) = &arrival.turn {
             arrival.continuation.dispatch = turn.dispatch();
         }
-        arrival.end_recording(None);
-        let stored = arrival.continuation.stored.take();
-        if let Some(stored) = stored.filter(|_| is_stored(&response.end.status)) {
-            stored.record(&response.head.id, response.output.clone());
-        }
+        let stored = arrival
+            .continuation
+            .stored
+            .take()
+            .filter(|_| is_stored(&response.end.status))
+            .map(|stored| (stored, response.head.id.clone(), response.output.clone()));
         let mut history = self.history.take();
         let written = call.write_whole(attempt, &mut arrival, response, history.as_mut());
         let body = match written.await {
             Ok(body) => body,
             Err(error) => {
+                arrival.end_recording(Some(capture::describe(&error)));
                 self.end(Some(attempt), &error);
                 return Err(error);
             }
         };
+        arrival.end_recording(None);
+        mark_channel_success(&call.state, attempt).await;
+        refresh_channel_affinity(&call.state, attempt).await;
+        if let Some((stored, id, output)) = stored {
+            stored.record(&id, output);
+        }
         let written = Written {
             answered_by: arrival.answered_by(&meter),
             dispatch: arrival.continuation.dispatch,
@@ -121,7 +127,10 @@ impl Call {
             history.set_channel(scope);
         }
         let response = if self.needs_checkpoint(attempt) {
-            arrival.shaper.checkpoint(response, history).await?
+            arrival
+                .shaper
+                .checkpoint(response, history, &attempt.upstream_model)
+                .await?
         } else {
             let mut response = arrival.shaper.response(response).await?;
             if let Some(history) = history {

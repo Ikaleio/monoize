@@ -31,18 +31,19 @@ impl Exchange {
         // The stream can last for an hour, and the conversation can be large.
         drop(request);
         let tried = attempts.tried_providers;
+        let checkpoint = call.needs_checkpoint(&attempt);
         if !arrival.is_local {
             let has_answered = !opened.reader.meter().is_cut;
             call.note_answer(&attempt, &mut arrival, &opened.reader, record.as_ref());
-            if has_answered {
+            if has_answered && !checkpoint {
                 mark_channel_success(&call.state, &attempt).await;
             }
         }
         let is_local = arrival.is_local;
         let Opened { held, mut reader } = opened;
         let mut delivery = call.delivery(&attempt, &mut arrival, history, &tx, record.as_ref());
-        let result = if call.needs_checkpoint(&attempt) {
-            Box::pin(delivery.checkpoint(held, &mut reader)).await
+        let result = if checkpoint {
+            Box::pin(delivery.checkpoint(held, &mut reader, &attempt.upstream_model)).await
         } else {
             Box::pin(delivery.run(held, &mut reader)).await
         };
@@ -52,6 +53,9 @@ impl Exchange {
         if is_local {
             record.cancel();
             return;
+        }
+        if checkpoint && result.is_ok() && meter.failure().is_none() && !meter.is_cut {
+            mark_channel_success(&call.state, &attempt).await;
         }
         let is_interrupted =
             meter.ending.is_none() && result.as_ref().is_err_and(errors::is_interruption);
@@ -203,6 +207,7 @@ impl Delivery<'_> {
         &mut self,
         held: Vec<Vec<StreamEvent>>,
         reader: &mut EventReader,
+        model: &str,
     ) -> AppResult<()> {
         // A relay can itself have picked a native Responses upstream. Keep its original frames.
         let native = held.iter().flatten().any(|event| {
@@ -223,8 +228,15 @@ impl Delivery<'_> {
         };
         let response = self
             .shaper
-            .checkpoint(response, self.history.as_mut())
+            .checkpoint(response, self.history.as_mut(), model)
             .await?;
+        if self.stored.is_some() {
+            self.answer = Answer {
+                id: response.head.id.clone(),
+                status: Some(response.end.status.clone()),
+                output: response.output.clone(),
+            };
+        }
         for events in urp::codec::stream::replay(response) {
             for frame in self.encoder.push(events) {
                 self.send(frame).await?;

@@ -33,6 +33,7 @@ pub use encode::encode_request;
 pub use error::{decode_error, encode_error};
 pub(super) use events::is_sound;
 pub use items::read_items;
+pub(crate) use request::compaction_trigger;
 pub use request::decode_request;
 pub use response::{decode_response, encode_response};
 pub use stream_decode::StreamDecoder;

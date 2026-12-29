@@ -180,18 +180,31 @@ impl HistoryContext {
         let input = &incoming.request.input;
         // A client that sends the answers back keeps the conversation itself and does not ask for
         // them by id, unless it wants them stored.
+        let replaces = matches!(
+            incoming.request.compaction,
+            Some(crate::urp::Compact::Now { .. })
+        );
         let keeps_itself = !turn.store
             && turn.previous_id.is_none()
             && input.iter().any(|node| node.role == Role::Assistant);
+        // The checkpoint itself is the next input, not an addition to the original conversation.
+        // This also applies to native streams, whose frames pass through without buffering.
+        let asked = if turn.scope.is_empty() || keeps_itself {
+            None
+        } else if replaces {
+            Some(Transcript::default())
+        } else {
+            Some(Transcript {
+                messages: input.messages.clone(),
+                nodes: input.nodes[input.instructions()..].to_vec(),
+            })
+        };
         Some(Self {
             cache: state.response_history.clone(),
             id: turn.id.clone(),
             scope: turn.scope.clone(),
-            previous_id: turn.previous_id.clone(),
-            asked: (!turn.scope.is_empty() && !keeps_itself).then(|| Transcript {
-                messages: input.messages.clone(),
-                nodes: input.nodes[input.instructions()..].to_vec(),
-            }),
+            previous_id: turn.previous_id.clone().filter(|_| !replaces),
+            asked,
             input: None,
             channel: None,
             ws_turn: ws_turn.map(|turn| turn.state.clone()),
@@ -244,15 +257,6 @@ impl HistoryContext {
                 _ => {}
             }
         }
-    }
-
-    /// The checkpoint replaces the input, also when the client continues by response id.
-    pub(super) fn checkpoint(&mut self, response: &mut Response) {
-        if let Some(asked) = &mut self.asked {
-            *asked = Transcript::default();
-            self.previous_id = None;
-        }
-        self.response(response);
     }
 
     /// Handles a complete answer, as the client is going to get it.

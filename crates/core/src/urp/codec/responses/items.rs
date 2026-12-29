@@ -105,11 +105,14 @@ fn agent(reader: &mut Reader) -> Option<String> {
         .flatten()
 }
 
-fn read_node(name: &str, object: Object, role: Role, side: Side) -> Node {
+fn read_node(name: &str, mut object: Object, role: Role, side: Side) -> Node {
     if side == Side::Input
-        && name == "compaction"
+        && matches!(
+            name,
+            "compaction" | "compaction_summary" | "context_compaction"
+        )
         && let Some(node) = object
-            .get("encrypted_content")
+            .get_mut("encrypted_content")
             .and_then(super::compaction::restore)
     {
         return node;

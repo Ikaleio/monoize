@@ -295,11 +295,11 @@ impl Exchange {
 impl Call {
     fn needs_checkpoint(&self, attempt: &MonoizeAttempt) -> bool {
         self.client == DownstreamProtocol::Responses
-            && match self.controls.compaction {
-                Some(urp::Compact::Window) => true,
-                Some(urp::Compact::Now { .. }) => attempt.provider_type != ProviderType::Responses,
-                _ => false,
-            }
+            && attempt.provider_type != ProviderType::Responses
+            && matches!(
+                self.controls.compaction,
+                Some(urp::Compact::Now { .. } | urp::Compact::Window)
+            )
     }
 
     fn note_failure(&self) {

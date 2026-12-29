@@ -311,6 +311,9 @@ impl Writer<'_> {
             Role::System | Role::Developer => {
                 // Moving a later instruction into systemInstruction would change every earlier
                 // turn and invalidate the cached prefix. Only the initial instructions belong there.
+                if matches!(node.kind, Kind::Empty) {
+                    return Ok(());
+                }
                 let Kind::Text(text) = &node.kind else {
                     return Err(unsupported("non-text instructions in the middle"));
                 };

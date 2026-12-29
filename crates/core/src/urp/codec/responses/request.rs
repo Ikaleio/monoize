@@ -120,6 +120,11 @@ fn close_loose(loose: &mut Vec<Node>, transcript: &mut Transcript) {
     }
 }
 
+pub(crate) fn compaction_trigger(item: &Value) -> bool {
+    item.as_object()
+        .is_some_and(|item| item.len() == 1 && type_of(item) == TRIGGER)
+}
+
 fn input(reader: &mut Reader, request: &mut Request) -> Result<(), Malformed> {
     if matches!(
         reader.peek("input"),
@@ -140,11 +145,7 @@ fn input(reader: &mut Reader, request: &mut Request) -> Result<(), Malformed> {
                 return Ok(((), Spelling::Plain));
             }
         };
-        let trigger = |item: &Value| {
-            item.as_object()
-                .is_some_and(|item| item.len() == 1 && type_of(item) == TRIGGER)
-        };
-        if list.pop_if(|last| trigger(last)).is_some() {
+        if list.pop_if(|last| compaction_trigger(last)).is_some() {
             *compaction = Some(Compact::Now { instructions: None });
         }
         for item in list {

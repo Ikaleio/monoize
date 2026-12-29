@@ -212,6 +212,8 @@ fn drop_state_of_others(
         }
         follows_dropped = false;
         let parts = match &node.kind {
+            // A signed Messages checkpoint is indivisible, including across model changes.
+            Kind::Compaction(_) => return true,
             Kind::ToolResult(result) => result.output.as_slice(),
             _ => &[],
         };

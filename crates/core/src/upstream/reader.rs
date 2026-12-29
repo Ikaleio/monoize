@@ -278,12 +278,20 @@ impl Meter {
                     delta: Delta::Reasoning { text, .. } | Delta::Arguments { text },
                     ..
                 } => self.other_bytes += payload::text_len(text) as u64,
-                EventKind::NodeDone { node, .. } => self.billed.extend(billable(node)),
+                EventKind::NodeDone { node, .. } => {
+                    self.count_summary(node);
+                    self.billed.extend(billable(node));
+                }
                 EventKind::Usage { usage } => self.report(usage),
                 EventKind::Done { output, end, .. } => {
                     self.billed = output
                         .iter()
-                        .filter_map(|entry| billable(&entry.node))
+                        .filter_map(|entry| {
+                            if entry.index.is_none() {
+                                self.count_summary(&entry.node);
+                            }
+                            billable(&entry.node)
+                        })
                         .collect();
                     if let Some(usage) = &end.usage {
                         self.report(usage);
@@ -310,6 +318,19 @@ impl Meter {
             self.is_counted = self.first_token_ms.is_some() && output > Some(0);
         } else if has_output {
             self.is_counted = false;
+        }
+    }
+
+    // A summary delta replaces, rather than appends to, a block. Count its final contents
+    // once, whether it arrived in the start frame or in deltas. Both forms are output.
+    fn count_summary(&mut self, node: &Node) {
+        if let Kind::Compaction(block) = &node.kind {
+            if let Some(text) = &block.summary {
+                self.text_bytes += payload::text_len(text) as u64;
+            }
+            if let Some(state) = &block.sealed {
+                self.text_bytes += payload::text_len(&state.value) as u64;
+            }
         }
     }
 
@@ -532,10 +553,12 @@ fn is_token(kind: &EventKind) -> bool {
         EventKind::NodeStart { node, .. } => match &node.kind {
             Kind::ToolCall(_) | Kind::BuiltinCall(_) => true,
             Kind::Reasoning(reasoning) => reasoning.sealed.is_some(),
+            Kind::Compaction(block) => block.has_content(),
             _ => false,
         },
         EventKind::NodeDelta { delta, .. } => match delta {
             Delta::Text { text, .. }
+            | Delta::Summary { text }
             | Delta::Reasoning { text, .. }
             | Delta::Arguments { text }
             | Delta::Transcript { text } => !text.is_empty(),
@@ -543,7 +566,6 @@ fn is_token(kind: &EventKind) -> bool {
             Delta::ReasoningPartDone { .. }
             | Delta::Signature { .. }
             | Delta::Generated { .. }
-            | Delta::Summary { .. }
             | Delta::Opaque { .. } => false,
         },
         EventKind::NodeDone { node, .. } => holds_token(node),
@@ -554,6 +576,7 @@ fn is_token(kind: &EventKind) -> bool {
 
 fn holds_token(node: &Node) -> bool {
     match &node.kind {
+        Kind::Compaction(block) => block.has_content(),
         Kind::Text(text) => !text.text.is_empty(),
         Kind::Refusal(refusal) => !refusal.text.is_empty(),
         Kind::Reasoning(Reasoning {
@@ -567,10 +590,6 @@ fn holds_token(node: &Node) -> bool {
         }
         Kind::Media(_) | Kind::ToolCall(_) | Kind::BuiltinCall(_) => true,
         Kind::Opaque(opaque) => opaque.name.ends_with("_call"),
-        Kind::ToolResult(_)
-        | Kind::BuiltinResult(_)
-        | Kind::ConfigUpdate(_)
-        | Kind::Compaction(_)
-        | Kind::Empty => false,
+        Kind::ToolResult(_) | Kind::BuiltinResult(_) | Kind::ConfigUpdate(_) | Kind::Empty => false,
     }
 }

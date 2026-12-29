@@ -110,13 +110,25 @@ pub(super) async fn run_turn(
         downstream_stream_id: key.clone(),
         preserve_connection: Some(conn.preserve_connection.clone()),
     };
+    let checkpoint = !prepared.warmup
+        && prepared
+            .request
+            .get("input")
+            .and_then(Value::as_array)
+            .and_then(|input| input.last())
+            .is_some_and(urp::codec::responses::compaction_trigger);
     let mut turn = RegisteredTurn {
         conn,
         key,
         lane,
         public_id: handle,
         state,
-        input_bytes: prepared.history.logical_bytes(),
+        checkpoint,
+        input_bytes: if checkpoint {
+            0
+        } else {
+            prepared.history.logical_bytes()
+        },
     };
 
     let mut outcome = turn
@@ -224,6 +236,7 @@ struct RegisteredTurn<'a> {
     lane: &'a Arc<ResponsesWsLane>,
     public_id: String,
     state: Arc<ResponsesWsTurnState>,
+    checkpoint: bool,
     input_bytes: usize,
 }
 
@@ -257,7 +270,11 @@ impl RegisteredTurn<'_> {
             public_id: self.public_id.clone(),
             control,
             state: self.state.clone(),
-            input_items: prepared.history.items,
+            input_items: if self.checkpoint {
+                0
+            } else {
+                prepared.history.items
+            },
             oversized: prepared.oversized,
             input_bytes: self.input_bytes,
         };
@@ -357,8 +374,15 @@ impl RegisteredTurn<'_> {
             }
             return None;
         }
-        let mut history = prepared.history;
-        if !history.literal
+        // Discard the trigger as well as the old transcript and its decoded prefix. The next
+        // turn can continue solely by id, without resending the checkpoint.
+        let mut history = if self.checkpoint {
+            ItemHistory::default()
+        } else {
+            prepared.history
+        };
+        if !self.checkpoint
+            && !history.literal
             && let Some(slot) = prepared.decoded_history
             && let Ok(mut slot) = slot.lock()
             && let Some(decoded) = slot.take()
@@ -367,11 +391,14 @@ impl RegisteredTurn<'_> {
         }
         let output_file_ids = std::mem::take(&mut outcome.output.file_ids);
         let mut files_bound = true;
-        if !prepared.incoming_file_ids.is_empty() || !output_file_ids.is_empty() {
+        if (!self.checkpoint && !prepared.incoming_file_ids.is_empty())
+            || !output_file_ids.is_empty()
+        {
             files_bound = match self.state.file_scope() {
                 Some(channel) => prepared
                     .incoming_file_ids
                     .into_iter()
+                    .filter(|_| !self.checkpoint)
                     .chain(output_file_ids)
                     .all(|id| bind_file(&mut history.file_scopes, id, &channel).is_ok()),
                 None => self.state.local_warmup() && output_file_ids.is_empty(),

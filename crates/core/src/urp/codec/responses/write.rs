@@ -252,7 +252,17 @@ impl ItemWriter<'_> {
             sealed,
             tool_changes: _,
         } = compaction;
-        let state = sealed.and_then(|sealed| self.receiver.seal(sealed));
+        let state = match (self.receiver, sealed) {
+            (Receiver::Client(model), Some(state)) if native && seal::enveloped(&state.value) => {
+                let mut relay = Object::new();
+                relay.put("encrypted_content", state.value);
+                let value =
+                    seal::checkpoint(Value::Object(relay), model.unwrap_or_default(), ORIGIN)
+                        .map_err(|_| unsupported("an encrypted summary"))?;
+                Some(value)
+            }
+            (_, sealed) => sealed.and_then(|sealed| self.receiver.seal(sealed)),
+        };
         if !native && state.is_none() {
             let Some(summary) = summary else {
                 return Err(unsupported("an encrypted summary"));

@@ -76,13 +76,14 @@ impl Shaper {
         &mut self,
         response: Response,
         history: Option<&mut responses_history::HistoryContext>,
+        model: &str,
     ) -> AppResult<Response> {
         let mut response = self.response(response).await?;
-        urp::codec::responses::checkpoint(&mut response)?;
+        urp::codec::responses::checkpoint(&mut response, model)?;
         if let Some(history) = history {
-            history.checkpoint(&mut response);
+            history.response(&mut response);
         }
-        urp::codec::responses::seal_checkpoint(&mut response)?;
+        urp::codec::responses::seal_checkpoint(&mut response, model)?;
         Ok(response)
     }
 

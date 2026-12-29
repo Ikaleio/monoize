@@ -19,24 +19,19 @@ fn failed() -> AppError {
 }
 
 /// Reduces a foreign answer to one typed checkpoint. Native windows retain their other items.
-pub(crate) fn checkpoint(response: &mut Response) -> AppResult<()> {
+pub(crate) fn checkpoint(response: &mut Response, model: &str) -> AppResult<()> {
     let end = &mut response.end;
     let native = response.head.native.as_ref().map(|n| n.origin());
+    if native == Some(ORIGIN) {
+        // A URP relay can have selected the native protocol. The client judges its answer.
+        return Ok(());
+    }
     let normal = end.status == Status::Completed && matches!(end.finish, Some(FinishReason::Stop));
     if end.error.is_some() || end.retracted {
         return Err(failed());
     }
-    if native == Some(ORIGIN) {
-        let has_checkpoint = response
-            .output
-            .iter()
-            .any(|node| matches!(&node.kind, Kind::Compaction(block) if block.has_content()));
-        // A retained call is part of the replacement history, not a new request to run a tool.
-        return (end.status == Status::Completed && has_checkpoint)
-            .then_some(())
-            .ok_or_else(failed);
-    }
     let mut nodes = std::mem::take(&mut response.output.nodes);
+    nodes.retain(|node| !matches!(node.kind, Kind::Reasoning(_) | Kind::Empty));
     let node = if native == Some(Protocol::Messages) {
         if !(normal || end.finish == Some(FinishReason::Compaction)) || nodes.len() != 1 {
             return Err(failed());
@@ -45,7 +40,7 @@ pub(crate) fn checkpoint(response: &mut Response) -> AppResult<()> {
         if !matches!(&node.kind, Kind::Compaction(block) if block.has_content()) {
             return Err(failed());
         }
-        signed(node, &response.head.model)
+        signed(node, model)
     } else {
         if !normal {
             return Err(failed());
@@ -53,7 +48,6 @@ pub(crate) fn checkpoint(response: &mut Response) -> AppResult<()> {
         let mut summary = String::new();
         for node in nodes {
             match node.into_inner().kind {
-                Kind::Reasoning(_) | Kind::Empty => {}
                 Kind::Text(text) if summary.is_empty() => summary = text.text,
                 Kind::Text(text) => summary.push_str(&text.text),
                 _ => return Err(failed()),
@@ -79,7 +73,7 @@ fn compact(block: Compaction) -> Node {
 }
 
 /// Wrap just once, after history has seen the typed answer and before a stream repeats the item.
-pub(crate) fn seal_checkpoint(response: &mut Response) -> AppResult<()> {
+pub(crate) fn seal_checkpoint(response: &mut Response, model: &str) -> AppResult<()> {
     if response
         .head
         .native
@@ -101,7 +95,7 @@ pub(crate) fn seal_checkpoint(response: &mut Response) -> AppResult<()> {
         // The gateway, not the model that wrote the text, issued the portable checkpoint.
         (ORIGIN, Value::String(block.summary.ok_or_else(failed)?))
     };
-    let state = seal::checkpoint(payload, &response.head.model, origin).map_err(|_| failed())?;
+    let state = seal::checkpoint(payload, model, origin).map_err(|_| failed())?;
     let node = compact(Compaction {
         sealed: Some(Sealed::new(ORIGIN, state)),
         ..Compaction::default()
@@ -122,17 +116,30 @@ fn signed(mut node: Node, model: &str) -> Node {
     node
 }
 
-pub(super) fn restore(value: &Value) -> Option<Node> {
-    match seal::open_checkpoint(value)? {
-        (Protocol::Messages, model, value)
+pub(super) fn restore(value: &mut Value) -> Option<Node> {
+    if !seal::enveloped(value.as_str()?) {
+        return None;
+    }
+    match seal::open_checkpoint(value) {
+        Some((Protocol::Messages, model, value))
             if value.get("type").is_some_and(|v| v == "compaction") =>
         {
             Some(signed(messages::read_checkpoint(value), &model))
         }
-        (ORIGIN, _, Value::String(summary)) => Some(compact(Compaction {
+        Some((ORIGIN, _, Value::String(summary))) => Some(compact(Compaction {
             summary: Some(summary),
             ..Compaction::default()
         })),
+        Some((ORIGIN, _, Value::Object(mut relay))) => {
+            // The next gateway owns these bytes. Keep the item's id and native layout, but
+            // never open the inner envelope here, even if it contains a portable summary.
+            *value = relay.shift_remove("encrypted_content").unwrap_or_default();
+            if value.as_str().is_some_and(seal::enveloped) {
+                return None;
+            }
+            Some(compact(Compaction::default()))
+        }
+        // A damaged or wrong-kind envelope is never usable as a native summary.
         _ => Some(compact(Compaction::default())),
     }
 }

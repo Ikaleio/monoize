@@ -13,7 +13,11 @@ fn returned(state: &Sealed) -> Option<Option<Sealed>> {
 fn restore(node: &mut Shared<Node>, losses: &mut Losses) -> bool {
     let state = match &node.kind {
         Kind::Reasoning(thought) => thought.sealed.as_ref(),
-        Kind::Compaction(block) => block.sealed.as_ref(),
+        // Responses checkpoints have their own envelope kind. Opening a reasoning signature
+        // in its place would silently discard conversation history.
+        Kind::Compaction(block) if node.layout(Protocol::Responses).is_none() => {
+            block.sealed.as_ref()
+        }
         _ => None,
     };
     if let Some(state) = state.and_then(returned) {

@@ -61,8 +61,7 @@ fn read_legacy(text: &str) -> Option<Sealed> {
     })
 }
 
-/// Not an envelope, or an envelope that either opened or is damaged.
-fn open(text: &str) -> Option<Option<Sealed>> {
+fn marker(text: &str) -> Option<&'static str> {
     let mut buffer = [0; wire::MARKER.len()];
     let prefix = if payload::has_large_text(text) {
         let mut reader = payload::text_reader(text).ok()?;
@@ -72,12 +71,24 @@ fn open(text: &str) -> Option<Option<Sealed>> {
         text.as_bytes()
     };
     if prefix.starts_with(wire::MARKER.as_bytes()) {
-        Some(wire::read(text))
+        Some(wire::MARKER)
     } else if prefix.starts_with(PREFIX.as_bytes()) {
-        Some(read_legacy(text))
+        Some(PREFIX)
     } else {
         None
     }
+}
+
+pub(super) fn enveloped(text: &str) -> bool {
+    marker(text).is_some()
+}
+
+/// Not an envelope, or an envelope that either opened or is damaged.
+fn open(text: &str) -> Option<Option<Sealed>> {
+    marker(text).map(|prefix| match prefix {
+        PREFIX => read_legacy(text),
+        _ => wire::read(text),
+    })
 }
 
 pub(super) use wire::checkpoint::{checkpoint, open_checkpoint};
