@@ -1,8 +1,10 @@
 /* eslint-disable react-refresh/only-export-components */
 import React, { createContext, useContext, useEffect, useState } from "react";
 import { mutate as globalMutate } from "swr";
+import * as features from "@/features";
 import { api, subscribeDashboardUnauthorized } from "@/lib/api";
 import type { User } from "@/lib/api";
+import { LOCAL_USER } from "@/lib/local-user";
 import { signInWithPasskey } from "@/lib/passkeys";
 import { clearAuthenticatedCache, SWR_KEYS, useCurrentUser } from "@/lib/swr";
 
@@ -31,8 +33,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     isPaused: () => !sessionActive,
     refreshInterval: USER_REFRESH_INTERVAL_MS,
   });
-  const user = sessionActive ? (data ?? null) : null;
-  const loading = sessionActive && data === undefined && !error;
+  const sessionUser = sessionActive ? (data ?? null) : null;
+  const user = features.accounts ? sessionUser : LOCAL_USER;
+  const loading = features.accounts && sessionActive && data === undefined && !error;
 
   useEffect(() => {
     return subscribeDashboardUnauthorized(() => {

@@ -7,7 +7,14 @@
  * change list always match what the page renders. Entry ids are linked from other pages
  * through `?setting=<id>` and MUST NOT be renamed.
  */
-export const SETTINGS_CATEGORIES = [
+import * as features from "@/features";
+
+const ALL_CATEGORIES = [
+  {
+    id: "app",
+    titleKey: "settings.categoryApp",
+    descriptionKey: "settings.categoryAppDescription",
+  },
   {
     id: "site",
     titleKey: "settings.categorySite",
@@ -40,17 +47,15 @@ export const SETTINGS_CATEGORIES = [
   },
   {
     id: "privacy",
-    titleKey: "settings.categoryPrivacy",
+    titleKey: features.capture
+      ? "settings.categoryPrivacy"
+      : "settings.categoryPrivacyOnly",
     descriptionKey: "settings.categoryPrivacyDescription",
   },
 ] as const;
 
-export type SettingsCategory = (typeof SETTINGS_CATEGORIES)[number];
+export type SettingsCategory = (typeof ALL_CATEGORIES)[number];
 export type SettingsCategoryId = SettingsCategory["id"];
-
-export const SETTINGS_CATEGORY_IDS = SETTINGS_CATEGORIES.map(
-  (category) => category.id,
-);
 
 /**
  * A row group renders its entries as rows on one `Card`; an editor group (`editor`)
@@ -64,6 +69,7 @@ export interface SettingsGroup {
 }
 
 export const SETTINGS_GROUPS = {
+  app: { category: "app" },
   site: { category: "site" },
   "site.dashboard": {
     category: "site",
@@ -149,7 +155,45 @@ export interface SettingEntry {
   fields: readonly string[];
 }
 
-export const SETTING_ENTRIES = [
+/** Settings of the window and its service. They are not part of `SystemSettings`. */
+const APP_ENTRIES = features.shell
+  ? ([
+      {
+        id: "app_language",
+        group: "app",
+        labelKey: "settings.language",
+        fields: [],
+      },
+      {
+        id: "app_theme",
+        group: "app",
+        labelKey: "settings.appearance",
+        fields: [],
+      },
+      {
+        id: "app_login",
+        group: "app",
+        labelKey: "settings.startAtLogin",
+        fields: [],
+      },
+      {
+        id: "app_listen",
+        group: "app",
+        labelKey: "settings.listenAddress",
+        descriptionKey: "settings.listenAddressDescription",
+        fields: ["listen"],
+      },
+      {
+        id: "app_config_file",
+        group: "app",
+        labelKey: "settings.configFile",
+        fields: [],
+      },
+    ] as const satisfies readonly SettingEntry[])
+  : [];
+
+const ALL_ENTRIES = [
+  ...APP_ENTRIES,
   {
     id: "site_name",
     group: "site",
@@ -500,7 +544,18 @@ export const SETTING_ENTRIES = [
   },
 ] as const satisfies readonly SettingEntry[];
 
-export type SettingEntryId = (typeof SETTING_ENTRIES)[number]["id"];
+export type SettingEntryId = (typeof ALL_ENTRIES)[number]["id"];
+
+/** The entries that this build has. A category without any is left out too. */
+export const SETTING_ENTRIES = ALL_ENTRIES.filter(
+  ({ id }) => features.settingEntries?.includes(id) ?? true,
+);
+export const SETTINGS_CATEGORIES = ALL_CATEGORIES.filter(({ id }) =>
+  SETTING_ENTRIES.some((entry) => categoryOfGroup(entry.group) === id),
+);
+export const SETTINGS_CATEGORY_IDS = SETTINGS_CATEGORIES.map(
+  (category) => category.id,
+);
 
 const ENTRY_BY_ID = new Map<string, SettingEntry>(
   SETTING_ENTRIES.map((entry) => [entry.id, entry]),

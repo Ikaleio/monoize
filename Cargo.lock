@@ -1457,6 +1457,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "doctest-file"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c2db04e74f0a9a93103b50e90b96024c9b2bdca8bce6a632ec71b88736d3d359"
+
+[[package]]
 name = "document-features"
 version = "0.2.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2458,6 +2464,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "interprocess"
+version = "2.4.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3224ab05fe77e9d2dc7bb73963d0f6fdcac2df6cbc2f40d4fae55920193a7e3b"
+dependencies = [
+ "doctest-file",
+ "futures-core",
+ "libc",
+ "recvmsg",
+ "tokio",
+ "widestring",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "ipnet"
 version = "2.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2995,6 +3016,7 @@ dependencies = [
  "hyper-util",
  "image",
  "include_dir",
+ "interprocess",
  "ipnet",
  "jiff 1.1.1",
  "jpegxl-rs",
@@ -3006,6 +3028,7 @@ dependencies = [
  "mimalloc",
  "mime",
  "mime_guess",
+ "monoize-control",
  "mozjpeg",
  "oxipng",
  "percent-encoding",
@@ -3043,10 +3066,18 @@ dependencies = [
  "uuid",
  "webauthn-rs",
  "webp",
+ "widestring",
  "winapi-util",
  "xxhash-rust",
  "yansi",
  "zstd",
+]
+
+[[package]]
+name = "monoize-control"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
@@ -3974,6 +4005,12 @@ dependencies = [
  "crossbeam-deque",
  "crossbeam-utils",
 ]
+
+[[package]]
+name = "recvmsg"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d3edd4d5d42c92f0a659926464d4cce56b562761267ecf0f469d85b7de384175"
 
 [[package]]
 name = "redox_syscall"
@@ -6017,6 +6054,12 @@ dependencies = [
  "objc2-system-configuration",
  "web-sys",
 ]
+
+[[package]]
+name = "widestring"
+version = "1.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72069c3113ab32ab29e5584db3c6ec55d416895e60715417b5b883a357c3e471"
 
 [[package]]
 name = "winapi"

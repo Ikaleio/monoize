@@ -467,7 +467,10 @@ async fn run(
 }
 
 fn run_lite_mode(run_args: monoize::lite::LiteRunArgs) -> Result<(), String> {
-    let log_guard = monoize::lite::init_lite_process(&run_args)?;
+    let _log_guard = monoize::lite::init_lite_process(&run_args)?;
+    if run_args.service {
+        return monoize::lite::run_service(run_args.config, serve_lite, shutdown_signal);
+    }
     let snapshot = monoize::lite::load_config(&run_args)?;
     let rt = snapshot
         .options
@@ -475,74 +478,35 @@ fn run_lite_mode(run_args: monoize::lite::LiteRunArgs) -> Result<(), String> {
         .workers
         .build()
         .map_err(|e| e.to_string())?;
-    rt.block_on(run_lite_server(run_args, log_guard, snapshot))
-        .map_err(|e| e.message.clone())
+    rt.block_on(monoize::lite::run_foreground(
+        run_args,
+        snapshot,
+        serve_lite,
+        shutdown_signal(Arc::new(AtomicBool::new(false))),
+    ))
 }
 
-async fn run_lite_server(
-    args: monoize::lite::LiteRunArgs,
-    log_guard: monoize::lite::FlushGuard,
-    snapshot: monoize::lite::CompiledLiteSnapshot,
-) -> Result<(), AppError> {
-    let prepared = monoize::lite::prepare_server(args, log_guard, snapshot).await?;
-    let mut socket = None;
-    let listener = bind_or_reuse_listener(&mut socket, &prepared.listen)?;
-    prepared.announce_startup();
-    let (stop, stopping) = tokio::sync::oneshot::channel::<()>();
-    let (ws_force_close, _) = tokio::sync::watch::channel(());
-    let http_window = shutdown_window("MONOIZE_SHUTDOWN_HTTP_DRAIN_SECS", 30);
-    let mut server = tokio::spawn(serve(
-        listener,
-        prepared.active_routes.clone(),
-        stopping,
-        ws_force_close.clone(),
-    ));
-    let shutdown = shutdown_signal(prepared.state.background_shutdown.clone());
-    tokio::pin!(shutdown);
-    let mut cleanup = tokio::time::interval(
-        monoize::image_transform_cache::ImageTransformCache::default_cleanup_interval(),
-    );
-    cleanup.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut stopped = None;
-    loop {
-        tokio::select! {
-            result = &mut server => {
-                stopped = Some(result);
-                break;
-            }
-            _ = &mut shutdown => break,
-            _ = cleanup.tick() => {
-                let cache = prepared.state.image_transform_cache.clone();
-                tokio::spawn(async move {
-                    if let Err(error) = cache.cleanup_expired().await {
-                        tracing::warn!(%error, "image cache cleanup failed");
-                    }
-                });
-            }
+fn serve_lite(
+    listener: TcpListener,
+    active: tokio::sync::watch::Receiver<axum::Router>,
+    stopping: tokio::sync::oneshot::Receiver<()>,
+    released: tokio::sync::oneshot::Sender<()>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let (ws_force_close, _) = tokio::sync::watch::channel(());
+        let http_window = shutdown_window("MONOIZE_SHUTDOWN_HTTP_DRAIN_SECS", 30);
+        let mut connections = serve(listener, active, stopping, ws_force_close.clone()).await;
+        let _ = released.send(());
+        let finish = async {
+            while connections.join_next().await.is_some() {}
+            ws_force_close.closed().await;
+        };
+        if tokio::time::timeout(http_window, finish).await.is_err() {
+            connections.shutdown().await;
+            ws_force_close.send_replace(());
+            ws_force_close.closed().await;
         }
-    }
-    prepared
-        .state
-        .background_shutdown
-        .store(true, Ordering::Release);
-    prepared.reload_task.abort();
-    let _ = stop.send(());
-    let mut connections = match stopped {
-        Some(Ok(set)) => set,
-        None => server.await.unwrap_or_default(),
-        Some(Err(_)) => tokio::task::JoinSet::new(),
-    };
-    let finish = async {
-        while connections.join_next().await.is_some() {}
-        ws_force_close.closed().await;
-    };
-    if tokio::time::timeout(http_window, finish).await.is_err() {
-        connections.shutdown().await;
-        ws_force_close.send_replace(());
-        ws_force_close.closed().await;
-    }
-    prepared.shutdown();
-    Ok(())
+    })
 }
 
 async fn serve(

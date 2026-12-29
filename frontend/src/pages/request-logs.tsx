@@ -1,3 +1,4 @@
+import * as features from '@/features'
 import { LogSearchBox } from './request-logs/log-search-box'
 import { IdentityFilters } from './request-logs/identity-filters'
 import { useFilterInput } from '@/hooks/use-filter-input'
@@ -44,11 +45,7 @@ import { PageWrapper, motion, transitions } from '@/components/ui/motion'
 import { PageHeader } from '@/components/ui/page-header'
 import { AnimatePresence } from 'framer-motion'
 import { DateRangePicker } from './request-logs/date-range-picker'
-import {
-	RELATIVE_TIME_RANGES,
-	relativeRangeStart,
-	type TimeRangeValue
-} from './request-logs/time-range'
+import { RELATIVE_TIME_RANGES, relativeRangeStart, type TimeRangeValue } from './request-logs/time-range'
 import { RequestLogsTable } from './request-logs/request-logs-table'
 import { bufferLiveLogs, formatCost, routeNames } from './request-logs/utils'
 
@@ -781,7 +778,7 @@ export function RequestLogsPage() {
 						</motion.span>
 					</Button>
 					<div className='ml-auto flex flex-wrap items-center gap-3 text-sm text-muted-foreground max-md:gap-2 max-md:text-xs'>
-						{showingSummary && (
+						{features.prices && showingSummary && (
 							<span className='font-medium text-foreground'>
 								{t('requestLogs.totalCost')}: {formatCost(summary.data?.total_charge_nano_usd)}
 							</span>
@@ -807,13 +804,13 @@ export function RequestLogsPage() {
 							className='-mx-1 overflow-hidden'
 						>
 							<div className='flex flex-wrap items-center gap-2 px-1 pb-1 pt-2 [&>button:focus-visible]:border-ring [&>button:focus-visible]:ring-[3px] [&>button:focus-visible]:ring-ring/50 [&>button:focus-visible]:ring-offset-0'>
-								<IdentityFilters
+								{features.apiKeys && <IdentityFilters
 									isAdmin={isAdmin}
 									username={urlUsername}
 									apiKeyId={urlApiKeyId}
 									keyName={urlApiKeyId ? visibleLogs.find(log => log.api_key?.id === urlApiKeyId)?.api_key?.name : undefined}
 									onChange={updateParams}
-								/>
+								/>}
 								<div className='flex min-h-9 min-w-0 max-w-full flex-wrap items-center gap-1 rounded-md border border-input bg-background px-2 focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50'>
 									{modelParts.map((part, index) => part.trim() && (
 										<button key={index} type='button' className='flex max-w-full items-center gap-1 rounded-md bg-muted px-2 text-sm focus-visible:ring-2 focus-visible:ring-ring'

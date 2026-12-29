@@ -1,3 +1,4 @@
+mod upstreams;
 use super::auth::{CompiledLiteInbound, LiteInboundConfig};
 use super::cli::LiteRunArgs;
 use super::profiles::{LitePolicy, LiteProfileConfig};
@@ -18,6 +19,8 @@ use serde::Deserialize;
 use std::collections::{BTreeMap, HashSet};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use upstreams::{LiteChannelConfig, exact_models};
+pub(super) use upstreams::{LiteUpstreamConfig, compile_providers, ordered_pairs};
 
 pub struct CompiledLiteSnapshot {
     pub listen: String,
@@ -83,8 +86,8 @@ pub(super) struct LiteConfig {
     metrics_path: Option<String>,
     mask_sensitive_info: Option<bool>,
     disconnect_mode: Option<DisconnectMode>,
-    inbound: LiteInboundConfig,
-    ssrf: LiteSsrfConfig,
+    pub inbound: LiteInboundConfig,
+    pub ssrf: LiteSsrfConfig,
     pub upstreams: Vec<LiteUpstreamConfig>,
     pub profiles: BTreeMap<String, LiteProfileConfig>,
     #[serde(flatten)]
@@ -93,14 +96,14 @@ pub(super) struct LiteConfig {
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct LiteSsrfConfig {
-    enabled: Option<bool>,
-    allowlist: Vec<String>,
+pub(super) struct LiteSsrfConfig {
+    pub enabled: Option<bool>,
+    pub allowlist: Vec<String>,
 }
 
 fn size<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<usize, D::Error> {
     #[derive(Deserialize)]
-    #[serde(untagged)]
+    #[serde(untagged, expecting = "expected a byte count or a size such as 512MiB")]
     enum Size {
         Bytes(usize),
         Text(String),
@@ -120,8 +123,64 @@ pub(super) fn read_config(path: &Path) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
 }
 
+// Serde buffers flattened fields and reports their enclosing table. Replay just
+// that table's fields against the flattened types to recover the original span.
+fn flattened_field(
+    item: &toml_edit::Item,
+    source: &str,
+    offset: usize,
+    reason: &str,
+) -> Option<usize> {
+    if let Some(tables) = item.as_array_of_tables() {
+        return (0..tables.len()).find_map(|i| flattened_field(&item[i], source, offset, reason));
+    }
+    let table = item.as_table_like()?;
+    let here = item.span().map_or(0, |r| r.start) == offset;
+    for (name, value) in table.iter() {
+        if let Some(found) = flattened_field(value, source, offset, reason) {
+            return Some(found);
+        }
+        if !here || !value.is_value() {
+            continue;
+        }
+        let start = table.key(name)?.span()?.start;
+        let field = &source[start..value.span()?.end];
+        let error = toml::from_str::<LiteChannelConfig>(field)
+            .err()
+            .filter(|e| e.message() == reason)
+            .or_else(|| {
+                toml::from_str::<LitePolicy>(field)
+                    .err()
+                    .filter(|e| e.message() == reason)
+            });
+        if let Some(e) = error {
+            return Some(start + e.span()?.start);
+        }
+    }
+    None
+}
+
+pub(super) fn toml_error(source: &str, offset: usize, message: &str) -> String {
+    // The source line and Serde's quoted actual value can both contain secrets.
+    let prefix = &source[..offset];
+    let line = prefix.bytes().filter(|b| *b == b'\n').count() + 1;
+    let column = prefix.rsplit('\n').next().unwrap().chars().count() + 1;
+    let reason = if let Some((issue, expected)) = message.rsplit_once(", expected ") {
+        let issue = issue.split(['"', '\'', '\x60']).next().unwrap().trim_end();
+        format!("{issue}, expected {expected}")
+    } else {
+        message
+            .split(['"', '\'', '\x60'])
+            .next()
+            .unwrap()
+            .trim_end()
+            .to_owned()
+    };
+    format!("invalid Lite TOML at {line}:{column}: {reason}")
+}
+
 impl LiteConfig {
-    fn resource_options(&self) -> Result<Options, String> {
+    pub(super) fn resource_options(&self) -> Result<Options, String> {
         let mut options = Options {
             storage: self.storage.clone().unwrap_or_else(|| "auto".into()),
             worker_threads: self.worker_threads,
@@ -149,48 +208,23 @@ impl LiteConfig {
         options.image_transform_max_pixels = self
             .image_transform_max_pixels
             .unwrap_or(options.image_transform_max_pixels);
-        for (value, setting) in [
-            (
-                self.responses_ws_prefix_index_max_bytes,
-                &mut options.responses_ws_prefix_index_max_bytes,
-            ),
-            (
-                self.response_history_max_bytes,
-                &mut options.response_history_max_bytes,
-            ),
-            (
-                self.responses_ws_shared_queue_max_bytes,
-                &mut options.responses_ws_shared_queue_max_bytes,
-            ),
-            (
-                self.image_transform_cache_max_bytes,
-                &mut options.image_transform_cache_max_bytes,
-            ),
-            (
-                self.payload_memory_threshold_bytes,
-                &mut options.payload_memory_threshold_bytes,
-            ),
-            (
-                self.payload_spool_max_bytes,
-                &mut options.payload_spool_max_bytes,
-            ),
-            (
-                self.responses_ws_message_max_bytes,
-                &mut options.responses_ws_message_max_bytes,
-            ),
-            (
-                self.image_transform_max_encoded_bytes,
-                &mut options.image_transform_max_encoded_bytes,
-            ),
-            (
-                self.image_transform_max_decoded_bytes,
-                &mut options.image_transform_max_decoded_bytes,
-            ),
-        ] {
-            if value > 0 {
-                *setting = value;
-            }
+        // Zero means use the server's default for these size limits.
+        macro_rules! apply_sizes {
+            ($($field:ident),+ $(,)?) => {$(
+                if self.$field != 0 {options.$field = self.$field;}
+            )+};
         }
+        apply_sizes!(
+            responses_ws_message_max_bytes,
+            responses_ws_prefix_index_max_bytes,
+            responses_ws_shared_queue_max_bytes,
+            image_transform_cache_max_bytes,
+            payload_memory_threshold_bytes,
+            payload_spool_max_bytes,
+            response_history_max_bytes,
+            image_transform_max_encoded_bytes,
+            image_transform_max_decoded_bytes,
+        );
         options.responses_ws_queue_max_bytes = options
             .responses_ws_queue_max_bytes
             .min(options.responses_ws_shared_queue_max_bytes)
@@ -206,18 +240,13 @@ impl LiteConfig {
     }
 
     pub fn parse(source: &str) -> Result<Self, String> {
-        toml::from_str(source).map_err(|error| {
-            // Do not print the TOML source line: it may contain credentials.
-            let offset = error.span().map_or(0, |span| span.start).min(source.len());
-            let prefix = &source[..offset];
-            let line = prefix.as_bytes().iter().filter(|&&b| b == b'\n').count() + 1;
-            let col = prefix
-                .rsplit_once('\n')
-                .map_or(prefix, |(_, tail)| tail)
-                .chars()
-                .count()
-                + 1;
-            format!("invalid Lite TOML at {line}:{col}: {}", error.message())
+        toml::from_str(source).map_err(|e: toml::de::Error| {
+            let offset = e.span().map_or(0, |s| s.start);
+            let offset = toml_edit::Document::parse(source)
+                .ok()
+                .and_then(|doc| flattened_field(doc.as_item(), source, offset, e.message()))
+                .unwrap_or(offset);
+            toml_error(source, offset, e.message())
         })
     }
 
@@ -234,8 +263,17 @@ impl LiteConfig {
         let options = self.resource_options()?;
         let active_profile = self.active_profile.clone();
         self.apply_profile()?;
-        let listen = self.listen.unwrap_or_else(|| "127.0.0.1:40550".into());
+        let listen = self.listen.unwrap_or_else(|| DEFAULT_LISTEN.into());
         let address: SocketAddr = listen.parse().map_err(|_| "listen must be an IP:port")?;
+        if self.upstreams.is_empty() && args.is_some() {
+            return Err("configure at least one [[upstreams]] entry".into());
+        }
+        let codex_model_ids = self.policy.codex_models.take().unwrap_or_else(|| {
+            exact_models(
+                &self.upstreams,
+                self.policy.advertise_models.as_deref().unwrap_or_default(),
+            )
+        });
         let providers = compile_providers(self.upstreams)?;
         let inbound = self.inbound.compile(address.ip(), &providers)?;
         let metrics_path = self.metrics_path.unwrap_or_else(|| "/metrics".into());
@@ -243,8 +281,8 @@ impl LiteConfig {
         let mut policy = self.policy;
         policy.validate()?;
         let runtime_config = MonoizeRuntimeConfig {
-            request_timeout_ms: self.request_timeout_ms.unwrap_or(300_000),
-            stream_idle_timeout_ms: self.stream_idle_timeout_ms.unwrap_or(120_000),
+            request_timeout_ms: self.request_timeout_ms.unwrap_or(DEFAULT_REQUEST_MS),
+            stream_idle_timeout_ms: self.stream_idle_timeout_ms.unwrap_or(DEFAULT_IDLE_MS),
             // Lite charges nobody, so nothing is gained by reading on for the exact usage.
             disconnect_mode: self.disconnect_mode.unwrap_or(DisconnectMode::Immediate),
             allow_free_when_unpriced: true,
@@ -262,7 +300,7 @@ impl LiteConfig {
             global_downstream_wire: policy.downstream_wire.unwrap_or_default(),
             global_capability_overrides: policy.capability_overrides,
             global_transforms: policy.transforms,
-            codex_model_ids: policy.codex_models.unwrap_or_default(),
+            codex_model_ids,
             ..Default::default()
         };
         let proxy_url = proxy_url(self.proxy_url)?;
@@ -289,6 +327,10 @@ impl LiteConfig {
         })
     }
 }
+
+pub(super) const DEFAULT_REQUEST_MS: u64 = 300_000;
+pub(super) const DEFAULT_IDLE_MS: u64 = 120_000;
+pub(super) const DEFAULT_LISTEN: &str = "127.0.0.1:40550";
 
 fn variable(name: &str, fallback: Option<&str>) -> Result<String, String> {
     if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
@@ -346,311 +388,4 @@ fn proxy_url(raw: Option<String>) -> Result<Option<String>, String> {
         crate::node_config::parse_channel_proxy_url(url).map_err(|e| format!("proxy_url {e}"))?;
     }
     Ok(proxy)
-}
-
-#[derive(Deserialize)]
-pub(super) struct LiteUpstreamConfig {
-    pub id: String,
-    name: Option<String>,
-    #[serde(default)]
-    media_policy: crate::media::MediaPolicy,
-    #[serde(default)]
-    capability_overrides: Vec<crate::urp::capabilities::ScopedCapabilityOverride>,
-    #[serde(default)]
-    transforms: Vec<crate::transforms::TransformRuleConfig>,
-    #[serde(default)]
-    forwarding: Forwarding,
-    request_timeout_ms: Option<u64>,
-    channels: Option<Vec<LiteChannelConfig>>,
-    #[serde(flatten)]
-    channel: LiteChannelConfig,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct LiteChannelConfig {
-    id: Option<String>,
-    name: Option<String>,
-    protocol: Option<String>,
-    base_url: Option<String>,
-    api_key: Option<String>,
-    api_key_env: Option<String>,
-    forward_client_key: Option<bool>,
-    models: Option<ModelSpec>,
-    proxy_url: Option<String>,
-    ip_version: Option<IpVersion>,
-    extra_headers: Option<BTreeMap<String, String>>,
-    responses: Option<ResponsesOptions>,
-    chat_dialect: Option<ChatDialect>,
-    websocket_supported: Option<bool>,
-    model_overrides: Option<Vec<ChannelModelOverride>>,
-    weight: Option<i32>,
-}
-
-#[derive(Clone, Deserialize)]
-#[serde(untagged)]
-enum ModelSpec {
-    Names(Vec<String>),
-    Mapping(toml::Table),
-}
-
-pub(super) fn ordered_pairs(
-    table: toml::Table,
-) -> impl Iterator<Item = Result<(String, String), String>> {
-    table.into_iter().map(|(pattern, value)| match value {
-        toml::Value::String(target) => Ok((pattern, target)),
-        _ => Err(format!("target for '{pattern}' must be a string")),
-    })
-}
-
-impl ModelSpec {
-    fn populate(self, channel: &mut MonoizeChannel) -> Result<(), String> {
-        let mut insert = |name: String, redirect| {
-            if name.trim().is_empty() {
-                return Err("model name must not be empty");
-            }
-            let entry = MonoizeModelEntry { redirect };
-            if name.contains(['*', '?']) {
-                channel.wildcard_models.push((name, entry));
-            } else {
-                channel.models.insert(name, entry);
-            }
-            Ok(())
-        };
-        match self {
-            Self::Names(names) => {
-                for name in names {
-                    insert(name, None)?;
-                }
-            }
-            Self::Mapping(table) => {
-                for entry in ordered_pairs(table) {
-                    let (name, target) = entry?;
-                    insert(name, (!target.is_empty()).then_some(target))?;
-                }
-            }
-        }
-        if !channel.has_any_models() {
-            return Err("models must not be empty".into());
-        }
-        Ok(())
-    }
-}
-
-fn protocol(raw: &str) -> Result<MonoizeProviderType, String> {
-    let name = match raw {
-        "chat" | "openai_chat" => "chat_completion",
-        "anthropic" => "messages",
-        "image" => "openai_image",
-        name => name,
-    };
-    MonoizeProviderType::from_str(name).ok_or_else(|| format!("unknown upstream protocol '{name}'"))
-}
-
-impl LiteChannelConfig {
-    fn inherit(&mut self, shared: &Self) {
-        self.base_url = self.base_url.take().or_else(|| shared.base_url.clone());
-        self.protocol = self.protocol.take().or_else(|| shared.protocol.clone());
-        self.models = self.models.take().or_else(|| shared.models.clone());
-        self.proxy_url = self.proxy_url.take().or_else(|| shared.proxy_url.clone());
-        self.ip_version = self.ip_version.or(shared.ip_version);
-        self.extra_headers = self
-            .extra_headers
-            .take()
-            .or_else(|| shared.extra_headers.clone());
-        self.model_overrides = self
-            .model_overrides
-            .take()
-            .or_else(|| shared.model_overrides.clone());
-        self.responses = self.responses.or(shared.responses);
-        self.chat_dialect = self.chat_dialect.or(shared.chat_dialect);
-        self.websocket_supported = self.websocket_supported.or(shared.websocket_supported);
-        self.weight = self.weight.or(shared.weight);
-        if self.api_key.is_none() && self.api_key_env.is_none() && self.forward_client_key.is_none()
-        {
-            self.api_key.clone_from(&shared.api_key);
-            self.api_key_env.clone_from(&shared.api_key_env);
-            self.forward_client_key = shared.forward_client_key;
-        }
-    }
-
-    fn compile(self, provider: &str, index: usize) -> Result<MonoizeChannel, String> {
-        let id = self
-            .id
-            .unwrap_or_else(|| format!("{provider}:{}", index + 1));
-        let name = self.name.unwrap_or_else(|| id.clone());
-        let provider_type = protocol(self.protocol.as_deref().unwrap_or("responses"))?;
-        let base_url = expand_env(self.base_url.ok_or("missing base_url")?)?;
-        let url = reqwest::Url::parse(&base_url).map_err(|e| format!("invalid base_url: {e}"))?;
-        if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
-            return Err("base_url must be an absolute http(s) URL".into());
-        }
-        let forward_client_key = self.forward_client_key.unwrap_or(false);
-        let api_key = credential(self.api_key, self.api_key_env)?;
-        if forward_client_key && api_key.is_some() {
-            return Err("forward_client_key cannot be combined with api_key or api_key_env".into());
-        }
-        let weight = self.weight.unwrap_or(1);
-        if weight < 0 {
-            return Err("weight must not be negative".into());
-        }
-        let mut extra_headers = self.extra_headers;
-        if let Some(headers) = &mut extra_headers {
-            for value in headers.values_mut() {
-                *value = expand_env(std::mem::take(value))?;
-            }
-            validate_channel_extra_headers(&name, headers)?;
-        }
-        let model_overrides = self.model_overrides.unwrap_or_default();
-        validate_channel_policies(index, provider_type, self.responses, &model_overrides)
-            .map_err(|(field, message)| format!("{field}: {message}"))?;
-        let chat_dialect = match (provider_type, self.chat_dialect) {
-            (MonoizeProviderType::ChatCompletion, dialect) => {
-                Some(dialect.unwrap_or(ChatDialect::Generic))
-            }
-            (_, None) => None,
-            _ => return Err("chat_dialect requires the chat protocol".into()),
-        };
-        let mut channel = MonoizeChannel {
-            id,
-            name,
-            provider_type,
-            base_url,
-            api_key: api_key.unwrap_or_default(),
-            weight,
-            enabled: true,
-            forward_client_key,
-            proxy_url: proxy_url(self.proxy_url)?,
-            ip_version: self.ip_version,
-            extra_headers,
-            responses: self.responses,
-            chat_dialect,
-            model_overrides,
-            websocket_supported: self.websocket_supported,
-            models: Default::default(),
-            wildcard_models: Vec::new(),
-            session_affinity_auto: None,
-            passive_failure_count_threshold_override: None,
-            passive_cooldown_seconds_override: None,
-            passive_window_seconds_override: None,
-            passive_rate_limit_cooldown_seconds_override: None,
-            honor_rate_limit_override: None,
-            active_probe_interval_seconds_override: None,
-            active_probe_success_threshold_override: None,
-            active_probe_model_override: None,
-            active_probe_stream_override: None,
-            affinity_enabled_override: None,
-            affinity_idle_ttl_seconds_override: None,
-            affinity_failback_mode_override: None,
-            affinity_failback_delay_seconds_override: None,
-            _healthy: None,
-            _last_success_at: None,
-            _health_status: None,
-            _unhealthy_models: None,
-            _next_recovery_at: None,
-        };
-        self.models
-            .unwrap_or_else(|| ModelSpec::Names(vec!["*".into()]))
-            .populate(&mut channel)?;
-        Ok(channel)
-    }
-}
-
-impl LiteUpstreamConfig {
-    fn compile(mut self, priority: i32) -> Result<MonoizeProvider, String> {
-        let mut discarded_wire = crate::urp::compat::wire::DownstreamWireOptions::default();
-        super::profiles::prepare_policy(
-            &mut self.transforms,
-            &mut self.media_policy,
-            &mut discarded_wire,
-            &mut self.capability_overrides,
-        )?;
-        if !discarded_wire.is_empty() {
-            return Err("downstream wire transforms are not allowed on [[upstreams]]".into());
-        }
-        validate_forwarding(&self.forwarding)?;
-        let has_output_media = self.media_policy.compress_output.is_some()
-            || self.media_policy.resolve_output_urls.is_some()
-            || self
-                .media_policy
-                .model_overrides
-                .iter()
-                .any(|o| o.compress_output.is_some() || o.resolve_output_urls.is_some());
-        if has_output_media {
-            return Err(
-                "output media policies (compress_output, resolve_output_urls) are not allowed on [[upstreams]]"
-                    .into(),
-            );
-        }
-        let channels = match self.channels {
-            None => vec![self.channel.compile(&self.id, 0)?],
-            Some(channels) => channels
-                .into_iter()
-                .enumerate()
-                .map(|(index, mut channel)| {
-                    channel.inherit(&self.channel);
-                    channel.compile(&self.id, index)
-                })
-                .collect::<Result<_, _>>()?,
-        };
-        if channels.is_empty() {
-            return Err("channels must not be empty".into());
-        }
-        let now = Timestamp::now();
-        Ok(MonoizeProvider {
-            name: self.name.unwrap_or_else(|| self.id.clone()),
-            id: self.id,
-            channels,
-            priority,
-            enabled: true,
-            group_ids: vec!["lite".into()],
-            max_retries: -1,
-            channel_max_retries: 0,
-            channel_retry_interval_ms: 0,
-            circuit_breaker_enabled: true,
-            per_model_circuit_break: false,
-            transforms: self.transforms,
-            media_policy: self.media_policy,
-            downstream_wire: Default::default(),
-            capability_overrides: self.capability_overrides,
-            honor_rate_limit_override: None,
-            active_probe_interval_seconds_override: None,
-            active_probe_success_threshold_override: None,
-            active_probe_model_override: None,
-            active_probe_stream_override: None,
-            request_timeout_ms_override: self.request_timeout_ms,
-            forwarding: self.forwarding,
-            allow_free_when_unpriced_override: None,
-            allow_free_when_missing_usage_override: None,
-            created_at: now,
-            updated_at: now,
-        })
-    }
-}
-
-fn compile_providers(upstreams: Vec<LiteUpstreamConfig>) -> Result<Vec<MonoizeProvider>, String> {
-    if upstreams.is_empty() {
-        return Err("configure at least one [[upstreams]] entry".into());
-    }
-    let mut providers = Vec::with_capacity(upstreams.len());
-    for (index, upstream) in upstreams.into_iter().enumerate() {
-        providers.push(
-            upstream
-                .compile(index as i32)
-                .map_err(|e| format!("upstreams[{index}]: {e}"))?,
-        );
-    }
-    let mut ids = HashSet::new();
-    let mut channels = HashSet::new();
-    for provider in &providers {
-        if provider.id.trim().is_empty() || !ids.insert(&provider.id) {
-            return Err(format!("empty or duplicate upstream id '{}'", provider.id));
-        }
-        for channel in &provider.channels {
-            if channel.id.trim().is_empty() || !channels.insert(&channel.id) {
-                return Err(format!("empty or duplicate channel id '{}'", channel.id));
-            }
-        }
-    }
-    Ok(providers)
 }

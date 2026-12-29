@@ -10,6 +10,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { AnimatePresence } from "framer-motion";
+import * as features from "@/features";
 import { GroupsBadge } from "@/components/GroupsBadge";
 import { motion } from "@/components/ui/motion";
 import { RowAction } from "@/components/ui/row-action";
@@ -24,12 +25,12 @@ import {
 import { useMediaQuery } from "@/hooks/use-media-query";
 import type { ModelMetadataRecord, MonoizeChannel, Provider } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { PROVIDER_COLUMNS } from "./columns";
 import { ProviderExpandedPanel } from "./ProviderExpandedPanel";
 import { ProviderProtocolTiles } from "./ProtocolBadges";
 import { effectiveChannelStatus } from "./shared";
 
-export const PROVIDER_LIST_COLUMNS =
-  "4.25rem minmax(0,1.9fr) minmax(0,0.85fr) 7.75rem 3.5rem 10rem";
+const ROW_GRID = `grid cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-3 py-2.5 transition-colors hover:bg-muted/30 md:gap-x-4 md:px-4 ${PROVIDER_COLUMNS}`;
 
 type ProviderCardProps = {
   provider: Provider;
@@ -239,7 +240,7 @@ function ProviderRowMainButton({
             // Trim font half-leading to cap-height / alphabetic baseline for optical centering;
             // py-1 -my-1 expands the overflow:hidden clip box so descenders and CJK strokes are not clipped.
             className={cn(
-              "truncate rounded-sm py-1 -my-1 text-left text-sm font-semibold tracking-tight hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [text-box:trim-both_cap_alphabetic]",
+              "truncate rounded-sm py-1 -my-1 text-left font-typed text-sm font-semibold tracking-tight hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [text-box:trim-both_cap_alphabetic]",
               !provider.enabled && "text-muted-foreground",
             )}
           >
@@ -367,8 +368,14 @@ function ProviderGroupsAndMobileTraffic({
   const hasTraffic =
     (provider.live_usage?.rpm ?? 0) > 0 || (provider.live_usage?.tpm ?? 0) > 0;
   return (
-    <div className="col-span-2 row-start-2 flex items-center justify-between gap-2 pl-6 md:col-span-1 md:row-start-auto md:justify-start md:pl-0">
-      {provider.group_ids.length > 0 ? (
+    <div
+      className={cn(
+        "col-span-2 row-start-2 flex items-center justify-between gap-2 pl-6 md:col-span-1 md:row-start-auto md:justify-start md:pl-0",
+        // The traffic has its own column from `md` up, so nothing would be left here.
+        !features.groups && "md:hidden",
+      )}
+    >
+      {!features.groups ? null : provider.group_ids.length > 0 ? (
         <GroupsBadge groupIds={provider.group_ids} />
       ) : (
         <span className="text-xs text-muted-foreground">—</span>
@@ -504,10 +511,7 @@ export function ProviderCard(props: ProviderCardProps) {
           onDrop(provider.id);
         }}
       >
-        <div
-          onClick={handleRowClick}
-          className="grid cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-3 py-2.5 transition-colors hover:bg-muted/30 md:grid-cols-[4.25rem_minmax(0,1.9fr)_minmax(0,0.85fr)_7.75rem_3.5rem_10rem] md:gap-x-4 md:px-4"
-        >
+        <div onClick={handleRowClick} className={ROW_GRID}>
           <ProviderPositionCell
             provider={provider}
             index={index}

@@ -1,5 +1,6 @@
 import { memo, useCallback, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode, type UIEvent } from 'react'
 import { ChevronDown } from 'lucide-react'
+import * as features from '@/features'
 import { cn } from '@/lib/utils'
 import { ModelBadge } from '@/components/ModelBadge'
 import { formatDateTime } from '@/lib/format-time'
@@ -38,7 +39,7 @@ const tableComponents = {
 		<table
 			{...props}
 			className='w-full table-auto text-xs'
-			style={{ minWidth: '60rem' }}
+			style={{ minWidth: features.apiKeys && features.prices ? '60rem' : '52rem' }}
 		/>
 	),
 	TableHead: (props: ComponentProps<'thead'>) => (
@@ -65,10 +66,12 @@ function RequestLogsTableHeader({ isAdmin, t }: Pick<RequestLogsTableProps, 'isA
 				{t('requestLogs.model')}
 				{isAdmin ? ` / ${t('requestLogs.channel')}` : null}
 			</th>
-			<th className='min-w-24 whitespace-nowrap px-2 py-1.5 text-left font-medium text-muted-foreground'>
-				{isAdmin ? `${t('requestLogs.username')} / ` : null}
-				{t('requestLogs.tokenName')}
-			</th>
+			{features.apiKeys && (
+				<th className='min-w-24 whitespace-nowrap px-2 py-1.5 text-left font-medium text-muted-foreground'>
+					{isAdmin ? `${t('requestLogs.username')} / ` : null}
+					{t('requestLogs.tokenName')}
+				</th>
+			)}
 			<th className='w-[10rem] text-left font-medium text-muted-foreground px-1 py-1.5 whitespace-nowrap'>
 				{t('requestLogs.duration')}
 			</th>
@@ -78,9 +81,11 @@ function RequestLogsTableHeader({ isAdmin, t }: Pick<RequestLogsTableProps, 'isA
 			<th className='min-w-24 whitespace-nowrap px-2 py-1.5 text-right font-medium text-muted-foreground'>
 				{t('requestLogs.output')}
 			</th>
-			<th className='min-w-[8.5rem] text-right font-medium text-muted-foreground px-2 py-1.5 whitespace-nowrap'>
-				{t('requestLogs.cost')}
-			</th>
+			{features.prices && (
+				<th className='min-w-[8.5rem] text-right font-medium text-muted-foreground px-2 py-1.5 whitespace-nowrap'>
+					{t('requestLogs.cost')}
+				</th>
+			)}
 			<th className='text-left font-medium text-muted-foreground pl-2 pr-2 py-1.5 whitespace-nowrap'>
 				{t('requestLogs.requestIp')}
 			</th>
@@ -119,7 +124,7 @@ const CompactLog = memo(function CompactLog({ log, t, showUsage, ...props }: Com
 					{status.label}
 				</span>
 				<span className='ml-auto flex items-center gap-1 text-sm font-medium max-[359px]:text-[13px]'>
-					{formatCost(log.billing?.charge_nano_usd)}
+					{features.prices && formatCost(log.billing?.charge_nano_usd)}
 					<ChevronDown className={expanded ? 'size-4 rotate-180' : 'size-4'} aria-hidden />
 				</span>
 			</button>

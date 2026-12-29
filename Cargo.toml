@@ -10,6 +10,7 @@ unsafe_code = "forbid"
 unexpected_cfgs = { level = "allow", check-cfg = ['cfg(embed_frontend)'] }
 
 [dependencies]
+monoize-control = { path = "crates/control" }
 async-trait = "0.1.89"
 axum = { version = "0.8.8", features = ["macros", "multipart", "ws"] }
 base64 = "0.22.1"
@@ -82,4 +83,11 @@ rsa = { version = "0.10.0", features = ["pkcs1v15"] }
 http-body = "1"
 
 [target."cfg(windows)".dependencies]
+interprocess = { version = "2.4.8", default-features = false, features = ["tokio"] }
+widestring = "1"
 winapi-util = "0.1.11"
+
+[workspace]
+members = ["crates/control"]
+# The desktop UI stack has its own lockfile, so it never changes the versions the server ships.
+exclude = ["crates/desktop", "vendor"]

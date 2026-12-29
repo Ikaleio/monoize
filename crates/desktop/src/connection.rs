@@ -1,0 +1,70 @@
+use anyhow::{Context, Result, ensure};
+use http_body_util::{BodyExt, Full};
+use hyper::{
+    body::{Bytes, Incoming},
+    client::conn::http1,
+};
+use hyper_util::rt::TokioIo;
+use tokio::task::JoinSet;
+use wry::http::{HeaderMap, Request, Response, Uri, header};
+
+pub const API: &str = "/api/dashboard/";
+
+// Dropping the response also stops the connection driver, including while
+// it is waiting on a silent SSE producer.
+pub struct Exchange {
+    pub response: Response<Incoming>,
+    _driver: JoinSet<()>,
+}
+
+fn strip_transport(headers: &mut HeaderMap) {
+    headers.remove(header::CONNECTION);
+    headers.remove(header::TRANSFER_ENCODING);
+    headers.remove(header::CONTENT_LENGTH);
+    headers.remove(header::UPGRADE);
+}
+
+pub async fn start(mut request: Request<Vec<u8>>) -> Result<Exchange> {
+    let path = request.uri().path_and_query().context("Missing API path")?;
+    ensure!(
+        path.path().starts_with(API)
+            && !path
+                .path()
+                .split('/')
+                .any(|part| part == ".." || part == "."),
+        "Invalid dashboard path"
+    );
+    *request.uri_mut() = Uri::builder().path_and_query(path.clone()).build()?;
+    let headers = request.headers_mut();
+    strip_transport(headers);
+    headers.remove(header::ACCEPT_ENCODING);
+    headers.insert(header::HOST, header::HeaderValue::from_static("localhost"));
+    let endpoint = monoize_control::endpoint()?;
+    #[cfg(unix)]
+    let socket = tokio::net::UnixStream::connect(endpoint).await?;
+    #[cfg(windows)]
+    let socket = tokio::net::windows::named_pipe::ClientOptions::new().open(endpoint)?;
+    let (mut sender, connection) = http1::Builder::new()
+        .max_buf_size(32 * 1024)
+        .handshake(TokioIo::new(socket))
+        .await?;
+    let mut driver = JoinSet::new();
+    driver.spawn(async move {
+        _ = connection.await;
+    });
+    let response = sender
+        .send_request(request.map(|bytes| Full::new(Bytes::from(bytes))))
+        .await?;
+    Ok(Exchange {
+        response,
+        _driver: driver,
+    })
+}
+
+pub async fn fetch(request: Request<Vec<u8>>) -> Result<Response<Vec<u8>>> {
+    let exchange = start(request).await?;
+    let (mut parts, body) = exchange.response.into_parts();
+    let bytes = body.collect().await?.to_bytes();
+    strip_transport(&mut parts.headers);
+    Ok(Response::from_parts(parts, bytes.into()))
+}

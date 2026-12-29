@@ -20,20 +20,14 @@ import {
 	Trash2
 } from 'lucide-react'
 import { toast } from 'sonner'
+import * as features from '@/features'
 import { forwardingErrors, forwardingSummary } from './forwarding'
 import { ProviderForwardingSection } from './ProviderForwardingSection'
 import { ProviderPoliciesSection } from './ProviderPoliciesSection'
 import { revealTransformRule } from '@/components/transforms/transform-layer'
 import { findFirstInvalidTransformRule, formatTransformRuleError } from '@/components/transforms/transform-schema'
 import { Button } from '@/components/ui/button'
-import {
-	Dialog,
-	DialogContent,
-	DialogCancel,
-	DialogFooter,
-	DialogHeader,
-	DialogTitle
-} from '@/components/ui/dialog'
+import { Dialog, DialogContent, DialogCancel, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { FieldError } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { NumberField } from '@/components/ui/number-field'
@@ -664,16 +658,16 @@ function ProviderBasics({ form, setForm, settings, nameError, clearNameError }: 
 			<Field id='provider-name' label={t('common.name')} required error={nameError} className='sm:col-span-2'>
 				<Input id='provider-name' aria-invalid={Boolean(nameError) || undefined} value={form.name} onChange={event => { clearNameError(); setForm(previous => ({ ...previous, name: event.target.value })) }} placeholder='OpenAI production' />
 			</Field>
-			<Field label={t('providers.editor.groups')} hint={t('providers.editor.groupsHint')} className='sm:col-span-2'>
+			{features.groups && <Field label={t('providers.editor.groups')} hint={t('providers.editor.groupsHint')} className='sm:col-span-2'>
 				<GroupMultiSelect
 					value={form.group_ids}
 					groups={groups}
 					loading={groupsLoading}
 					onChange={group_ids => setForm(previous => ({ ...previous, group_ids }))}
 				/>
-			</Field>
+			</Field>}
 		</div>
-		<div className='grid grid-cols-1 gap-5 rounded-xl border bg-card p-4 sm:grid-cols-2 sm:p-5'>
+		{features.prices && <div className='grid grid-cols-1 gap-5 rounded-xl border bg-card p-4 sm:grid-cols-2 sm:p-5'>
 			<div className='sm:col-span-2'>
 				<h4 className='font-medium'>{t('providers.editor.freeSettlement')}</h4>
 			</div>
@@ -691,7 +685,7 @@ function ProviderBasics({ form, setForm, settings, nameError, clearNameError }: 
 				value={form.allow_free_when_missing_usage_override}
 				onChange={value => setForm(previous => ({ ...previous, allow_free_when_missing_usage_override: value }))}
 			/>
-		</div>
+		</div>}
 	</div>
 }
 
@@ -740,7 +734,7 @@ function ChannelsWorkbench(props: WorkbenchProps) {
 							<button type='button' aria-current={selectedChannel === index ? 'true' : undefined} onClick={() => selectChannel(index)} className={cn('flex min-h-16 w-full items-center gap-3 rounded-lg border-l-2 px-3 py-2 text-left transition-colors', selectedChannel === index ? 'border-l-primary bg-primary/10' : 'border-l-transparent hover:bg-muted')}>
 								<div className='min-w-0 flex-1'>
 									<div className='flex items-center gap-2 max-sm:flex-wrap'>
-										<span className='truncate text-sm font-medium'>{channel.name || t('providers.editor.untitledChannel')}</span>
+										<span className='truncate font-typed text-sm font-medium'>{channel.name || t('providers.editor.untitledChannel')}</span>
 										{channelHasError(index) ? <ErrorDot label={t('providers.editor.channelHasErrors')} /> : null}
 										{effectiveStatusBadge(channelStatus(channel, healthByChannelId), t)}
 									</div>

@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { ChevronsDownUp, ChevronsUpDown, CircleHelp } from "lucide-react";
+import * as features from "@/features";
 import { Button } from "@/components/ui/button";
 import { TableToolbarSearch } from "@/components/ui/data-table-shell";
 import {
@@ -16,6 +17,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import type { Group } from "@/lib/api";
+import { cn } from "@/lib/utils";
+import { PROVIDER_COLUMNS } from "./columns";
 
 export type ProvidersStatusFilter = "all" | "enabled" | "attention";
 export const ALL_GROUPS_VALUE = "__all__";
@@ -56,10 +59,10 @@ function ProvidersSearchHelpPopover() {
           provider:&quot;US West&quot; channel:primary model:gpt type:responses
         </code>
         <p className="font-mono text-xs">
-          provider_id: · channel_id: · group: · host:
+          provider_id: · channel_id: ·{features.groups && " group: ·"} host:
         </p>
         <p className="font-mono text-xs">
-          is:enabled / disabled / active / unpriced
+          is:enabled / disabled / active{features.prices && " / unpriced"}
         </p>
         <p className="font-mono text-xs">
           status:healthy / unhealthy / disabled / no_traffic
@@ -165,7 +168,7 @@ export function ProvidersToolbar({
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        {groups.length > 0 ? (
+        {features.groups && groups.length > 0 ? (
           <Select value={groupFilter} onValueChange={onGroupFilterChange}>
             <SelectTrigger
               className="h-9 min-w-0 flex-1 text-xs sm:w-40 sm:flex-none"
@@ -224,10 +227,15 @@ export function ProvidersToolbar({
 export function ProvidersTableHeader() {
   const { t } = useTranslation();
   return (
-    <div className="hidden grid-cols-[4.25rem_minmax(0,1.9fr)_minmax(0,0.85fr)_7.75rem_3.5rem_10rem] items-center gap-x-4 border-b bg-muted/40 px-4 py-2 text-xs font-medium text-muted-foreground md:grid">
+    <div
+      className={cn(
+        "hidden items-center gap-x-4 border-b bg-muted/40 px-4 py-2 text-xs font-medium text-muted-foreground md:grid",
+        PROVIDER_COLUMNS,
+      )}
+    >
       <span>{t("groups.position")}</span>
       <span>Provider</span>
-      <span>{t("apiKeys.groupColumn")}</span>
+      {features.groups && <span>{t("apiKeys.groupColumn")}</span>}
       <span className="text-right">{t("providers.trafficColumn")}</span>
       <span className="text-center">{t("common.status")}</span>
       <span className="text-right">{t("common.actions")}</span>

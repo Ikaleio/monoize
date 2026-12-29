@@ -1,0 +1,249 @@
+use super::{
+    clients, control,
+    edit::{self, Prepared, View},
+    history::History,
+    listener::{Listeners, Serve},
+    reload::{Trigger, Watcher},
+};
+use crate::resources::Workers;
+use monoize_control::{ClientConnection, Error, ErrorCode};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, atomic::AtomicBool},
+};
+use tokio::sync::{mpsc, oneshot, watch};
+use toml_edit::DocumentMut;
+
+type Change = Box<dyn FnOnce(&mut DocumentMut, &View) -> Result<(), Error> + Send>;
+
+pub(super) enum Call {
+    Edit(Change, oneshot::Sender<Result<Arc<View>, Error>>),
+    Restart,
+}
+
+#[derive(Clone)]
+pub(super) struct Control {
+    pub calls: mpsc::Sender<Call>,
+    pub state: watch::Receiver<Arc<View>>,
+    pub history: Arc<History>,
+}
+
+impl Control {
+    pub fn view(&self) -> Arc<View> {
+        self.state.borrow().clone()
+    }
+    pub async fn save(
+        &self,
+        change: impl FnOnce(&mut DocumentMut, &View) -> Result<(), Error> + Send + 'static,
+    ) -> Result<Arc<View>, Error> {
+        let (tx, rx) = oneshot::channel();
+        let offline = || edit::invalid("Lite is stopping.");
+        self.calls
+            .send(Call::Edit(Box::new(change), tx))
+            .await
+            .map_err(|_| offline())?;
+        rx.await.map_err(|_| offline())?
+    }
+}
+
+/// Keep the private listener and its HTTP streams alive on a dedicated runtime
+/// while the gateway replaces its worker pool, including during long drains.
+pub fn run_service<F: Future<Output = ()>>(
+    path: PathBuf,
+    serve: Serve,
+    shutdown: fn(Arc<AtomicBool>) -> F,
+) -> Result<(), String> {
+    let control_rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    let history = Arc::new(History::new());
+    let (calls, mut inbox) = mpsc::channel(32);
+    let (updates, state) = watch::channel(Arc::new(Prepared::new(&path, None).view));
+    let control = Control {
+        calls,
+        state,
+        history: history.clone(),
+    };
+    // Bind before starting any public listener. Another instance may hold the lock.
+    let listener = {
+        let _entered = control_rt.enter();
+        control::Listener::bind().map_err(|e| format!("Could not start Lite control: {e}"))?
+    };
+    let (stop, stopping) = oneshot::channel();
+    let task = control_rt.spawn(control::serve(listener, control));
+    let thread = std::thread::Builder::new()
+        .name("lite-control".into())
+        .spawn(move || {
+            control_rt.block_on(async {
+                tokio::select! {_=stopping=>{},_=task=>{}}
+            });
+        })
+        .map_err(|e| e.to_string())?;
+    let result = (|| loop {
+        let workers = service_workers(&path);
+        let rt = workers.build().map_err(|e| e.to_string())?;
+        let shutdown = shutdown(Arc::new(AtomicBool::new(false)));
+        let again = rt.block_on(async {
+            let mut manager = Manager {
+                path: path.clone(),
+                workers,
+                listeners: Listeners::new(serve, Some(history.clone())),
+                watch: true,
+                updates: &updates,
+            };
+            manager.run(&mut inbox, shutdown).await
+        });
+        if !again {
+            break Ok(());
+        }
+    })();
+    let _ = stop.send(());
+    thread.join().map_err(|_| "Lite control thread failed.")?;
+    result
+}
+
+fn service_workers(path: &Path) -> Workers {
+    super::config::read_config(path)
+        .and_then(|source| super::config::LiteConfig::parse(&source))
+        .and_then(|config| config.resource_options())
+        .unwrap_or_default()
+        .resources()
+        .workers
+}
+
+struct Manager<'a> {
+    path: PathBuf,
+    workers: Workers,
+    listeners: Listeners,
+    watch: bool,
+    updates: &'a watch::Sender<Arc<View>>,
+}
+
+pub(super) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    tokio::task::spawn_blocking(f)
+        .await
+        .expect("Lite file operation")
+}
+
+impl Manager<'_> {
+    async fn run(
+        mut self,
+        inbox: &mut mpsc::Receiver<Call>,
+        shutdown: impl Future<Output = ()>,
+    ) -> bool {
+        let mut watcher = Watcher::new(self.path.clone());
+        self.reload(Trigger::Forced).await;
+        tokio::pin!(shutdown);
+        let mut restarting = false;
+        loop {
+            tokio::select! {
+                _=&mut shutdown=>{restarting=false;break;}
+                _=self.listeners.maintain()=>if restarting && self.listeners.draining.is_empty(){break;},
+                trigger=watcher.tick(self.watch),if !restarting=>self.reload(trigger).await,
+                call=inbox.recv()=>match call {
+                    Some(Call::Edit(change,reply))=>{
+                        let result=if restarting {Err(edit::invalid("Lite is restarting."))}else{self.save(change).await};
+                        let _=reply.send(result);
+                    }
+                    Some(Call::Restart)=>{
+                        if restarting {continue;}
+                        restarting=true;
+                        self.listeners.retire();
+                        self.updates.send_modify(|view|{let view=Arc::make_mut(view);view.service.serving=None;view.service.restart_required=true;view.access=None;});
+                        if self.listeners.draining.is_empty(){break;}
+                    }
+                    None=>break,
+                }
+            }
+        }
+        self.listeners.shutdown().await;
+        restarting
+    }
+
+    fn current(&self) -> Arc<View> {
+        self.updates.borrow().clone()
+    }
+
+    async fn save(&mut self, change: Change) -> Result<Arc<View>, Error> {
+        let path = self.path.clone();
+        let current = self.current();
+        let result = blocking(move || edit::save(&path, &current, change)).await;
+        match result {
+            Ok(prepared) => {
+                if prepared.view.service.revision != self.updates.borrow().service.revision {
+                    self.apply(prepared).await;
+                }
+                Ok(self.current())
+            }
+            Err(error) => {
+                if error.code == ErrorCode::ConfigConflict {
+                    self.reload(Trigger::Changed).await;
+                }
+                Err(error)
+            }
+        }
+    }
+
+    async fn reload(&mut self, trigger: Trigger) {
+        let path = self.path.clone();
+        let next = blocking(move || edit::load(&path)).await;
+        if trigger == Trigger::Forced
+            || next.view.service.revision != self.updates.borrow().service.revision
+            || next.snapshot.is_none()
+        {
+            self.apply(next).await;
+        }
+    }
+
+    async fn apply(&mut self, next: Prepared) {
+        let previous = self.current();
+        let mut view = next.view;
+        view.versions(&previous);
+        let state = &mut view.service;
+        let mut applied = false;
+        if let Some(snapshot) = next.snapshot {
+            self.watch = snapshot.watch;
+            if snapshot.providers.is_empty() {
+                self.listeners.retire();
+            } else {
+                state.restart_required = self.workers != snapshot.options.resources().workers;
+                match self.listeners.apply_gateway(snapshot).await {
+                    Ok(()) => applied = true,
+                    Err(health) => state.health = health,
+                }
+            }
+        }
+        if let Some(active) = &self.listeners.active {
+            state.serving = Some(active.access.base_url.clone());
+            state.models = if applied {
+                active.gateway.models().await
+            } else {
+                state.restart_required = previous.service.restart_required;
+                previous.service.models.clone()
+            };
+            let access = active.access.clone();
+            view.access = Some(access.clone());
+            if previous.access.as_ref() != Some(&access) {
+                blocking(move || {
+                    if let Ok(gateway) = access.client() {
+                        follow_gateway(&gateway)
+                    }
+                })
+                .await;
+            }
+        }
+        self.updates.send_replace(Arc::new(view));
+    }
+}
+
+fn follow_gateway(gateway: &clients::Gateway<'_>) {
+    for state in clients::states(None) {
+        if let ClientConnection::Connected { model, small_model } = state.connection
+            && let Err(error) =
+                clients::connect(gateway, state.client, &model, small_model.as_deref())
+        {
+            tracing::warn!(client = ?state.client, %error.message, "could not reconnect client");
+        }
+    }
+}

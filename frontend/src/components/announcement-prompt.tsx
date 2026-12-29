@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import useSWR from "swr";
+import * as features from "@/features";
 import { useAuth } from "@/hooks/use-auth";
 import { refreshAnnouncements, useAnnouncementTime, withServerTime } from "@/hooks/use-announcements";
 import { api, DashboardApiError } from "@/lib/api";
@@ -8,7 +9,9 @@ import { toastApiError } from "@/lib/api-error";
 import { userGroupScopeKey } from "@/lib/group-access";
 import { Skeleton } from "@/components/ui/skeleton";
 
-const AnnouncementDialog = lazy(() => import("@/components/announcement-dialog"));
+const AnnouncementDialog = lazy(() =>
+  features.announcements ? import("@/components/announcement-dialog") : Promise.reject(),
+);
 
 export function AnnouncementPrompt() {
   const { user } = useAuth();

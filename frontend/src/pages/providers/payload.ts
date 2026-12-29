@@ -1,3 +1,4 @@
+import * as features from "@/features";
 import type {
   ChannelModelOverride,
   CreateMonoizeChannelInput,
@@ -262,10 +263,12 @@ function providerFields(
     active_probe_stream_override: form.active_probe_stream_override,
     request_timeout_ms_override: form.request_timeout_ms_override,
     forwarding: form.forwarding,
-    allow_free_when_unpriced_override: form.allow_free_when_unpriced_override,
-    allow_free_when_missing_usage_override:
-      form.allow_free_when_missing_usage_override,
-    group_ids: form.group_ids,
+    ...(features.prices && {
+      allow_free_when_unpriced_override: form.allow_free_when_unpriced_override,
+      allow_free_when_missing_usage_override:
+        form.allow_free_when_missing_usage_override,
+    }),
+    ...(features.groups && { group_ids: form.group_ids }),
   };
 }
 

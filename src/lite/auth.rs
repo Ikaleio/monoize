@@ -10,7 +10,9 @@ use crate::urp::{capabilities::ScopedCapabilityOverride, compat::wire::Downstrea
 use crate::users::{ModelRedirectRule, ResponsesWsMode, UserRole, compile_model_redirects};
 use axum::Json;
 use axum::extract::{OriginalUri, Request};
-use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Uri, header::AUTHORIZATION};
+use axum::http::{
+    HeaderMap, HeaderName, HeaderValue, StatusCode, Uri, header, header::AUTHORIZATION,
+};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -62,6 +64,8 @@ struct Gate {
 
 pub struct CompiledLiteInbound {
     pub(super) stealth: bool,
+    pub(super) secrets: Vec<String>,
+    pub(super) client_key: Result<Option<String>, String>,
     path_prefix: Option<String>,
     gate: Option<Gate>,
     keys: Vec<AuthResult>,
@@ -86,7 +90,7 @@ impl LiteInboundConfig {
             forward_client_key |= channel.forward_client_key;
             has_fixed_channel |= !channel.forward_client_key;
         }
-        if !forward_client_key && !has_fixed_channel {
+        if !providers.is_empty() && !forward_client_key && !has_fixed_channel {
             return Err("at least one channel must have positive weight".into());
         }
         if forward_client_key && (!self.api_keys.is_empty() || !self.keys.is_empty()) {
@@ -107,7 +111,9 @@ impl LiteInboundConfig {
                     .into(),
             );
         }
-        let gate = self.gate.map(LiteGateConfig::compile).transpose()?;
+        let mut secrets = Vec::new();
+        let gate = self.gate.map(|g| g.compile(&mut secrets)).transpose()?;
+        let first_key = secrets.len();
         let path_prefix = self.path_prefix.map(normalize_prefix).transpose()?;
         let stealth = self
             .stealth
@@ -132,8 +138,18 @@ impl LiteInboundConfig {
                 return Err("duplicate inbound key".into());
             }
             keys.push(config.compile(Some(id), reasoning, self.responses_ws_mode)?);
+            secrets.push(key);
         }
+        let first = secrets.get(first_key);
+        let client_key = match &gate {
+            _ if !has_fixed_channel => Err("This upstream requires the client's own API key. Configure a fixed upstream key first.".into()),
+            Some(g) if !g.allow_key_prefix => Err("The gateway requires a separate authentication header. Enable inbound.gate.allow_key_prefix to connect a client.".into()),
+            Some(_) => Ok(Some(format!("{}:{}", secrets[0], first.map_or("monoize", String::as_str)))),
+            None => Ok(first.cloned()),
+        };
         Ok(CompiledLiteInbound {
+            secrets,
+            client_key,
             stealth,
             path_prefix,
             gate,
@@ -255,7 +271,7 @@ fn strip_prefix(request: &mut Request, prefix: &str) -> bool {
 }
 
 impl LiteGateConfig {
-    fn compile(self) -> Result<Gate, String> {
+    fn compile(self, secrets: &mut Vec<String>) -> Result<Gate, String> {
         let header = self
             .header
             .as_deref()
@@ -283,6 +299,7 @@ impl LiteGateConfig {
             .iter()
             .map(|token| gate_digest(token.as_bytes()))
             .collect();
+        secrets.extend(raw_tokens);
         Ok(Gate {
             header,
             tokens,
@@ -377,7 +394,66 @@ impl Gate {
     }
 }
 
+fn ip_literal(host: &str) -> Option<IpAddr> {
+    host.strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host)
+        .parse()
+        .ok()
+}
+
+fn localhost(host: &str) -> bool {
+    let name = host.strip_suffix('.').unwrap_or(host);
+    name.rsplit('.')
+        .next()
+        .is_some_and(|label| label.eq_ignore_ascii_case("localhost"))
+}
+
+fn allowed_host(host: &str) -> bool {
+    localhost(host) || ip_literal(host).is_some()
+}
+
+fn browser_allowed(request: &Request) -> bool {
+    // HTTP/2 carries :authority instead of Host. Check both when both were supplied.
+    if request.uri().host().is_some_and(|host| !allowed_host(host)) {
+        return false;
+    }
+    for host in request.headers().get_all(header::HOST) {
+        let Ok(host) = host.to_str() else {
+            return false;
+        };
+        let Ok(authority) = host.parse::<axum::http::uri::Authority>() else {
+            return false;
+        };
+        if host.contains('@') || !allowed_host(authority.host()) {
+            return false;
+        }
+    }
+    for origin in request.headers().get_all(header::ORIGIN) {
+        let Some(url) = origin
+            .to_str()
+            .ok()
+            .and_then(|s| reqwest::Url::parse(s).ok())
+        else {
+            // Opaque origins such as sandboxed pages send the literal `null`.
+            return false;
+        };
+        if matches!(url.scheme(), "http" | "https")
+            && !url.host_str().is_some_and(|host| {
+                localhost(host) || ip_literal(host).is_some_and(|ip| ip.is_loopback())
+            })
+        {
+            return false;
+        }
+    }
+    true
+}
+
 impl CompiledLiteInbound {
+    pub(super) fn client_auth(&self) -> &AuthResult {
+        self.keys.first().unwrap_or(&self.local)
+    }
+
     pub fn path_prefix(&self) -> Option<&str> {
         self.path_prefix.as_deref()
     }
@@ -406,6 +482,14 @@ impl CompiledLiteInbound {
     }
 
     pub(super) fn check_ingress(&self, request: &mut Request) -> Result<(), Box<Response>> {
+        if self.gate.is_none() && self.keys.is_empty() && !browser_allowed(request) {
+            let status = if self.stealth {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::FORBIDDEN
+            };
+            return Err(Box::new(status.into_response()));
+        }
         let header = self
             .gate
             .as_ref()

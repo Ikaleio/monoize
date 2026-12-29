@@ -11,10 +11,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { AnimatedButton } from "@/components/ui/motion";
 import { useTheme } from "@/hooks/use-theme";
-import { getCurrentLanguage, setLanguage, type SupportedLanguage } from "@/i18n";
+import { getCurrentLanguage, setLanguage, SUPPORTED_LANGUAGES, type SupportedLanguage } from "@/i18n";
 import type { ThemePreference } from "@/lib/theme";
-
-const LANGUAGES: SupportedLanguage[] = ["en", "zh", "zh-TW", "ja"];
 
 const THEMES: ThemePreference[] = ["light", "dark", "system"];
 
@@ -28,7 +26,7 @@ export function LanguageRadioGroup() {
       value={getCurrentLanguage()}
       onValueChange={(value) => setLanguage(value as SupportedLanguage)}
     >
-      {LANGUAGES.map((code) => (
+      {SUPPORTED_LANGUAGES.map((code) => (
         <DropdownMenuRadioItem key={code} value={code}>
           {t(`language.${code}`)}
         </DropdownMenuRadioItem>

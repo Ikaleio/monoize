@@ -15,6 +15,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { ConfirmDeleteDialog } from "@/components/ui/confirm-delete-dialog";
 import { DataTableShell } from "@/components/ui/data-table-shell";
+import * as features from "@/features";
 import { EmptyState } from "@/components/ui/empty-state";
 import {
   AnimatedButton,
@@ -26,6 +27,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import { TablePageSkeleton } from "@/components/ui/page-skeleton";
 import { QueryError } from "@/components/ui/query-error";
 import { useMediaQuery } from "@/hooks/use-media-query";
+import { ProviderOrderHint } from "@/components/service/provider-order-hint";
 import type {
   ModelMetadataRecord,
   ModelPriceRecord,
@@ -67,6 +69,11 @@ interface FocusRequest {
   providerId: string;
   channelId: string | null;
   index: number;
+}
+
+function OrderHint() {
+  const { t } = useTranslation();
+  return features.profiles ? <ProviderOrderHint /> : t("providers.description");
 }
 
 function providerNeedsAttention(provider: Provider): boolean {
@@ -341,7 +348,9 @@ function useProvidersPageData() {
     [providers, groupNames],
   );
   const hasGroups = useMemo(
-    () => providers.some((provider) => provider.group_ids.length > 0),
+    () =>
+      features.groups &&
+      providers.some((provider) => provider.group_ids.length > 0),
     [providers],
   );
   return {
@@ -458,7 +467,7 @@ function ProvidersPageContent() {
       >
         <PageHeader
           title={t("providers.title")}
-          description={t("providers.description")}
+          description={<OrderHint />}
           actions={
             data.providersError && !data.providersData ? undefined : (
               <AnimatedButton>

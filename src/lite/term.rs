@@ -143,6 +143,9 @@ pub fn render_root_help(ansi: bool) -> String {
             "",
             "Create a starter monoize-lite.toml configuration file",
         ),
+        ("lite install", "[-c FILE]", "Start Lite now and at login"),
+        ("lite uninstall", "", "Stop Lite and remove it from login"),
+        ("lite status", "", "Check the background service"),
     ] {
         let left = if arg.is_empty() {
             styled(cmd, CYAN, ansi).to_string()
@@ -244,6 +247,13 @@ pub fn render_help(ansi: bool) -> String {
         ("monoize lite profiles", "[-c FILE]"),
         ("monoize lite check", "[-c FILE]"),
         ("monoize lite init", "[-c FILE] [--force]"),
+        ("monoize lite install", "[-c FILE]   Start now and at login"),
+        ("monoize lite uninstall", "Stop and remove from login"),
+        ("monoize lite status", "Check the background service"),
+        (
+            "monoize lite service",
+            "[-c FILE]   Run under a service manager",
+        ),
     ] {
         let _ = writeln!(
             out,

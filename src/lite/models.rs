@@ -33,7 +33,9 @@ impl ModelListUpstream {
         let [(pattern, entry)] = channel.wildcard_models.as_slice() else {
             return Ok(None);
         };
-        if advertised
+        if !provider.enabled
+            || !channel.enabled
+            || advertised
             || !runtime.codex_model_ids.is_empty()
             || !runtime.global_model_redirects.is_empty()
             || !channel.forward_client_key

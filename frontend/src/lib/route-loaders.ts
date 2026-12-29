@@ -1,4 +1,5 @@
 import { createElement, lazy, type ComponentType } from "react";
+import * as features from "@/features";
 
 interface PreloadableRoute<P extends object> {
   Component: ComponentType<P>;
@@ -8,10 +9,15 @@ interface PreloadableRoute<P extends object> {
 /**
  * Wrap a dynamic page import so preloading resolves the module ahead of render
  * and subsequent navigation renders synchronously without flashing Suspense.
+ *
+ * `loader` is false for a page that this build does not have. No route renders it then.
  */
 function createPreloadable<P extends object>(
-  loader: () => Promise<{ default: ComponentType<P> }>,
+  loader: false | (() => Promise<{ default: ComponentType<P> }>),
 ): PreloadableRoute<P> {
+  if (!loader)
+    return { Component: () => null, preload: () => Promise.reject() };
+
   let resolved: ComponentType<P> | null = null;
   let pending: Promise<{ default: ComponentType<P> }> | null = null;
 
@@ -41,66 +47,123 @@ function createPreloadable<P extends object>(
 
 // Named exports load through `async`: inferring `P` through `.then` yields
 // `ComponentType<never>`.
-const loginRoute = createPreloadable(async () => ({
-  default: (await import("@/pages/login")).LoginPage,
-}));
-const adminDashboardRoute = createPreloadable(async () => ({
-  default: (await import("@/pages/admin-dashboard")).AdminDashboardPage,
-}));
+const loginRoute = createPreloadable(
+  features.accounts &&
+    (async () => ({
+      default: (await import("@/pages/login")).LoginPage,
+    })),
+);
+const adminDashboardRoute = createPreloadable(
+  features.usage &&
+    (async () => ({
+      default: (await import("@/pages/admin-dashboard")).AdminDashboardPage,
+    })),
+);
 const providersRoute = createPreloadable(async () => ({
   default: (await import("@/pages/providers")).ProvidersPage,
 }));
-const apiKeysRoute = createPreloadable(async () => ({
-  default: (await import("@/pages/api-keys")).ApiKeysPage,
-}));
-const announcementsRoute = createPreloadable(
-  () => import("@/pages/announcements"),
+const apiKeysRoute = createPreloadable(
+  features.apiKeys &&
+    (async () => ({
+      default: (await import("@/pages/api-keys")).ApiKeysPage,
+    })),
 );
-const usersRoute = createPreloadable(async () => ({
-  default: (await import("@/pages/users")).UsersPage,
-}));
-const groupsRoute = createPreloadable(async () => ({
-  default: (await import("@/pages/groups")).GroupsPage,
-}));
-const billingPlansRoute = createPreloadable(async () => ({
-  default: (await import("@/pages/billing-plans")).BillingPlansPage,
-}));
+const announcementsRoute = createPreloadable(
+  features.announcements && (() => import("@/pages/announcements")),
+);
+const usersRoute = createPreloadable(
+  features.accounts &&
+    (async () => ({
+      default: (await import("@/pages/users")).UsersPage,
+    })),
+);
+const groupsRoute = createPreloadable(
+  features.groups &&
+    (async () => ({
+      default: (await import("@/pages/groups")).GroupsPage,
+    })),
+);
+const billingPlansRoute = createPreloadable(
+  features.billing &&
+    (async () => ({
+      default: (await import("@/pages/billing-plans")).BillingPlansPage,
+    })),
+);
 const runtimeSettingsRoute = createPreloadable(
-  () => import("@/pages/runtime-settings"),
+  features.runtimeSettings && (() => import("@/pages/runtime-settings")),
+);
+const profilesRoute = createPreloadable(
+  features.profiles &&
+    (async () => ({
+      default: (await import("@/pages/profiles")).ProfilesPage,
+    })),
+);
+const clientsRoute = createPreloadable(
+  features.clients &&
+    (async () => ({
+      default: (await import("@/pages/clients")).ClientsPage,
+    })),
 );
 const settingsRoute = createPreloadable(async () => ({
   default: (await import("@/pages/settings")).SettingsPage,
 }));
-const userSettingsRoute = createPreloadable(async () => ({
-  default: (await import("@/pages/user-settings")).UserSettingsPage,
-}));
-const playgroundRoute = createPreloadable(async () => ({
-  default: (await import("@/pages/playground")).PlaygroundPage,
-}));
+const userSettingsRoute = createPreloadable(
+  features.accounts &&
+    (async () => ({
+      default: (await import("@/pages/user-settings")).UserSettingsPage,
+    })),
+);
+const playgroundRoute = createPreloadable(
+  features.playground &&
+    (async () => ({
+      default: (await import("@/pages/playground")).PlaygroundPage,
+    })),
+);
 const requestLogsRoute = createPreloadable(async () => ({
   default: (await import("@/pages/request-logs")).RequestLogsPage,
 }));
-const requestCaptureRoute = createPreloadable(async () => ({
-  default: (await import("@/pages/request-capture")).RequestCapturePage,
-}));
-const modelPricingRoute = createPreloadable(async () => ({
-  default: (await import("@/pages/model-pricing")).ModelPricingPage,
-}));
-const capabilitiesRoute = createPreloadable(async () => ({
-  default: (await import("@/pages/capabilities")).CapabilitiesPage,
-}));
-const modelMarketplaceRoute = createPreloadable(async () => ({
-  default: (await import("@/pages/model-marketplace")).ModelMarketplacePage,
-}));
-const customTransformsRoute = createPreloadable(async () => ({
-  default: (await import("@/pages/custom-transforms")).CustomTransformsPage,
-}));
-const walletRoute = createPreloadable(async () => ({
-  default: (await import("@/pages/wallet")).WalletPage,
-}));
-const paymentsRoute = createPreloadable(async () => ({
-  default: (await import("@/pages/payments")).PaymentsPage,
-}));
+const requestCaptureRoute = createPreloadable(
+  features.capture &&
+    (async () => ({
+      default: (await import("@/pages/request-capture")).RequestCapturePage,
+    })),
+);
+const modelPricingRoute = createPreloadable(
+  features.prices &&
+    (async () => ({
+      default: (await import("@/pages/model-pricing")).ModelPricingPage,
+    })),
+);
+const capabilitiesRoute = createPreloadable(
+  features.capabilityRules &&
+    (async () => ({
+      default: (await import("@/pages/capabilities")).CapabilitiesPage,
+    })),
+);
+const modelMarketplaceRoute = createPreloadable(
+  features.marketplace &&
+    (async () => ({
+      default: (await import("@/pages/model-marketplace")).ModelMarketplacePage,
+    })),
+);
+const customTransformsRoute = createPreloadable(
+  features.customTransforms &&
+    (async () => ({
+      default: (await import("@/pages/custom-transforms")).CustomTransformsPage,
+    })),
+);
+const walletRoute = createPreloadable(
+  features.billing &&
+    (async () => ({
+      default: (await import("@/pages/wallet")).WalletPage,
+    })),
+);
+const paymentsRoute = createPreloadable(
+  features.billing &&
+    (async () => ({
+      default: (await import("@/pages/payments")).PaymentsPage,
+    })),
+);
 const notFoundRoute = createPreloadable(async () => ({
   default: (await import("@/pages/not-found")).NotFoundPage,
 }));
@@ -125,6 +188,8 @@ export const ModelMarketplacePage = modelMarketplaceRoute.Component;
 export const CustomTransformsPage = customTransformsRoute.Component;
 export const WalletPage = walletRoute.Component;
 export const PaymentsPage = paymentsRoute.Component;
+export const ProfilesPage = profilesRoute.Component;
+export const ClientsPage = clientsRoute.Component;
 export const NotFoundPage = notFoundRoute.Component;
 
 const ROUTE_PRELOADERS: Record<string, () => Promise<unknown>> = {
@@ -137,6 +202,8 @@ const ROUTE_PRELOADERS: Record<string, () => Promise<unknown>> = {
   "/dashboard/marketplace": modelMarketplaceRoute.preload,
   "/dashboard/admin": adminDashboardRoute.preload,
   "/dashboard/providers": providersRoute.preload,
+  "/dashboard/profiles": profilesRoute.preload,
+  "/dashboard/clients": clientsRoute.preload,
   "/dashboard/groups": groupsRoute.preload,
   "/dashboard/custom-transforms": customTransformsRoute.preload,
   "/dashboard/models": modelPricingRoute.preload,
@@ -155,9 +222,10 @@ const CAPTURE_PATH = /^\/dashboard\/logs\/[^/]+\/capture$/;
 /** Warm a lazy route's JS chunk ahead of click so Suspense rarely falls back. */
 export function preloadRoute(path: string): void {
   const pathname = path.split(/[?#]/, 1)[0];
-  const preload = CAPTURE_PATH.test(pathname)
-    ? requestCaptureRoute.preload
-    : ROUTE_PRELOADERS[pathname];
+  const preload =
+    features.capture && CAPTURE_PATH.test(pathname)
+      ? requestCaptureRoute.preload
+      : ROUTE_PRELOADERS[pathname];
   if (!preload) return;
   void preload().catch(() => {});
 }

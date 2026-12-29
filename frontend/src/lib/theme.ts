@@ -1,9 +1,13 @@
+import * as features from "@/features";
+import { preferredTheme } from "./shell";
+
 export type ThemePreference = "light" | "dark" | "system";
 export type ResolvedTheme = "light" | "dark";
 
 export const THEME_STORAGE_KEY = "monoize-theme";
 
 export function getStoredThemePreference(storage: Storage | null | undefined): ThemePreference {
+  if (features.shell) return preferredTheme();
   const stored = storage?.getItem(THEME_STORAGE_KEY);
   return stored === "light" || stored === "dark" || stored === "system" ? stored : "system";
 }

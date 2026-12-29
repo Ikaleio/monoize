@@ -1,3 +1,4 @@
+import * as features from '@/features'
 import { TableToolbarSearch } from '@/components/ui/data-table-shell'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -98,7 +99,7 @@ function ModelPickerDialogContent({
 		[modelMetadata]
 	)
 	const pricedModelIdSet = useMemo(() => buildPricedModelIdSet(modelPrices), [modelPrices])
-	const isUnpriced = (model: string) => !hasBillablePricingModelId(pricedModelIdSet, model, null, reasoningSuffixMap, pricingAliases)
+	const isUnpriced = (model: string) => features.prices && !hasBillablePricingModelId(pricedModelIdSet, model, null, reasoningSuffixMap, pricingAliases)
 	const anyUnpriced = filtered.some(isUnpriced)
 
 	const toggleModel = (model: string) => {
@@ -210,7 +211,7 @@ function ModelPickerDialogContent({
 							}
 						</StackedModelList>
 					}
-					{anyUnpriced ?
+					{features.prices && anyUnpriced ?
 						<p className='mt-2 text-xs text-muted-foreground'>
 							{t('providers.unpricedLegend')}{' '}
 							<Link to='/dashboard/models?tab=unpriced' className='text-primary underline underline-offset-4'>

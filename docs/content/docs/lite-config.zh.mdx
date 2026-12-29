@@ -226,7 +226,7 @@ forwarding = { allowed = ["provider"], blocked = ["metadata"] }
 | --- | --- | --- | --- |
 | `redirects` | 表或表数组 | `[]` | 给模型改名 |
 | `advertise_models` | 字符串数组 | — | 补进模型列表的名字，不支持通配符 |
-| `codex_models` | 字符串数组 | `[]` | Codex 的模型选择器里显示哪些，名字要先出现在模型列表里 |
+| `codex_models` | 字符串数组 | 所有明确列出的模型名 | 默认按当前配置的上游顺序列出模型，再补上 `advertise_models` 里的名字，重复的只显示一次。通配符不会出现在列表里。可以指定要在 Codex 里显示的模型，写 `[]` 则关闭。 |
 | `media_policy` | 表 | — | 图片处理 |
 | `downstream_wire` | 表 | — | 返回给客户端的格式 |
 | `transforms` | 表数组 | `[]` | 变换规则 |

@@ -1,0 +1,369 @@
+use super::{config::DEFAULT_LISTEN, profiles::write_config, term};
+use monoize_control::{Health, Service};
+use std::io;
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+fn command(program: &str, args: &[&str]) -> Result<String, String> {
+    let output = Command::new(program)
+        .args(args)
+        .output()
+        .map_err(|e| format!("{program}: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "{program} {}: {} {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim(),
+            String::from_utf8_lossy(&output.stdout).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().into())
+}
+
+async fn status_request() -> io::Result<Service> {
+    let path = monoize_control::endpoint()?;
+    #[cfg(unix)]
+    let stream = tokio::net::UnixStream::connect(path).await?;
+    #[cfg(windows)]
+    let stream = tokio::net::windows::named_pipe::ClientOptions::new().open(path)?;
+    let (mut send, connection) =
+        hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream))
+            .await
+            .map_err(io::Error::other)?;
+    tokio::spawn(connection);
+    let request = hyper::Request::get("/api/dashboard/service")
+        .header("host", "localhost")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let reply = send.send_request(request).await.map_err(io::Error::other)?;
+    let body = axum::body::to_bytes(axum::body::Body::new(reply.into_body()), 16 * 1024 * 1024)
+        .await
+        .map_err(io::Error::other)?;
+    Ok(serde_json::from_slice(&body)?)
+}
+
+fn query(timeout: Duration) -> Result<Service, String> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    rt.block_on(async { tokio::time::timeout(timeout, status_request()).await })
+        .map_err(|_| "Lite did not answer in time.")?
+        .map_err(|e| format!("Cannot contact Monoize Lite: {e}"))
+}
+
+pub(super) fn install(config: &Path) -> Result<(), String> {
+    if !config.try_exists().map_err(|e| e.to_string())? {
+        let starter = format!(
+            "# Add an upstream in Monoize Desktop or below.\nlisten = \"{DEFAULT_LISTEN}\"\n"
+        );
+        write_config(config, &starter, false)?;
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    platform::install(&exe, config)?;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let result = query(deadline.saturating_duration_since(Instant::now()));
+        match result {
+            Ok(state) if state.config_path == config => {
+                println!(
+                    "{}",
+                    term::styled(
+                        "✓ Lite starts at login",
+                        term::EMERALD,
+                        term::stdout_color()
+                    )
+                );
+                return show(&state);
+            }
+            Ok(state) => {
+                return Err(format!(
+                    "A different Lite service is running with {}.",
+                    state.config_path.display()
+                ));
+            }
+            Err(error) if Instant::now() >= deadline => return Err(error),
+            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+        }
+    }
+}
+
+pub(super) fn uninstall() -> Result<(), String> {
+    platform::uninstall()?;
+    println!(
+        "{}",
+        term::styled(
+            "✓ Lite removed from login. Your configuration was kept.",
+            term::EMERALD,
+            term::stdout_color()
+        )
+    );
+    Ok(())
+}
+
+pub(super) fn status() -> Result<(), String> {
+    show(&query(Duration::from_secs(3))?)
+}
+
+pub(super) fn health_message(health: &Health) -> String {
+    match health {
+        Health::Running => "Running".to_owned(),
+        Health::NeedsUpstream => "Add an upstream to start the gateway.".into(),
+        Health::MissingVariable { upstream, variable } => {
+            format!("{upstream}: set {variable} for the service or enter a key.")
+        }
+        Health::InvalidConfig { message } | Health::ListenFailed { message } => message.clone(),
+    }
+}
+
+fn show(state: &Service) -> Result<(), String> {
+    let ansi = term::stdout_color();
+    let message = health_message(&state.health);
+    let color = if state.health == Health::Running {
+        term::EMERALD
+    } else {
+        term::AMBER
+    };
+    println!(
+        "{} {}",
+        term::styled("Monoize Lite", term::BRAND_CYAN, ansi),
+        term::styled(message, color, ansi)
+    );
+    println!(
+        "  {} {}",
+        term::styled("Config", term::SLATE, ansi),
+        state.config_path.display()
+    );
+    if let Some(url) = &state.serving {
+        println!(
+            "  {} {}",
+            term::styled("Listening", term::SLATE, ansi),
+            term::styled(url, term::CYAN, ansi)
+        );
+    }
+    if state.restart_required {
+        println!(
+            "  {}",
+            term::styled("Restart Lite to apply pending changes.", term::AMBER, ansi)
+        );
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn remove(path: &Path) -> Result<(), String> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod platform {
+    use super::*;
+    const LABEL: &str = "io.monoize.lite";
+
+    fn plist(home: &Path) -> PathBuf {
+        home.join("Library/LaunchAgents")
+            .join(format!("{LABEL}.plist"))
+    }
+
+    fn xml(path: &Path) -> String {
+        path.to_string_lossy()
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    }
+
+    fn domain() -> Result<String, String> {
+        Ok(format!("gui/{}", command("/usr/bin/id", &["-u"])?))
+    }
+
+    fn bootout(domain: &str) -> Result<(), String> {
+        let target = format!("{domain}/{LABEL}");
+        if command("/bin/launchctl", &["print", &target]).is_ok() {
+            command("/bin/launchctl", &["bootout", "--wait", &target])?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn install(exe: &Path, config: &Path) -> Result<(), String> {
+        let home = std::env::home_dir().ok_or("Set HOME to install Lite.")?;
+        let path = plist(&home);
+        let plist = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>Label</key><string>{LABEL}</string>
+  <key>ProgramArguments</key><array>
+    <string>{}</string><string>lite</string><string>service</string><string>-c</string><string>{}</string>
+  </array>
+  <key>EnvironmentVariables</key><dict>
+    <key>HOME</key><string>{}</string>
+  </dict>
+  <key>SoftResourceLimits</key><dict><key>NumberOfFiles</key><integer>8192</integer></dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+</dict></plist>
+"#,
+            xml(exe),
+            xml(config),
+            xml(&home)
+        );
+        let domain = domain()?;
+        let target = format!("{domain}/{LABEL}");
+        if std::fs::read_to_string(&path).is_ok_and(|s| s == plist)
+            && command("/bin/launchctl", &["print", &target]).is_ok()
+            && query(Duration::from_secs(1))
+                .is_ok_and(|state| Path::new(&state.config_path) == config)
+        {
+            return Ok(());
+        }
+        write_config(&path, &plist, true)?;
+        bootout(&domain)?;
+        command(
+            "/bin/launchctl",
+            &["bootstrap", &domain, &path.to_string_lossy()],
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn uninstall() -> Result<(), String> {
+        bootout(&domain()?)?;
+        remove(&plist(
+            &std::env::home_dir().ok_or("Set HOME to uninstall Lite.")?,
+        ))
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+mod platform {
+    use super::*;
+    const UNIT: &str = "monoize-lite.service";
+
+    fn unit() -> Result<PathBuf, String> {
+        Ok(super::super::cli::config_home()
+            .ok_or("Set HOME or XDG_CONFIG_HOME.")?
+            .join("systemd/user")
+            .join(UNIT))
+    }
+
+    fn quote(path: &Path) -> String {
+        path.to_string_lossy()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('%', "%%")
+            .replace('\n', "\\n")
+    }
+
+    pub(super) fn install(exe: &Path, config: &Path) -> Result<(), String> {
+        let contents = format!(
+            r#"[Unit]
+Description=Monoize Lite
+[Service]
+ExecStart=":{}" lite service -c "{}"
+LimitNOFILE=8192
+Restart=on-failure
+RestartSec=2
+[Install]
+WantedBy=default.target
+"#,
+            quote(exe),
+            quote(config)
+        );
+        let path = unit()?;
+        let changed = !std::fs::read_to_string(&path).is_ok_and(|s| s == contents);
+        if changed {
+            write_config(&path, &contents, true)?;
+            command("systemctl", &["--user", "daemon-reload"])?;
+        }
+        command("systemctl", &["--user", "enable", UNIT])?;
+        command(
+            "systemctl",
+            &["--user", if changed { "restart" } else { "start" }, UNIT],
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn uninstall() -> Result<(), String> {
+        let path = unit()?;
+        if path.exists() {
+            command("systemctl", &["--user", "disable", "--now", UNIT])?;
+            remove(&path)?;
+            command("systemctl", &["--user", "daemon-reload"])?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn user_sid() -> io::Result<String> {
+    let output =
+        command("whoami.exe", &["/user", "/fo", "csv", "/nh"]).map_err(io::Error::other)?;
+    let sid = output
+        .rsplit(',')
+        .next()
+        .unwrap_or_default()
+        .trim_matches('"');
+    if !sid.starts_with("S-1-") || !sid[2..].bytes().all(|b| b == b'-' || b.is_ascii_digit()) {
+        return Err(io::Error::other(
+            "Cannot identify the current Windows user.",
+        ));
+    }
+    Ok(sid.into())
+}
+
+#[cfg(windows)]
+mod platform {
+    use super::*;
+
+    fn task(script: &str) -> Result<(), String> {
+        let script = format!(
+            r#"$ErrorActionPreference='Stop'; $sid='{}'; $name='Monoize Lite '+$sid; {script}"#,
+            user_sid().map_err(|e| e.to_string())?
+        );
+        command(
+            "powershell.exe",
+            &[
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                &script,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn install(exe: &Path, config: &Path) -> Result<(), String> {
+        let literal = |path: &Path| path.to_string_lossy().replace('\'', "''");
+        task(&format!(
+            r#"
+$action = New-ScheduledTaskAction -Execute '{}' -Argument 'lite service -c "{}"'
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User $sid
+$principal = New-ScheduledTaskPrincipal -UserId $sid -LogonType Interactive -RunLevel Limited
+$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+$old = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
+if ($old -and $old.State -eq 'Running') {{ Stop-ScheduledTask -TaskName $name }}
+Register-ScheduledTask -TaskName $name -Action $action -Principal $principal -Trigger $trigger -Settings $settings -Force | Out-Null
+Start-ScheduledTask -TaskName $name
+"#,
+            literal(exe),
+            literal(config)
+        ))
+    }
+
+    pub(super) fn uninstall() -> Result<(), String> {
+        task(
+            r#"
+if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) {
+  Stop-ScheduledTask -TaskName $name
+  Unregister-ScheduledTask -TaskName $name -Confirm:$false
+}
+"#,
+        )
+    }
+}

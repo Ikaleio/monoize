@@ -1,3 +1,4 @@
+import * as features from '@/features'
 import { TableToolbarSearch } from '@/components/ui/data-table-shell'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -295,7 +296,7 @@ export function ChannelModelEditor({
 			: 	<StackedModelList>
 					{visibleModels.map(({ row, index }) => {
 						const modelName = row.model.trim()
-						const unpriced = Boolean(modelName) && !hasBillablePricingModelId(pricedModels, modelName, row.redirect, reasoningSuffixMap, pricingAliases)
+						const unpriced = features.prices && Boolean(modelName) && !hasBillablePricingModelId(pricedModels, modelName, row.redirect, reasoningSuffixMap, pricingAliases)
 						const badge = (
 							<ModelBadge
 								model={modelName}

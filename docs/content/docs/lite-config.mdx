@@ -226,7 +226,7 @@ At the top level, these fields apply to every request. They can also go in a pro
 | --- | --- | --- | --- |
 | `redirects` | table or array of tables | `[]` | Rules for renaming models |
 | `advertise_models` | array of strings | — | Names to add to the model list. No wildcards |
-| `codex_models` | array of strings | `[]` | Models to show in the Codex model picker. Each one has to be in the model list first |
+| `codex_models` | array of strings | All exact model names | By default, the Codex picker lists exact names in the active profile’s upstream order, then `advertise_models`, without duplicates. Set a list to show only those models, or `[]` to turn it off. Wildcards alone don’t add entries. |
 | `media_policy` | table | — | Image processing |
 | `downstream_wire` | table | — | Format of replies to the client |
 | `transforms` | array of tables | `[]` | Transform rules |

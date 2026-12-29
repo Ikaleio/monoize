@@ -1,0 +1,317 @@
+use super::{
+    clients,
+    control::Restart,
+    edit::{self, View},
+    service::{Control, blocking},
+};
+use crate::error::{AppError, AppResult};
+use axum::{
+    Extension, Json, Router,
+    extract::{Path, Query, Request, State},
+    http::{Method, StatusCode, header},
+    response::{
+        IntoResponse, Response, Sse,
+        sse::{Event, KeepAlive},
+    },
+    routing::{get, post, put},
+};
+use futures_util::{StreamExt, stream};
+use monoize_control::{
+    ClientKind, ClientState, ConnectClient, Error, ErrorCode, Listen, Profile, SaveProfile,
+    SelectProfile, Service,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{convert::Infallible, sync::Arc, time::Duration};
+
+pub(super) fn routes() -> Router<Control> {
+    Router::new()
+        .route("/service", get(service).patch(listen))
+        .route("/service/profile", put(select))
+        .route("/service/restart", post(restart))
+        .route("/service/stream", get(events))
+        .route("/profiles", get(profiles).post(create_profile))
+        .route(
+            "/profiles/{name}",
+            put(update_profile).delete(delete_profile),
+        )
+        .route("/clients", get(client_list))
+        .route("/clients/{client}", put(connect).delete(disconnect))
+        .route("/settings", get(settings).put(update_settings))
+        .method_not_allowed_fallback(not_found)
+        .fallback(not_found)
+        .layer(axum::middleware::from_fn(json_errors))
+}
+
+async fn not_found() -> Response {
+    AppError::new(
+        StatusCode::NOT_FOUND,
+        "not_found",
+        "Unknown dashboard endpoint",
+    )
+    .into_response()
+}
+
+// Axum normally answers malformed JSON, paths and query strings with plain text.
+async fn json_errors(request: Request, next: axum::middleware::Next) -> Response {
+    if request.method() == Method::HEAD {
+        return not_found().await;
+    }
+    let response = next.run(request).await;
+    if response.status().is_client_error()
+        && response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .is_some_and(|v| v.as_bytes().starts_with(b"text/plain"))
+    {
+        return AppError::new(
+            response.status(),
+            "invalid_request",
+            "Invalid dashboard request",
+        )
+        .into_response();
+    }
+    response
+}
+
+fn api_error(error: Error) -> AppError {
+    let (status, code) = match error.code {
+        ErrorCode::NotFound => (StatusCode::NOT_FOUND, "not_found"),
+        ErrorCode::AlreadyExists => (StatusCode::CONFLICT, "already_exists"),
+        ErrorCode::File => (StatusCode::INTERNAL_SERVER_ERROR, "file"),
+        ErrorCode::ConfigConflict => (StatusCode::CONFLICT, "config_conflict"),
+        ErrorCode::ProviderConflict => {
+            return AppError::new(StatusCode::CONFLICT, "provider_conflict", error.message)
+                .with_param("expected_updated_at");
+        }
+        ErrorCode::Invalid => (StatusCode::BAD_REQUEST, "invalid"),
+    };
+    AppError::new(status, code, error.message)
+}
+
+fn console_error(error: Error) -> AppError {
+    if error.code == ErrorCode::Invalid {
+        AppError::new(StatusCode::BAD_REQUEST, "invalid_request", error.message)
+    } else {
+        api_error(error)
+    }
+}
+
+async fn service(State(control): State<Control>) -> Json<Service> {
+    Json(control.view().service.clone())
+}
+
+#[derive(Deserialize)]
+struct Revision {
+    revision: String,
+}
+impl Revision {
+    fn check(&self, view: &View) -> Result<(), Error> {
+        if self.revision == view.service.revision {
+            Ok(())
+        } else {
+            Err(edit::stale())
+        }
+    }
+}
+
+async fn listen(
+    State(control): State<Control>,
+    Query(revision): Query<Revision>,
+    Json(input): Json<Listen>,
+) -> AppResult<Json<Service>> {
+    let view = control
+        .save(move |doc, v| {
+            revision.check(v)?;
+            if input.listen.trim() != v.service.listen {
+                edit::set_field(doc.as_table_mut(), "listen", input.listen.trim());
+            }
+            Ok(())
+        })
+        .await
+        .map_err(api_error)?;
+    Ok(Json(view.service.clone()))
+}
+
+async fn select(
+    State(control): State<Control>,
+    Json(input): Json<SelectProfile>,
+) -> AppResult<Json<Service>> {
+    let view = control
+        .save(move |doc, v| {
+            if let Some(name) = &input.name
+                && !v.profiles.iter().any(|p| &p.name == name)
+            {
+                return Err(edit::error(ErrorCode::NotFound, "Profile not found."));
+            }
+            edit::activate(doc, input.name.as_deref());
+            Ok(())
+        })
+        .await
+        .map_err(api_error)?;
+    Ok(Json(view.service.clone()))
+}
+
+async fn restart() -> impl IntoResponse {
+    (
+        StatusCode::ACCEPTED,
+        Extension(Restart),
+        [(header::CONNECTION, "close")],
+        Json(json!({})),
+    )
+}
+
+async fn events(State(control): State<Control>) -> impl IntoResponse {
+    let stream = stream::unfold(
+        (control.state, None::<Arc<View>>),
+        |(mut receiver, old)| async move {
+            if old.is_some() {
+                receiver.changed().await.ok()?;
+            }
+            let view = receiver.borrow_and_update().clone();
+            let mut events = Vec::with_capacity(2);
+            if old.as_ref().is_none_or(|p| p.service != view.service) {
+                events.push(Ok::<_, Infallible>(
+                    Event::default()
+                        .event("service")
+                        .json_data(&view.service)
+                        .unwrap(),
+                ));
+            }
+            if old.as_ref().is_none_or(|p| p.profiles != view.profiles) {
+                events.push(Ok(Event::default()
+                    .event("profiles")
+                    .json_data(&view.profiles)
+                    .unwrap()));
+            }
+            Some((stream::iter(events), (receiver, Some(view))))
+        },
+    )
+    .flatten();
+    Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(12)))
+}
+
+async fn profiles(State(control): State<Control>) -> Json<Vec<Profile>> {
+    Json(control.view().profiles.clone())
+}
+
+async fn create_profile(
+    State(c): State<Control>,
+    Query(r): Query<Revision>,
+    Json(input): Json<SaveProfile>,
+) -> AppResult<Json<Profile>> {
+    save_profile(c, r, None, input).await
+}
+
+async fn update_profile(
+    State(c): State<Control>,
+    Path(name): Path<String>,
+    Query(r): Query<Revision>,
+    Json(input): Json<SaveProfile>,
+) -> AppResult<Json<Profile>> {
+    save_profile(c, r, Some(name), input).await
+}
+
+async fn save_profile(
+    control: Control,
+    revision: Revision,
+    previous: Option<String>,
+    input: SaveProfile,
+) -> AppResult<Json<Profile>> {
+    let name = input.name.clone();
+    let view = control
+        .save(move |doc, v| {
+            revision.check(v)?;
+            edit::save_profile(doc, previous.as_deref(), &input.name, &input.providers)
+        })
+        .await
+        .map_err(api_error)?;
+    Ok(Json(
+        view.profiles
+            .iter()
+            .find(|p| p.name == name)
+            .unwrap()
+            .clone(),
+    ))
+}
+
+async fn delete_profile(
+    State(control): State<Control>,
+    Path(name): Path<String>,
+    Query(revision): Query<Revision>,
+) -> AppResult<Json<Value>> {
+    control
+        .save(move |doc, v| {
+            revision.check(v)?;
+            edit::remove_profile(doc, &name)
+        })
+        .await
+        .map_err(api_error)?;
+    Ok(Json(json!({})))
+}
+
+async fn client_list(State(control): State<Control>) -> Json<Vec<ClientState>> {
+    let view = control.view();
+    Json(
+        blocking(move || {
+            clients::states(view.access.as_ref().and_then(|a| a.client().ok()).as_ref())
+        })
+        .await,
+    )
+}
+
+async fn connect(
+    State(control): State<Control>,
+    Path(client): Path<ClientKind>,
+    Json(input): Json<ConnectClient>,
+) -> AppResult<Json<ClientState>> {
+    client_change(control, client, Some(input)).await
+}
+
+async fn disconnect(
+    State(control): State<Control>,
+    Path(client): Path<ClientKind>,
+) -> AppResult<Json<ClientState>> {
+    client_change(control, client, None).await
+}
+
+async fn client_change(
+    control: Control,
+    client: ClientKind,
+    input: Option<ConnectClient>,
+) -> AppResult<Json<ClientState>> {
+    let view = control.view();
+    blocking(move || {
+        let access = view.access.as_ref().map(|a| a.client());
+        if let Some(input) = input {
+            let gateway = access
+                .as_ref()
+                .ok_or_else(|| edit::invalid("Start the gateway before connecting a client."))?
+                .as_ref()
+                .map_err(Clone::clone)?;
+            clients::connect(gateway, client, &input.model, input.small_model.as_deref())?;
+        } else {
+            clients::disconnect(client)?;
+        }
+        let states = clients::states(access.and_then(Result::ok).as_ref());
+        Ok(Json(
+            states.into_iter().find(|s| s.client == client).unwrap(),
+        ))
+    })
+    .await
+    .map_err(api_error)
+}
+
+async fn settings(State(control): State<Control>) -> Response {
+    Json(&control.view().settings).into_response()
+}
+async fn update_settings(
+    State(control): State<Control>,
+    Json(input): Json<edit::SettingsPatch>,
+) -> AppResult<Response> {
+    let view = control
+        .save(move |doc, v| input.apply(doc, v))
+        .await
+        .map_err(console_error)?;
+    Ok(Json(&view.settings).into_response())
+}

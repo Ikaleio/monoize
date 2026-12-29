@@ -9,6 +9,10 @@ Usage: monoize lite [run] [FILE.toml] [OPTIONS]
        monoize lite profiles [-c FILE]
        monoize lite check [-c FILE]
        monoize lite init [-c FILE] [--force]
+       monoize lite install [-c FILE]   Start Lite now and at login
+       monoize lite uninstall           Stop Lite and remove it from login
+       monoize lite status              Check the background service
+       monoize lite service [-c FILE]   Run under a service manager
 
   -c, --config FILE           Override config discovery
       --listen IP:PORT        Override the listener address
@@ -68,6 +72,7 @@ pub enum LogFormat {
 #[derive(Clone, Debug, Default)]
 pub struct LiteRunArgs {
     pub config: PathBuf,
+    pub service: bool,
     pub listen: Option<String>,
     pub profile: Option<String>,
     pub storage: Option<String>,
@@ -79,6 +84,9 @@ pub struct LiteRunArgs {
 #[derive(Debug)]
 pub enum LiteCommand {
     Run(LiteRunArgs),
+    Install { config: PathBuf },
+    Uninstall,
+    Status,
     Use { config: PathBuf, profile: String },
     Profiles { config: PathBuf },
     Check { config: PathBuf },
@@ -86,12 +94,21 @@ pub enum LiteCommand {
     Help,
 }
 
+fn env_path(key: &str) -> Option<PathBuf> {
+    std::env::var_os(key)
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+}
+
+pub(super) fn config_home() -> Option<PathBuf> {
+    env_path("XDG_CONFIG_HOME").or_else(|| std::env::home_dir().map(|home| home.join(".config")))
+}
+
+fn user_config() -> Option<PathBuf> {
+    config_home().map(|dir| dir.join("monoize/lite.toml"))
+}
+
 fn discover_config() -> PathBuf {
-    let env_path = |key| {
-        std::env::var_os(key)
-            .filter(|path| !path.is_empty())
-            .map(PathBuf::from)
-    };
     if let Some(path) = env_path("MONOIZE_LITE_CONFIG") {
         return path;
     }
@@ -99,24 +116,20 @@ fn discover_config() -> PathBuf {
     if local.is_file() {
         return local;
     }
-    env_path("XDG_CONFIG_HOME")
-        .or_else(|| env_path("HOME").map(|home| home.join(".config")))
-        .map(|dir| dir.join("monoize/lite.toml"))
-        .filter(|path| path.is_file())
-        .unwrap_or(local)
+    user_config().filter(|path| path.is_file()).unwrap_or(local)
 }
 
 fn default_init_config() -> PathBuf {
-    std::env::var_os("MONOIZE_LITE_CONFIG")
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("monoize-lite.toml"))
+    env_path("MONOIZE_LITE_CONFIG").unwrap_or_else(|| PathBuf::from("monoize-lite.toml"))
 }
 
 pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<LiteCommand, String> {
     let mut args = args.into_iter().peekable();
     let command = match args.peek().map(String::as_str) {
-        Some("run" | "use" | "profiles" | "check" | "init") => args.next().unwrap(),
+        Some(
+            "run" | "use" | "profiles" | "check" | "init" | "install" | "uninstall" | "status"
+            | "service",
+        ) => args.next().unwrap(),
         _ => String::from("run"),
     };
     let run = command == "run";
@@ -137,7 +150,11 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<LiteCommand,
         };
         match flag {
             "--help" | "-h" => return Ok(LiteCommand::Help),
-            "-c" | "--config" if config.is_none() => config = Some(PathBuf::from(value()?)),
+            "-c" | "--config"
+                if config.is_none() && !matches!(command.as_str(), "status" | "uninstall") =>
+            {
+                config = Some(PathBuf::from(value()?))
+            }
             "--force" if command == "init" && inline.is_none() => force = true,
             "--listen" if run => options.listen = Some(value()?),
             "--profile" if run => options.profile = Some(value()?),
@@ -162,6 +179,27 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<LiteCommand,
             }
             _ => return Err(format!("unexpected argument: {arg}")),
         }
+    }
+    match command.as_str() {
+        "status" => return Ok(LiteCommand::Status),
+        "uninstall" => return Ok(LiteCommand::Uninstall),
+        "install" | "service" => {
+            let path = config
+                .or_else(|| env_path("MONOIZE_LITE_CONFIG"))
+                .or_else(user_config)
+                .ok_or("Set HOME or XDG_CONFIG_HOME to locate the Lite configuration.")?;
+            let config = std::path::absolute(path).map_err(|e| e.to_string())?;
+            return Ok(if command == "install" {
+                LiteCommand::Install { config }
+            } else {
+                LiteCommand::Run(LiteRunArgs {
+                    config,
+                    service: true,
+                    ..options
+                })
+            });
+        }
+        _ => {}
     }
     let config = config.unwrap_or_else(|| {
         if command == "init" {

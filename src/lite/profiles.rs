@@ -1,4 +1,7 @@
-use super::config::{LiteConfig, LiteUpstreamConfig, ordered_pairs, read_config};
+use super::{
+    config::{LiteConfig, LiteUpstreamConfig, ordered_pairs, read_config},
+    edit,
+};
 use crate::legacy_transform_migration::{
     lower_legacy_transform_rules, validate_capability_overrides, validate_downstream_wire,
 };
@@ -164,65 +167,70 @@ pub struct LiteProfileSummary {
     pub redirect_count: usize,
 }
 
+/// List selectable profiles in file order, including inherited redirects.
 pub fn list_profiles(path: &Path) -> Result<Vec<LiteProfileSummary>, String> {
-    let config = LiteConfig::parse(&read_config(path)?)?;
-    let mut profiles = Vec::with_capacity(config.profiles.len());
-    for (name, profile) in config.profiles {
-        let upstreams = profile.use_upstreams.unwrap_or_else(|| {
-            profile
-                .upstreams
-                .as_ref()
-                .unwrap_or(&config.upstreams)
-                .iter()
-                .map(|upstream| upstream.id.clone())
-                .collect()
-        });
-        profiles.push(LiteProfileSummary {
-            active: config.active_profile.as_ref() == Some(&name),
-            name,
-            upstreams,
-            redirect_count: config.policy.redirects.len() + profile.policy.redirects.len(),
-        });
-    }
-    Ok(profiles)
+    let source = read_config(path)?;
+    let config = LiteConfig::parse(&source)?;
+    let doc = edit::document(&source).map_err(|e| e.message)?;
+    Ok(edit::profiles(doc.as_table())
+        .into_iter()
+        .map(|p| LiteProfileSummary {
+            active: config.active_profile.as_ref() == Some(&p.name),
+            redirect_count: config.policy.redirects.len()
+                + config.profiles[&p.name].policy.redirects.len(),
+            name: p.name,
+            upstreams: p.providers,
+        })
+        .collect())
 }
 
+/// Activate a profile with the same validation and atomic write as the desktop editor.
 pub fn switch_active_profile(path: &Path, profile: &str) -> Result<(), String> {
-    let path = path
-        .canonicalize()
-        .map_err(|error| format!("{}: {error}", path.display()))?;
-    let mut document = read_config(&path)?
-        .parse::<toml_edit::DocumentMut>()
-        .map_err(|error| error.message().to_owned())?;
-    let mut value = toml_edit::Value::from(profile);
-    if let Some(current) = document
-        .get("active_profile")
-        .and_then(toml_edit::Item::as_value)
-    {
-        *value.decor_mut() = current.decor().clone();
-    }
-    document["active_profile"] = toml_edit::Item::Value(value);
-    let updated = document.to_string();
-    LiteConfig::parse(&updated)?.compile(None)?;
-    write_config(&path, &updated, true)
+    let current = edit::load(path);
+    edit::save(path, &current.view, |doc, _| {
+        edit::activate(doc, Some(profile));
+        Ok(())
+    })
+    .map(|_| ())
+    .map_err(|e| e.message)
 }
 
 pub(super) fn write_config(path: &Path, source: &str, replace: bool) -> Result<(), String> {
-    let write = || -> std::io::Result<()> {
+    write_checked(path, source, replace, || Ok(())).map_err(|e| e.message)
+}
+
+pub(super) fn write_checked(
+    path: &Path,
+    source: &str,
+    replace: bool,
+    check: impl FnOnce() -> Result<(), monoize_control::Error>,
+) -> Result<(), monoize_control::Error> {
+    let failed = |e: std::io::Error| {
+        super::edit::error(
+            monoize_control::ErrorCode::File,
+            format!("{}: {e}", path.display()),
+        )
+    };
+    let path =
+        super::files::resolve(&std::path::absolute(path).map_err(failed)?).map_err(failed)?;
+    let prepare = || -> std::io::Result<tempfile::NamedTempFile> {
         let parent = path.parent().unwrap_or_else(|| Path::new("."));
         std::fs::create_dir_all(parent)?;
         let mut file = tempfile::NamedTempFile::new_in(parent)?;
-        if replace && let Ok(meta) = std::fs::metadata(path) {
-            let _ = file.as_file().set_permissions(meta.permissions());
-        }
+        // A saved configuration can acquire an inline credential at any time.
+        #[cfg(unix)]
+        file.as_file()
+            .set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
         file.write_all(source.as_bytes())?;
         file.as_file().sync_all()?;
-        if replace {
-            file.persist(path)?;
-        } else {
-            file.persist_noclobber(path)?;
-        }
-        Ok(())
+        Ok(file)
     };
-    write().map_err(|error| format!("{}: {error}", path.display()))
+    let file = prepare().map_err(failed)?;
+    check()?;
+    if replace {
+        file.persist(path).map_err(|e| failed(e.error))?;
+    } else {
+        file.persist_noclobber(path).map_err(|e| failed(e.error))?;
+    }
+    Ok(())
 }

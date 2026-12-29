@@ -16,6 +16,7 @@
   "ignorePatterns": [
     "node_modules",
     "dist",
+    "dist-desktop",
     "artifacts"
   ],
   "env": {

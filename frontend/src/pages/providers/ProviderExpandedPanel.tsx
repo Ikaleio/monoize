@@ -97,7 +97,7 @@ function ChannelRowItem({
           channel={channel}
           className="size-6 max-sm:after:absolute max-sm:after:-inset-1.5"
         />
-        <span className="min-w-0 truncate py-1 -my-1 font-medium text-foreground [text-box:trim-both_cap_alphabetic] sm:max-w-[12rem] sm:shrink-0">
+        <span className="min-w-0 truncate py-1 -my-1 font-typed font-medium text-foreground [text-box:trim-both_cap_alphabetic] sm:max-w-[12rem] sm:shrink-0">
           {channel.name}
         </span>
         <span

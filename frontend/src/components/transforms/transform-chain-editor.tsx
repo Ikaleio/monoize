@@ -11,6 +11,7 @@ import {
   Settings2,
   Trash2,
 } from "lucide-react";
+import * as features from "@/features";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -160,7 +161,9 @@ const LAYER_LINKS: Record<TransformLayer, string> = {
   apiKey: "/dashboard/tokens",
 };
 
-const LAYER_ORDER: TransformLayer[] = ["provider", "global", "apiKey"];
+const LAYER_ORDER: TransformLayer[] = features.apiKeys
+  ? ["provider", "global", "apiKey"]
+  : ["provider", "global"];
 
 /** Read-only execution-order line with the current layer emphasized (TCU-13). */
 function LayerOrderLine({ layer }: { layer: TransformLayer }) {

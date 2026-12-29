@@ -1,0 +1,189 @@
+/** The bridge to the native window around the page. It carries streams and what a page cannot do. */
+import { useSyncExternalStore } from "react";
+import type { SupportedLanguage } from "@/i18n";
+import type { ThemePreference } from "./theme";
+
+export type Preferences = {
+  language: SupportedLanguage | "system";
+  theme: ThemePreference;
+  /** Open the window's app when the user logs in to the computer. */
+  login: boolean;
+};
+
+/** `missing`: no service answers. `connecting`: one is starting or being reconnected. */
+export type ServiceStatus = "missing" | "connecting" | "online";
+
+export type ShellErrorCode = "offline" | "missing_command" | "other";
+
+export class ShellError extends Error {
+  readonly code: ShellErrorCode;
+  constructor(code: ShellErrorCode, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+type Failure = { code: ShellErrorCode; message: string };
+
+type Message =
+  | { id: number; value: null }
+  | { id: number; error: Failure }
+  | { id: number; type: "head"; status: number }
+  | { id: number; type: "chunk"; text: string }
+  | { id: number; type: "end" }
+  | { type: "service"; status: ServiceStatus }
+  | { event: "settings" }
+  | { event: "error"; data: Failure };
+
+declare global {
+  interface Window {
+    monoize: { preferences: Preferences; locale: string };
+    ipc: { postMessage(message: string): void };
+  }
+}
+
+type State = {
+  service: ServiceStatus;
+  preferences: Preferences;
+};
+
+type Handlers = {
+  /** The user asked for the settings from a native menu. */
+  onSettings: () => void;
+  /** Something failed that the page did not ask for, such as a choice in the tray menu. */
+  onFailure: (error: ShellError) => void;
+};
+
+let state: State | undefined;
+const listeners = new Set<() => void>();
+const waiting = new Map<number, (message: Message) => void>();
+let lastId = 0;
+
+const current = () =>
+  (state ??= {
+    service: "connecting",
+    preferences: window.monoize.preferences,
+  });
+
+function update(patch: Partial<State>) {
+  state = { ...current(), ...patch };
+  for (const listener of listeners) listener();
+}
+
+const post = (message: object) =>
+  window.ipc.postMessage(JSON.stringify(message));
+
+function receive(message: Message, handlers: Handlers) {
+  if ("id" in message) waiting.get(message.id)?.(message);
+  else if ("type" in message) update({ service: message.status });
+  else if (message.event === "settings") handlers.onSettings();
+  else
+    handlers.onFailure(new ShellError(message.data.code, message.data.message));
+}
+
+function call(method: string, params?: object): Promise<void> {
+  const id = ++lastId;
+  return new Promise((resolve, reject) => {
+    waiting.set(id, (message) => {
+      waiting.delete(id);
+      if ("error" in message)
+        reject(new ShellError(message.error.code, message.error.message));
+      else resolve();
+    });
+    post({ id, shell: { method, params } });
+  });
+}
+
+/** Starts listening, and tells the window that it can send. Returns how to stop. */
+export function startShell(handlers: Handlers) {
+  const listener = (event: Event) =>
+    receive((event as CustomEvent<Message>).detail, handlers);
+  window.addEventListener("monoize", listener);
+  call("ready").catch(handlers.onFailure);
+  return () => window.removeEventListener("monoize", listener);
+}
+
+export const useShell = () =>
+  useSyncExternalStore((listener) => {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  }, current);
+
+export const preferredTheme = () => current().preferences.theme;
+
+/** The language to show now. `system` is that of the computer, which the page cannot see itself. */
+export function preferredLanguage(
+  { language } = current().preferences,
+): SupportedLanguage {
+  if (language !== "system") return language;
+  const tag = window.monoize.locale.toLowerCase();
+  if (tag.startsWith("zh")) return /hant|tw|hk|mo/.test(tag) ? "zh-TW" : "zh";
+  return tag.startsWith("ja") ? "ja" : "en";
+}
+
+/** Installs the service if there is none, and starts it. */
+export const installService = () => call("install");
+
+/** Opens the service's own file, or that of a client, in the user's editor. */
+export const openConfigFile = (client?: string) =>
+  call("open_config", { client });
+
+export async function savePreferences(preferences: Preferences) {
+  await call("save_preferences", preferences);
+  update({ preferences });
+}
+
+/** Opens a stream through the window: one `pull` allows it to send one chunk. */
+export function openShellStream(
+  path: string,
+  signal: AbortSignal,
+): Promise<Response> {
+  const id = ++lastId;
+  const encoder = new TextEncoder();
+  const close = () => {
+    waiting.delete(id);
+    post({ type: "close", id });
+  };
+  return new Promise((resolve, reject) => {
+    let body: ReadableStreamDefaultController<Uint8Array>;
+    let pulled = () => {};
+    signal.addEventListener("abort", () => {
+      if (!waiting.has(id)) return;
+      close();
+      // Rejecting an answer that already arrived does nothing, and so does the reverse.
+      reject(signal.reason);
+      body?.error(signal.reason);
+    });
+    waiting.set(id, (message) => {
+      if (!("type" in message)) return;
+      if (message.type === "head") {
+        const stream = new ReadableStream<Uint8Array>(
+          {
+            start: (controller) => {
+              body = controller;
+            },
+            pull: () => {
+              post({ type: "pull", id });
+              return new Promise((done) => {
+                pulled = done;
+              });
+            },
+            cancel: () => {
+              if (waiting.has(id)) close();
+            },
+          },
+          { highWaterMark: 0 },
+        );
+        resolve(new Response(stream, { status: message.status }));
+      } else if (message.type === "chunk") {
+        body.enqueue(encoder.encode(message.text));
+        pulled();
+      } else if (message.type === "end") {
+        waiting.delete(id);
+        body.close();
+        pulled();
+      }
+    });
+    post({ type: "open", id, path });
+  });
+}

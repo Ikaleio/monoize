@@ -13,6 +13,7 @@ import {
 
 const ENTRIES: readonly SettingEntry[] = SETTING_ENTRIES;
 
+const SHOWN = new Set(ENTRIES.map((entry) => entry.id));
 const ENTRY_IDS_BY_GROUP = new Map<SettingsGroupId, string[]>();
 for (const entry of ENTRIES) {
   ENTRY_IDS_BY_GROUP.set(entry.group, [...(ENTRY_IDS_BY_GROUP.get(entry.group) ?? []), entry.id]);
@@ -67,10 +68,10 @@ export const SettingsSearchContext = createContext<ReadonlySet<string> | null>(n
 
 export function useEntryVisible(id: string): boolean {
   const matches = useContext(SettingsSearchContext);
-  return matches === null || matches.has(id);
+  return SHOWN.has(id) && (matches === null || matches.has(id));
 }
 
 export function useGroupVisible(group: SettingsGroupId): boolean {
   const matches = useContext(SettingsSearchContext);
-  return matches === null || (ENTRY_IDS_BY_GROUP.get(group) ?? []).some((id) => matches.has(id));
+  return (ENTRY_IDS_BY_GROUP.get(group) ?? []).some((id) => matches === null || matches.has(id));
 }

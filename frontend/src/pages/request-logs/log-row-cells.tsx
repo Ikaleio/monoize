@@ -1,11 +1,6 @@
+import * as features from "@/features";
 import { logStatus } from "./utils";
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { CopyButton } from "@/components/ui/copy-button";
 import { Info, Search, TriangleAlert, Zap } from "lucide-react";
 import {
@@ -823,14 +818,14 @@ export function LogRowCells({
                 -
               </span>
             )}
-            <CaptureLink log={log} />
+            {features.capture && <CaptureLink log={log} />}
           </span>
         </span>
       </td>
 
       {!compact && modelCell}
 
-      {(!compact || tokenName || isAdmin) && (
+      {features.apiKeys && (!compact || tokenName || isAdmin) && (
         <td
           data-pair=""
           className="align-middle leading-4 md:min-w-24 md:whitespace-nowrap md:px-2 md:py-1"
@@ -907,7 +902,7 @@ export function LogRowCells({
 
       {!compact && tokenCells}
 
-      {(!compact || hasBreakdownContent) && (
+      {features.prices && (!compact || hasBreakdownContent) && (
         <td className="text-right whitespace-nowrap font-mono align-middle md:px-2 md:py-1">
           {hasBreakdownContent ? (
             <CellTooltip

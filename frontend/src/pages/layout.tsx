@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Navigate, Outlet, Link, useLocation } from "react-router-dom";
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import {
   LayoutDashboard,
@@ -24,7 +25,10 @@ import {
   Wallet,
   CreditCard,
   AlertTriangle,
+  Layers,
+  Plug,
 } from "lucide-react";
+import * as features from "@/features";
 import { useAuth } from "@/hooks/use-auth";
 import { Button } from "@/components/ui/button";
 import {
@@ -51,6 +55,8 @@ import {
 import { motion } from "framer-motion";
 import { cn } from "@/lib/utils";
 import { MonoizeLogo } from "@/components/MonoizeLogo";
+import { ServiceNotice } from "@/components/service/service-notice";
+import { ServiceStatus } from "@/components/service/service-status";
 import { UserCenterMenu } from "@/components/user-center-menu";
 import { springs } from "@/components/ui/motion";
 import {
@@ -61,6 +67,17 @@ import { useMediaQuery } from "@/hooks/use-media-query";
 import { preloadRoute } from "@/lib/route-loaders";
 import { usePersonalUsage } from "@/lib/swr";
 import { readStoredUsageWindow } from "@/lib/usage-window";
+
+interface NavItem {
+  to: string;
+  icon: React.ComponentType<{ className?: string }>;
+  label: string;
+  exact?: boolean;
+}
+
+/** Leaves out the pages of features that this build does not have. */
+const navLinks = (items: (NavItem | false)[]) =>
+  items.filter((item) => item !== false);
 
 const navTransition = springs.snappy;
 
@@ -73,24 +90,14 @@ function PrepareHome() {
   return null;
 }
 
-function NavLink({
-  to,
-  icon: Icon,
-  label,
-  exact = false,
-}: {
-  to: string;
-  icon: React.ComponentType<{ className?: string }>;
-  label: string;
-  exact?: boolean;
-}) {
+function NavLink({ to, icon: Icon, label, exact = false }: NavItem) {
   const location = useLocation();
   const { isMobile, state, setOpenMobile } = useSidebar();
   const isActive = exact
     ? location.pathname === to
     : location.pathname === to || location.pathname.startsWith(to + "/");
   const [intent, setIntent] = useState(false);
-  const prepare = !isActive && to === "/dashboard";
+  const prepare = features.usage && !isActive && to === "/dashboard";
   const onNavIntent = () => {
     preloadRoute(to);
     if (prepare) setIntent(true);
@@ -212,56 +219,102 @@ function SidebarBrandHeader({
   );
 }
 
-function AppSidebar() {
-  const { user } = useAuth();
-  const { t } = useTranslation();
-  const { isMobile, state, setOpenMobile, toggleSidebar } = useSidebar();
-  const collapsed = !isMobile && state === "collapsed";
-  const onNavigate = () => setOpenMobile(false);
-  const isAdmin = user?.role === "super_admin" || user?.role === "admin";
-
-  const navItems = [
-    {
+function navigation(t: TFunction) {
+  // One user needs no division into own and admin pages, so the log joins the other list.
+  const logs = {
+    to: "/dashboard/logs",
+    icon: ScrollText,
+    label: t("nav.logs"),
+  };
+  const navItems = navLinks([
+    features.usage && {
       to: "/dashboard",
       icon: LayoutDashboard,
       label: t("nav.dashboard"),
       exact: true,
     },
-    { to: "/dashboard/tokens", icon: Key, label: t("nav.apiKeys") },
-    { to: "/dashboard/wallet", icon: Wallet, label: t("nav.wallet") },
-    { to: "/dashboard/logs", icon: ScrollText, label: t("nav.logs") },
-    {
+    features.apiKeys && {
+      to: "/dashboard/tokens",
+      icon: Key,
+      label: t("nav.apiKeys"),
+    },
+    features.billing && {
+      to: "/dashboard/wallet",
+      icon: Wallet,
+      label: t("nav.wallet"),
+    },
+    features.accounts && logs,
+    features.playground && {
       to: "/dashboard/playground",
       icon: MessageSquareCode,
       label: t("nav.playground"),
     },
-    { to: "/dashboard/marketplace", icon: Store, label: t("nav.marketplace") },
-    {
+    features.marketplace && {
+      to: "/dashboard/marketplace",
+      icon: Store,
+      label: t("nav.marketplace"),
+    },
+    features.announcements && {
       to: "/dashboard/announcements",
       icon: Bell,
       label: t("nav.announcements"),
     },
-  ];
+  ]);
 
-  const adminNavItems = [
-    { to: "/dashboard/admin", icon: Gauge, label: t("nav.adminDashboard") },
+  const adminNavItems = navLinks([
+    features.usage && {
+      to: "/dashboard/admin",
+      icon: Gauge,
+      label: t("nav.adminDashboard"),
+    },
     { to: "/dashboard/providers", icon: Server, label: t("nav.providers") },
-    { to: "/dashboard/models", icon: Database, label: t("nav.models") },
-    { to: "/dashboard/capabilities", icon: Cpu, label: t("nav.capabilities") },
-    {
+    features.profiles && {
+      to: "/dashboard/profiles",
+      icon: Layers,
+      label: t("nav.profiles"),
+    },
+    !features.accounts && logs,
+    features.clients && {
+      to: "/dashboard/clients",
+      icon: Plug,
+      label: t("nav.clients"),
+    },
+    features.prices && {
+      to: "/dashboard/models",
+      icon: Database,
+      label: t("nav.models"),
+    },
+    features.capabilityRules && {
+      to: "/dashboard/capabilities",
+      icon: Cpu,
+      label: t("nav.capabilities"),
+    },
+    features.billing && {
       to: "/dashboard/plans",
       icon: CalendarClock,
       label: t("nav.billingPlans"),
     },
-    { to: "/dashboard/payments", icon: CreditCard, label: t("nav.payments") },
-    { to: "/dashboard/users", icon: Users, label: t("nav.users") },
-    { to: "/dashboard/groups", icon: Boxes, label: t("nav.groups") },
-    {
+    features.billing && {
+      to: "/dashboard/payments",
+      icon: CreditCard,
+      label: t("nav.payments"),
+    },
+    features.accounts && {
+      to: "/dashboard/users",
+      icon: Users,
+      label: t("nav.users"),
+    },
+    features.groups && {
+      to: "/dashboard/groups",
+      icon: Boxes,
+      label: t("nav.groups"),
+    },
+    features.announcements && {
       to: "/dashboard/admin-announcements",
       icon: Megaphone,
       label: t("nav.manageAnnouncements"),
     },
-    {
+    features.customTransforms && {
       to: "/dashboard/custom-transforms",
       icon: Code2,
       label: t("nav.customTransforms"),
@@ -271,7 +324,18 @@ function AppSidebar() {
       icon: Settings,
       label: t("nav.systemSettings"),
     },
-  ];
+  ]);
+  return { navItems, adminNavItems };
+}
+
+function AppSidebar() {
+  const { user } = useAuth();
+  const { t } = useTranslation();
+  const { isMobile, state, setOpenMobile, toggleSidebar } = useSidebar();
+  const collapsed = !isMobile && state === "collapsed";
+  const onNavigate = () => setOpenMobile(false);
+  const isAdmin = user?.role === "super_admin" || user?.role === "admin";
+  const { navItems, adminNavItems } = navigation(t);
 
   return (
     <Sidebar variant="sidebar" collapsible="icon">
@@ -285,20 +349,24 @@ function AppSidebar() {
       <SidebarSeparator className="mx-3" />
       <SidebarContent>
         <nav aria-label={t("nav.sidebarTitle")}>
-          <SidebarGroup className="p-3 group-data-[collapsible=icon]:px-4">
-            <SidebarGroupContent>
-              <SidebarMenu>
-                {navItems.map((item) => (
-                  <NavLink key={item.to} {...item} />
-                ))}
-              </SidebarMenu>
-            </SidebarGroupContent>
-          </SidebarGroup>
+          {features.accounts && (
+            <SidebarGroup className="p-3 group-data-[collapsible=icon]:px-4">
+              <SidebarGroupContent>
+                <SidebarMenu>
+                  {navItems.map((item) => (
+                    <NavLink key={item.to} {...item} />
+                  ))}
+                </SidebarMenu>
+              </SidebarGroupContent>
+            </SidebarGroup>
+          )}
           {isAdmin && (
             <>
-              <SidebarSeparator className="mx-3" />
+              {features.accounts && <SidebarSeparator className="mx-3" />}
               <SidebarGroup className="p-3 group-data-[collapsible=icon]:px-4">
-                <SidebarGroupLabel>{t("nav.admin")}</SidebarGroupLabel>
+                {features.accounts && (
+                  <SidebarGroupLabel>{t("nav.admin")}</SidebarGroupLabel>
+                )}
                 <SidebarGroupContent>
                   <SidebarMenu>
                     {adminNavItems.map((item) => (
@@ -313,7 +381,11 @@ function AppSidebar() {
       </SidebarContent>
       <SidebarFooter className="gap-3 p-3">
         <SidebarSeparator className="mx-0" />
-        <UserCenterMenu collapsed={collapsed} onNavigate={onNavigate} />
+        {features.accounts ? (
+          <UserCenterMenu collapsed={collapsed} onNavigate={onNavigate} />
+        ) : (
+          <ServiceStatus collapsed={collapsed} />
+        )}
       </SidebarFooter>
     </Sidebar>
   );
@@ -408,6 +480,7 @@ export function DashboardLayout() {
             </div>
           </div>
         )}
+        {features.shell && <ServiceNotice />}
         {/* The pane spans the full width so its scrollbar sits at the viewport edge (DL7c).
             Its gutter is always reserved, so short and long pages lay out at the same width. */}
         <main

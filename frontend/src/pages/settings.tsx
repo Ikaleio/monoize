@@ -4,6 +4,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { SearchX, SlidersHorizontal } from "lucide-react";
 import { toast } from "sonner";
 
+import * as features from "@/features";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -81,6 +82,7 @@ import {
 import { SettingsCategoryNav } from "@/components/settings/settings-category-nav";
 import { SettingsSaveBar } from "@/components/settings/settings-save-bar";
 import { SettingsPageSkeleton } from "@/components/settings/settings-skeleton";
+import { AppSection } from "@/components/settings/app-section";
 import { SiteSection } from "@/components/settings/site-section";
 import { AccessSection } from "@/components/settings/access-section";
 import { RoutingSection } from "@/components/settings/routing-section";
@@ -88,6 +90,19 @@ import { BillingSection } from "@/components/settings/billing-section";
 import { PrivacySection } from "@/components/settings/privacy-section";
 
 const HIGHLIGHT_MS = 2000;
+
+function RuntimeSettingsLink() {
+  const { t } = useTranslation();
+  return (
+    <Link
+      className={buttonVariants({ variant: "outline", className: "max-[375px]:size-11" })}
+      to="/dashboard/admin-settings/runtime"
+    >
+      <SlidersHorizontal />
+      <span className="max-[375px]:sr-only">{t("runtime.title")}</span>
+    </Link>
+  );
+}
 
 export function SettingsPage() {
   const { t, i18n } = useTranslation();
@@ -109,7 +124,7 @@ export function SettingsPage() {
   const [saving, setSaving] = useState(false);
   const [activeCategory, setActiveCategory] = useSearchParamState<SettingsCategoryId>(
     "category",
-    "site",
+    SETTINGS_CATEGORY_IDS[0],
     SETTINGS_CATEGORY_IDS,
   );
   const [searchParams, setSearchParams] = useSearchParams();
@@ -226,7 +241,7 @@ export function SettingsPage() {
       (current) => {
         const next = new URLSearchParams(current);
         next.delete("setting");
-        if (category === "site") next.delete("category");
+        if (category === SETTINGS_CATEGORY_IDS[0]) next.delete("category");
         else if (category) next.set("category", category);
         return next;
       },
@@ -359,15 +374,7 @@ export function SettingsPage() {
   const header = (
     <PageHeader
       title={t("settings.title")}
-      actions={
-        <Link
-          className={buttonVariants({ variant: "outline", className: "max-[375px]:size-11" })}
-          to="/dashboard/admin-settings/runtime"
-        >
-          <SlidersHorizontal />
-          <span className="max-[375px]:sr-only">{t("runtime.title")}</span>
-        </Link>
-      }
+      actions={features.runtimeSettings && <RuntimeSettingsLink />}
     />
   );
 
@@ -390,8 +397,10 @@ export function SettingsPage() {
 
   const renderCategoryContent = (id: SettingsCategoryId) => {
     switch (id) {
+      case "app":
+        return features.shell && <AppSection />;
       case "site":
-        return (
+        return features.accounts && (
           <SiteSection
             settings={currentSettings}
             onChange={handleChange}
@@ -402,7 +411,7 @@ export function SettingsPage() {
           />
         );
       case "access":
-        return <AccessSection settings={currentSettings} onChange={handleChange} />;
+        return features.accounts && <AccessSection settings={currentSettings} onChange={handleChange} />;
       case "models":
         return (
           <>
@@ -463,7 +472,7 @@ export function SettingsPage() {
           />
         );
       case "billing":
-        return <BillingSection settings={currentSettings} onChange={handleChange} />;
+        return features.prices && <BillingSection settings={currentSettings} onChange={handleChange} />;
       case "privacy":
         return <PrivacySection settings={currentSettings} onChange={handleChange} />;
     }

@@ -1,5 +1,5 @@
-import useSWR, { mutate, preload } from "swr";
-import type { SWRConfiguration } from "swr";
+import useSWR, { mutate, preload, type SWRConfiguration } from "swr";
+import * as features from "@/features";
 import { api } from "./api";
 import type {
   RequestLogSummary,
@@ -159,7 +159,7 @@ const defaultConfig: SWRConfiguration = {
 
 // Current user hook
 export function useCurrentUser(config?: SWRConfiguration) {
-  return useSWR<User>(SWR_KEYS.ME, fetchers.me, {
+  return useSWR<User>(features.accounts ? SWR_KEYS.ME : null, fetchers.me, {
     ...defaultConfig,
     ...config,
   });
@@ -254,7 +254,7 @@ export function useSettings(config?: SWRConfiguration) {
 
 // Public settings hook (no auth required)
 export function usePublicSettings(config?: SWRConfiguration) {
-  return useSWR<PublicSystemSettings>(SWR_KEYS.PUBLIC_SETTINGS, fetchers.publicSettings, {
+  return useSWR<PublicSystemSettings>(features.accounts ? SWR_KEYS.PUBLIC_SETTINGS : null, fetchers.publicSettings, {
     ...defaultConfig,
     ...config,
   });
@@ -280,7 +280,7 @@ export function useProviderDetail(
 }
 
 export function useDashboardGroups(enabled = true, config?: SWRConfiguration) {
-  return useSWR<Group[]>(enabled ? SWR_KEYS.DASHBOARD_GROUPS : null, fetchers.dashboardGroups, {
+  return useSWR<Group[]>(features.groups && enabled ? SWR_KEYS.DASHBOARD_GROUPS : null, fetchers.dashboardGroups, {
     ...defaultConfig,
     ...config,
   });
@@ -342,14 +342,14 @@ export function useCapabilityResolution(
 }
 
 export function useModelMetadata(config?: SWRConfiguration) {
-  return useSWR<ModelMetadataRecord[]>(SWR_KEYS.MODEL_METADATA, fetchers.modelMetadata, {
+  return useSWR<ModelMetadataRecord[]>(features.prices ? SWR_KEYS.MODEL_METADATA : null, fetchers.modelMetadata, {
     ...defaultConfig,
     ...config,
   });
 }
 
 export function useModelPrices(config?: SWRConfiguration) {
-  return useSWR<ModelPriceRecord[]>(SWR_KEYS.MODEL_PRICES, fetchers.modelPrices, {
+  return useSWR<ModelPriceRecord[]>(features.prices ? SWR_KEYS.MODEL_PRICES : null, fetchers.modelPrices, {
     ...defaultConfig,
     ...config,
   });

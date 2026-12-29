@@ -1,0 +1,71 @@
+/* The fonts of ../../fonts.css in the build itself. scripts/desktop-fonts.py writes the files. */
+@font-face {
+	font-family: 'Noto Sans SC';
+	font-weight: 400;
+	font-display: block;
+	src: url('./sans.woff2') format('woff2');
+}
+@font-face {
+	font-family: 'Noto Sans SC';
+	font-weight: 500;
+	font-display: block;
+	src: url('./sans.woff2') format('woff2');
+}
+@font-face {
+	font-family: 'Noto Sans SC';
+	font-weight: 700;
+	font-display: block;
+	src: url('./sans.woff2') format('woff2');
+}
+@font-face {
+	font-family: 'Noto Serif SC';
+	font-weight: 600;
+	font-display: block;
+	src: url('./serif.woff2') format('woff2');
+}
+@font-face {
+	font-family: 'Sarasa Mono SC';
+	font-weight: 400;
+	font-display: block;
+	src: url('./mono.woff2') format('woff2');
+}
+
+/*
+ * The files hold only the characters of the interface. A name that a user typed would mix them with
+ * the system's font inside one word, so for names the Latin part is used, and the system's Han.
+ */
+@font-face {
+	font-family: 'Noto Sans SC Latin';
+	font-weight: 400;
+	font-display: block;
+	src: url('./sans.woff2') format('woff2');
+	unicode-range: U+0-2E7F;
+}
+@font-face {
+	font-family: 'Noto Sans SC Latin';
+	font-weight: 500;
+	font-display: block;
+	src: url('./sans.woff2') format('woff2');
+	unicode-range: U+0-2E7F;
+}
+@font-face {
+	font-family: 'Noto Sans SC Latin';
+	font-weight: 700;
+	font-display: block;
+	src: url('./sans.woff2') format('woff2');
+	unicode-range: U+0-2E7F;
+}
+
+html:root {
+	--font-typed:
+		'Noto Sans SC Latin', 'PingFang SC', 'Hiragino Sans GB',
+		'Microsoft YaHei', 'Segoe UI', sans-serif;
+}
+input:not(.font-mono),
+textarea:not(.font-mono) {
+	font-family: var(--font-typed);
+}
+input:not(.font-mono)::placeholder,
+textarea:not(.font-mono)::placeholder {
+	font-family: var(--font-sans-cjk);
+}

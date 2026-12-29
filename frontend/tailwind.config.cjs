@@ -11,6 +11,7 @@ module.exports = {
     extend: {
       fontFamily: {
         sans: ['var(--font-sans-cjk)'],
+        typed: ['var(--font-typed)'],
         display: ['var(--font-display)'],
         mono: ['var(--font-code)'],
       },

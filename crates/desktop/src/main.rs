@@ -1,0 +1,327 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+
+#[cfg(not(desktop_dev))]
+mod assets;
+mod commands;
+mod connection;
+mod instance;
+mod page;
+mod preferences;
+mod service;
+mod streams;
+mod tray;
+
+use anyhow::Result;
+use commands::{Failure, Shell};
+use page::{Message, Page};
+use preferences::{Frame, Preferences};
+use serde::Serialize;
+use serde_json::json;
+use service::{Profile, Service, Update};
+use tao::{
+    event::{Event, StartCause, WindowEvent},
+    event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget},
+};
+use tray::Tray;
+
+type Proxy = EventLoopProxy<Action>;
+type Host = EventLoopWindowTarget<Action>;
+
+enum Action {
+    Open,
+    Settings,
+    Quit,
+    Switch(Option<String>),
+    Page(u64, String),
+    Completed(u64, u64, Result<Option<Preferences>, Failure>),
+    Service(Update),
+    Stream(u64, streams::Output),
+    Error(Failure),
+}
+
+struct Desktop {
+    proxy: Proxy,
+    tray: Tray,
+    prefs: Preferences,
+    frame: Option<Frame>,
+    page: Option<Page>,
+    generation: u64,
+    service: Option<Service>,
+    profiles: Vec<Profile>,
+    status: &'static str,
+    settings: bool,
+    error: Option<Failure>,
+}
+
+impl Desktop {
+    fn start(proxy: Proxy) -> Result<Self> {
+        let (prefs, error) = match Preferences::load() {
+            Ok(prefs) => (prefs, None),
+            Err(e) => (Preferences::default(), Some(Failure::other(e))),
+        };
+        tokio::spawn(service::watch(proxy.clone()));
+        Ok(Self {
+            tray: Tray::new(prefs.language, &proxy)?,
+            proxy,
+            prefs,
+            frame: Frame::load(),
+            page: None,
+            generation: 0,
+            service: None,
+            profiles: Vec::new(),
+            status: "connecting",
+            settings: false,
+            error,
+        })
+    }
+
+    fn open(&mut self, host: &Host) -> Result<()> {
+        if let Some(page) = &self.page {
+            page.window.set_minimized(false);
+            page.window.set_focus();
+            self.notifications()?;
+        } else {
+            self.generation += 1;
+            self.page = Some(Page::open(
+                host,
+                self.proxy.clone(),
+                self.generation,
+                self.prefs,
+                self.frame,
+            )?);
+        }
+        Ok(())
+    }
+
+    fn close(&mut self) -> Result<()> {
+        if let Some(page) = self.page.take() {
+            let frame = Frame::capture(&page.window).or(self.frame);
+            drop(page);
+            if let Some(frame) = frame {
+                self.frame = Some(frame);
+                frame.save()?;
+            }
+        }
+        Ok(())
+    }
+
+    fn send(&self, detail: &impl Serialize) -> Result<()> {
+        if let Some(page) = self.page.as_ref().filter(|page| page.ready) {
+            page.send(detail)?;
+        }
+        Ok(())
+    }
+
+    fn notifications(&mut self) -> Result<()> {
+        if self.page.as_ref().is_some_and(|page| page.ready) {
+            if self.settings {
+                self.send(&json!({"event":"settings","data":null}))?;
+                self.settings = false;
+            }
+            if let Some(error) = self.error.take() {
+                self.send(&json!({"event":"error","data":error}))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn status(&self) -> Result<()> {
+        self.send(&json!({"type":"service","status":self.status}))
+    }
+
+    fn service(&mut self, update: Update) -> Result<()> {
+        let previous = self.status;
+        match update {
+            Update::Status(service) => {
+                self.service = Some(service);
+                self.status = "online";
+            }
+            Update::Profiles(profiles) => self.profiles = profiles,
+            Update::Offline => {
+                self.status = if self.service.take().is_some() {
+                    "connecting"
+                } else {
+                    "missing"
+                };
+                self.profiles.clear();
+            }
+        }
+        if self.status != previous {
+            self.status()?;
+        }
+        self.tray.update(self.service.as_ref(), &self.profiles)
+    }
+
+    fn dispatch(&mut self, body: &str) -> Result<()> {
+        let message = match serde_json::from_str::<Message>(body) {
+            Ok(message) => message,
+            Err(_) => {
+                #[derive(serde::Deserialize)]
+                struct Id {
+                    id: u64,
+                }
+                if let Ok(Id { id }) = serde_json::from_str(body) {
+                    return self.send(&json!({"id":id,"error":Failure::other("Invalid request")}));
+                }
+                return Ok(());
+            }
+        };
+        let generation = self.generation;
+        let Some(page) = &mut self.page else {
+            return Ok(());
+        };
+        match message {
+            Message::Stream(input) => page.streams.handle(input, generation, &self.proxy),
+            Message::Shell {
+                id,
+                shell: Shell::Ready,
+            } => {
+                page.ready = true;
+                self.send(&json!({"id":id,"value":null}))?;
+                self.status()?;
+                self.notifications()?;
+            }
+            Message::Shell { id, shell } => {
+                let proxy = self.proxy.clone();
+                tokio::spawn(async move {
+                    let result = commands::run(shell).await;
+                    _ = proxy.send_event(Action::Completed(generation, id, result));
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn complete(
+        &mut self,
+        generation: u64,
+        id: u64,
+        result: Result<Option<Preferences>, Failure>,
+    ) -> Result<()> {
+        let result = result.and_then(|prefs| {
+            if let Some(prefs) = prefs {
+                self.prefs = prefs;
+                self.tray.language(prefs.language).map_err(Failure::other)?;
+                self.tray
+                    .update(self.service.as_ref(), &self.profiles)
+                    .map_err(Failure::other)?;
+                if let Some(page) = &self.page {
+                    page.theme(prefs).map_err(Failure::other)?;
+                }
+            }
+            Ok(())
+        });
+        // A reopened webview starts its own sequence of request IDs.
+        if generation == self.generation {
+            match result {
+                Ok(_) => self.send(&json!({"id":id,"value":null}))?,
+                Err(error) => self.send(&json!({"id":id,"error":error}))?,
+            }
+        }
+        Ok(())
+    }
+
+    fn handle(&mut self, action: Action, host: &Host) -> Result<()> {
+        match action {
+            Action::Open => self.open(host)?,
+            Action::Settings => {
+                self.settings = true;
+                self.open(host)?;
+            }
+            Action::Page(generation, body) => {
+                if self.generation == generation {
+                    self.dispatch(&body)?;
+                }
+            }
+            Action::Switch(name) => {
+                let proxy = self.proxy.clone();
+                tokio::spawn(async move {
+                    if let Err(error) = service::switch(name).await {
+                        _ = proxy.send_event(Action::Error(Failure::other(error)));
+                    }
+                });
+            }
+            Action::Completed(generation, id, result) => self.complete(generation, id, result)?,
+            Action::Service(update) => self.service(update)?,
+            Action::Stream(generation, event) => {
+                if generation == self.generation {
+                    if let streams::Output::End { id } = event
+                        && let Some(page) = &mut self.page
+                    {
+                        page.streams.finished(id);
+                    }
+                    self.send(&event)?;
+                }
+            }
+            Action::Error(error) => {
+                self.error = Some(error);
+                self.tray.update(self.service.as_ref(), &self.profiles)?;
+                self.open(host)?;
+            }
+            Action::Quit => self.close()?,
+        }
+        Ok(())
+    }
+}
+
+fn main() -> Result<()> {
+    let Some(listener) = instance::claim()? else {
+        return Ok(());
+    };
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()?;
+    let _guard = runtime.enter();
+    let events = EventLoopBuilder::<Action>::with_user_event().build();
+    let proxy = events.create_proxy();
+    instance::listen(listener, proxy.clone())?;
+    let mut desktop = None;
+    events.run(move |event, host, flow| {
+        *flow = ControlFlow::Wait;
+        if matches!(event, Event::NewEvents(StartCause::Init)) {
+            match Desktop::start(proxy.clone()) {
+                Ok(mut app) => {
+                    if let Err(error) = app.open(host) {
+                        eprintln!("{error:#}");
+                        *flow = ControlFlow::Exit;
+                    }
+                    desktop = Some(app);
+                }
+                Err(error) => {
+                    eprintln!("{error:#}");
+                    *flow = ControlFlow::Exit;
+                }
+            }
+            return;
+        }
+        let Some(app) = &mut desktop else { return };
+        let result = match event {
+            Event::UserEvent(action) => {
+                if matches!(action, Action::Quit) {
+                    *flow = ControlFlow::Exit;
+                }
+                app.handle(action, host)
+            }
+            Event::Reopen { .. } => app.open(host),
+            Event::WindowEvent {
+                window_id, event, ..
+            } => match app.page.as_ref().filter(|p| p.window.id() == window_id) {
+                Some(_) if matches!(event, WindowEvent::CloseRequested) => app.close(),
+                Some(page) if matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_)) => {
+                    app.frame = Frame::capture(&page.window).or(app.frame);
+                    Ok(())
+                }
+                Some(page) if matches!(event, WindowEvent::ThemeChanged(_)) => {
+                    page.theme(app.prefs)
+                }
+                _ => Ok(()),
+            },
+            Event::LoopDestroyed => app.close(),
+            _ => Ok(()),
+        };
+        if let Err(error) = result {
+            eprintln!("{error:#}");
+        }
+    })
+}

@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "dev:desktop": "vite --mode desktop --port 5174 --strictPort",
+    "build:desktop": "vite build --mode desktop",
     "lint": "oxlint .",
     "preview": "vite preview",
     "typecheck": "tsc -b"

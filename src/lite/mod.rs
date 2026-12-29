@@ -1,11 +1,20 @@
+mod api;
 mod auth;
 mod cli;
+mod clients;
 mod config;
+mod control;
+mod edit;
+mod files;
+mod history;
+mod install;
+mod listener;
 mod logging;
 mod models;
 mod profiles;
 mod reload;
 mod runner;
+mod service;
 pub mod term;
 
 pub use auth::CompiledLiteInbound;
@@ -17,8 +26,8 @@ pub use config::{CompiledLiteSnapshot, load_config};
 pub use logging::{FlushGuard, init_logging};
 pub use models::ModelListUpstream;
 pub use profiles::{LiteProfileSummary, list_profiles, switch_active_profile};
-pub use reload::spawn_reload;
-pub use runner::{PreparedLiteServer, dispatch_cli, init_lite_process, prepare_server};
+pub use runner::{dispatch_cli, init_lite_process, run_foreground};
+pub use service::run_service;
 
 use crate::auth::{AuthResult, LiteGateway, LiteRequestError, LiteRequestSummary};
 use crate::error::AppResult;
@@ -30,12 +39,14 @@ use std::sync::{Arc, RwLock};
 #[derive(Clone)]
 pub struct LiteRuntime {
     current: Arc<RwLock<Arc<CompiledLiteSnapshot>>>,
+    history: Option<Arc<history::History>>,
 }
 
 impl LiteRuntime {
     pub fn new(snapshot: Arc<CompiledLiteSnapshot>) -> Self {
         Self {
             current: Arc::new(RwLock::new(snapshot)),
+            history: None,
         }
     }
 
@@ -69,10 +80,17 @@ impl LiteGateway for LiteRuntime {
     }
 
     fn log_request_summary(&self, summary: LiteRequestSummary<'_>) {
+        if let Some(history) = &self.history {
+            history.summary(&summary);
+        }
         logging::log_summary(summary);
     }
 
     fn log_request_error(&self, error: LiteRequestError<'_>) {
-        logging::log_error(error, self.snapshot().runtime_config.mask_sensitive_info);
+        let snapshot = self.snapshot();
+        if let Some(history) = &self.history {
+            history.error(&error, &snapshot);
+        }
+        logging::log_error(error, snapshot.runtime_config.mask_sensitive_info);
     }
 }

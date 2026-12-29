@@ -1,0 +1,184 @@
+use super::{array_items, invalid, settings::Settings, string_field};
+use crate::lite::{
+    CompiledLiteSnapshot,
+    config::{DEFAULT_LISTEN, LiteConfig, compile_providers},
+    listener::Access,
+};
+use crate::monoize_routing::MonoizeProvider;
+use jiff::{SignedDuration, Timestamp};
+use monoize_control::{Error, Health, Profile, Service};
+use sha2::{Digest, Sha256};
+use std::{collections::HashMap, path::Path, sync::Arc};
+use toml_edit::{Item, Table, Value};
+
+pub(in crate::lite) struct Prepared {
+    pub view: View,
+    pub snapshot: Option<CompiledLiteSnapshot>,
+}
+
+#[derive(Clone)]
+pub(in crate::lite) struct View {
+    pub service: Service,
+    pub profiles: Vec<Profile>,
+    pub providers: Vec<MonoizeProvider>,
+    pub settings: Settings,
+    pub access: Option<Arc<Access>>,
+    fingerprints: HashMap<String, [u8; 32]>,
+}
+
+impl View {
+    pub fn provider(&self, id: &str) -> Result<&MonoizeProvider, Error> {
+        self.providers
+            .iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| super::missing("Provider", id))
+    }
+
+    pub fn versions(&mut self, previous: &Self) {
+        let next = previous
+            .providers
+            .iter()
+            .map(|p| p.updated_at)
+            .max()
+            .map_or_else(Timestamp::now, |t| {
+                Timestamp::now().max(t + SignedDuration::from_millis(1))
+            });
+        for p in &mut self.providers {
+            p.updated_at = next;
+            if let Ok(old) = previous.provider(&p.id) {
+                p.created_at = old.created_at;
+                if old.priority == p.priority
+                    && previous.fingerprints.get(&p.id) == self.fingerprints.get(&p.id)
+                {
+                    p.updated_at = old.updated_at;
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn revision(source: Option<&str>) -> String {
+    source.map_or_else(
+        || "missing".into(),
+        |text| hex::encode(Sha256::digest(text.as_bytes())),
+    )
+}
+
+impl Prepared {
+    pub(in crate::lite) fn new(path: &Path, source: Option<&str>) -> Self {
+        Self {
+            view: View {
+                service: Service {
+                    version: env!("CARGO_PKG_VERSION").into(),
+                    config_path: path.to_owned(),
+                    revision: revision(source),
+                    health: Health::NeedsUpstream,
+                    listen: DEFAULT_LISTEN.into(),
+                    serving: None,
+                    restart_required: false,
+                    active_profile: None,
+                    models: Vec::new(),
+                },
+                profiles: Vec::new(),
+                providers: Vec::new(),
+                settings: Settings::default(),
+                access: None,
+                fingerprints: HashMap::new(),
+            },
+            snapshot: None,
+        }
+    }
+
+    pub(super) fn compile(&mut self, source: &str) -> Result<(), Error> {
+        let doc = super::document(source)?;
+        let view = &mut self.view;
+        let state = &mut view.service;
+        if let Some(listen) = doc.get("listen").and_then(Item::as_str) {
+            state.listen = listen.into();
+        }
+        state.active_profile = doc
+            .get("active_profile")
+            .and_then(Item::as_str)
+            .map(str::to_owned);
+        view.profiles = profiles(doc.as_table());
+        let config = LiteConfig::parse(source).map_err(invalid)?;
+        let allowlist = config.ssrf.allowlist.clone();
+        let snapshot = config.compile(None).map_err(invalid)?;
+        if !snapshot.providers.is_empty() {
+            state.health = Health::Running;
+        }
+        let profile = state
+            .active_profile
+            .as_ref()
+            .and_then(|name| doc.get("profiles")?.get(name));
+        let entries = profile
+            .and_then(|t| t.get("upstreams"))
+            .or_else(|| doc.get("upstreams"));
+        for entry in array_items(entries) {
+            if let Some(id) = string_field(entry, "id") {
+                view.fingerprints
+                    .insert(id.into(), Sha256::digest(entry.to_string()).into());
+            }
+        }
+        view.settings = Settings::new(&snapshot.runtime_config, allowlist);
+        view.providers = snapshot.providers.clone();
+        if let Some(active) = profile
+            && active.get("use_upstreams").is_some()
+        {
+            let mut all = LiteConfig::parse(source).map_err(invalid)?.upstreams;
+            all.retain(|u| !view.providers.iter().any(|p| p.id == u.id));
+            let first = view.providers.len() as i32;
+            for mut p in compile_providers(all).map_err(invalid)? {
+                p.priority += first;
+                view.providers.push(p);
+            }
+        }
+        self.snapshot = Some(snapshot);
+        Ok(())
+    }
+}
+
+pub(in crate::lite) fn profiles(doc: &Table) -> Vec<Profile> {
+    let Some(profiles) = doc.get("profiles").and_then(Item::as_table_like) else {
+        return Vec::new();
+    };
+    profiles
+        .iter()
+        .map(|(name, item)| {
+            let upstreams = if let Some(ids) = item.get("use_upstreams").and_then(Item::as_array) {
+                ids.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            } else {
+                array_items(item.get("upstreams").or_else(|| doc.get("upstreams")))
+                    .filter_map(|entry| string_field(entry, "id"))
+                    .map(str::to_owned)
+                    .collect()
+            };
+            Profile {
+                name: name.into(),
+                providers: upstreams,
+                editable: profile_editable(item),
+            }
+        })
+        .collect()
+}
+
+pub(super) fn profile_editable(item: &Item) -> bool {
+    item.get("use_upstreams").is_some_and(Item::is_array) && item.get("upstreams").is_none()
+}
+
+pub(super) fn failure(message: String) -> Health {
+    if let Some((upstream, variable)) = message
+        .strip_prefix("upstream '")
+        .and_then(|s| s.rsplit_once("': environment variable "))
+        && let Some(variable) = variable.strip_suffix(" is not set")
+    {
+        return Health::MissingVariable {
+            upstream: upstream.into(),
+            variable: variable.into(),
+        };
+    }
+    Health::InvalidConfig { message }
+}

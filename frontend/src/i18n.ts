@@ -1,16 +1,28 @@
 import i18n from "i18next";
 import { initReactI18next } from "react-i18next";
+import * as features from "@/features";
+import { preferredLanguage } from "@/lib/shell";
 import en from "./locales/en.json";
 import zh from "./locales/zh.json";
 import ja from "./locales/ja.json";
 import zhTW from "./locales/zh-TW.json";
+import desktopEn from "./locales/desktop/en.json";
+import desktopZh from "./locales/desktop/zh.json";
+import desktopJa from "./locales/desktop/ja.json";
+import desktopZhTW from "./locales/desktop/zh-TW.json";
 
 export type SupportedLanguage = "en" | "zh" | "ja" | "zh-TW";
 
 const LANGUAGE_KEY = "urp_language";
-const SUPPORTED_LANGUAGES: SupportedLanguage[] = ["en", "zh", "ja", "zh-TW"];
+export const SUPPORTED_LANGUAGES: SupportedLanguage[] = [
+  "en",
+  "zh",
+  "zh-TW",
+  "ja",
+];
 
 function getInitialLanguage(): SupportedLanguage {
+  if (features.shell) return preferredLanguage();
   const saved = localStorage.getItem(LANGUAGE_KEY);
   if (saved && SUPPORTED_LANGUAGES.includes(saved as SupportedLanguage)) {
     return saved as SupportedLanguage;
@@ -44,6 +56,18 @@ i18n.use(initReactI18next).init({
     escapeValue: false,
   },
 });
+
+if (features.shell) {
+  const texts = {
+    en: desktopEn,
+    zh: desktopZh,
+    ja: desktopJa,
+    "zh-TW": desktopZhTW,
+  };
+  for (const [language, part] of Object.entries(texts)) {
+    i18n.addResourceBundle(language, "translation", part, true);
+  }
+}
 
 i18n.on("languageChanged", (lng) => {
   localStorage.setItem(LANGUAGE_KEY, lng);

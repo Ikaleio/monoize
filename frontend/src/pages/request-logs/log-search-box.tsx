@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CircleHelp } from "lucide-react";
+import * as features from "@/features";
 import { TableToolbarSearch } from "@/components/ui/data-table-shell";
 import { Button } from "@/components/ui/button";
 import {
@@ -99,8 +100,9 @@ export const LogSearchBox = memo(function LogSearchBox({
             <p>{t("requestLogs.searchCounts")}</p>
             <p>{t("requestLogs.searchIds")}</p>
             <code className="block break-words text-xs">
-              model:gpt,claude status:error range:24h key:ID
-              {isAdmin && " user:alice channel:ID"}
+              model:gpt,claude status:error range:24h{features.apiKeys && " key:ID"}
+              {features.accounts && isAdmin && " user:alice"}
+              {isAdmin && " channel:ID"}
             </code>
           </PopoverContent>
         </Popover>

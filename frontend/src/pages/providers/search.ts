@@ -37,7 +37,7 @@ export function indexProviders(providers: Provider[], groups: ReadonlyMap<string
 		index,
 		id: provider.id.toLowerCase(),
 		name: provider.name.toLowerCase(),
-		group: provider.group_ids
+		group: (provider.group_ids ?? [])
 			.map(id => `${id}\n${groups.get(id) ?? ''}`)
 			.join('\n')
 			.toLowerCase(),

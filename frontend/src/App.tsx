@@ -5,16 +5,19 @@ import {
   Navigate,
   Outlet,
   useMatches,
+  type RouteObject,
   type UIMatch,
 } from "react-router-dom";
 import { SWRConfig } from "swr";
 import { MotionConfig } from "framer-motion";
 import { useTranslation } from "react-i18next";
+import * as features from "@/features";
 import { AuthProvider, useAuth } from "@/hooks/use-auth";
 import { ThemeProvider } from "@/hooks/use-theme";
 import { Toaster } from "@/components/ui/sonner";
 import { RouteErrorBoundary } from "@/components/ui/error-boundary";
 import { PageWrapper } from "@/components/ui/motion";
+import { ShellGate } from "@/components/service/shell-gate";
 import { NoPermissionState } from "@/components/ui/no-permission";
 import { RouteSkeleton, type RouteSkeletonKind } from "@/components/ui/route-skeleton";
 import {
@@ -23,6 +26,7 @@ import {
   ApiKeysPage,
   BillingPlansPage,
   CapabilitiesPage,
+  ClientsPage,
   CustomTransformsPage,
   GroupsPage,
   LoginPage,
@@ -31,6 +35,7 @@ import {
   NotFoundPage,
   PaymentsPage,
   PlaygroundPage,
+  ProfilesPage,
   ProvidersPage,
   RequestCapturePage,
   RequestLogsPage,
@@ -90,8 +95,14 @@ function AppRoot() {
         >
           <AuthProvider>
             <DocumentTitle />
-            <AnnouncementPrompt />
-            <Outlet />
+            {features.announcements && <AnnouncementPrompt />}
+            {features.shell ? (
+              <ShellGate>
+                <Outlet />
+              </ShellGate>
+            ) : (
+              <Outlet />
+            )}
           </AuthProvider>
         </SWRConfig>
         <Toaster />
@@ -165,58 +176,64 @@ const page = (
   };
 };
 
+/** Leaves out the pages of features that this build does not have. */
+const routes = (entries: (RouteObject | false)[]) => entries.filter((entry) => entry !== false);
+
 export const router = createBrowserRouter([
   {
     path: "/",
     element: <AppRoot />,
     errorElement: <RouteErrorBoundary />,
-    children: [
+    children: routes([
       { index: true, element: <Navigate to="/dashboard" replace /> },
-      { path: "login", ...page("auth.signIn", <LoginPage />, { skeleton: "login" }) },
+      features.accounts && { path: "login", ...page("auth.signIn", <LoginPage />, { skeleton: "login" }) },
       {
         element: <DashboardLayout />,
         children: [
           {
             // Errors render inside the shell, so the sidebar stays usable (DL9).
             errorElement: <RouteErrorBoundary />,
-            children: [
+            children: routes([
               {
                 path: "dashboard",
-                children: [
-                  { index: true, ...page("nav.dashboard", <DashboardPage />, { skeleton: "header", instant: true }) },
-                  { path: "tokens", ...page("nav.apiKeys", <ApiKeysPage />, { headerActions: 1 }) },
-                  { path: "wallet", ...page("nav.wallet", <WalletPage />, { skeleton: "header" }) },
+                children: routes([
+                  features.usage && { index: true, ...page("nav.dashboard", <DashboardPage />, { skeleton: "header", instant: true }) },
+                  !features.usage && { index: true, element: <Navigate to="/dashboard/providers" replace /> },
+                  features.apiKeys && { path: "tokens", ...page("nav.apiKeys", <ApiKeysPage />, { headerActions: 1 }) },
+                  features.billing && { path: "wallet", ...page("nav.wallet", <WalletPage />, { skeleton: "header" }) },
                   { path: "logs", ...page("nav.logs", <RequestLogsPage />, { instant: true }) },
-                  {
+                  features.capture && {
                     path: "logs/:requestId/capture",
                     ...page("capture.title", <RequestCapturePage />, { skeleton: "header", headerActions: 1, instant: true }),
                   },
-                  { path: "announcements", ...page("nav.announcements", <AnnouncementsPage />, { skeleton: "rows" }) },
-                  { path: "playground", ...page("nav.playground", <PlaygroundPage />, { skeleton: "none", instant: true }) },
-                  { path: "marketplace", ...page("nav.marketplace", <ModelMarketplacePage />, { rows: 6, columns: 6 }) },
+                  features.announcements && { path: "announcements", ...page("nav.announcements", <AnnouncementsPage />, { skeleton: "rows" }) },
+                  features.playground && { path: "playground", ...page("nav.playground", <PlaygroundPage />, { skeleton: "none", instant: true }) },
+                  features.marketplace && { path: "marketplace", ...page("nav.marketplace", <ModelMarketplacePage />, { rows: 6, columns: 6 }) },
                   {
                     element: <RequireAdmin />,
-                    children: [
-                      {
+                    children: routes([
+                      features.usage && {
                         path: "admin",
                         ...page("nav.adminDashboard", <AdminDashboardPage />, { skeleton: "header", headerActions: 1 }),
                       },
                       { path: "providers", ...page("nav.providers", <ProvidersPage />, { skeleton: "rows", headerActions: 1, instant: true }) },
-                      { path: "groups", ...page("nav.groups", <GroupsPage />, { headerActions: 1, rows: 5, columns: 5 }) },
-                      {
+                      features.profiles && { path: "profiles", ...page("nav.profiles", <ProfilesPage />, { headerActions: 1, rows: 4, columns: 3 }) },
+                      features.clients && { path: "clients", ...page("nav.clients", <ClientsPage />, { rows: 2, columns: 4 }) },
+                      features.groups && { path: "groups", ...page("nav.groups", <GroupsPage />, { headerActions: 1, rows: 5, columns: 5 }) },
+                      features.customTransforms && {
                         path: "custom-transforms",
                         ...page("nav.customTransforms", <CustomTransformsPage />, { skeleton: "cards", headerActions: 2 }),
                       },
-                      { path: "models", ...page("nav.models", <ModelPricingPage />, { instant: true }) },
-                      { path: "capabilities", ...page("nav.capabilities", <CapabilitiesPage />, { instant: true }) },
-                      { path: "plans", ...page("nav.billingPlans", <BillingPlansPage />, { headerActions: 1, rows: 3, columns: 6 }) },
-                      { path: "payments", ...page("nav.payments", <PaymentsPage />) },
-                      { path: "users", ...page("nav.users", <UsersPage />, { headerActions: 1 }) },
-                      {
+                      features.prices && { path: "models", ...page("nav.models", <ModelPricingPage />, { instant: true }) },
+                      features.capabilityRules && { path: "capabilities", ...page("nav.capabilities", <CapabilitiesPage />, { instant: true }) },
+                      features.billing && { path: "plans", ...page("nav.billingPlans", <BillingPlansPage />, { headerActions: 1, rows: 3, columns: 6 }) },
+                      features.billing && { path: "payments", ...page("nav.payments", <PaymentsPage />) },
+                      features.accounts && { path: "users", ...page("nav.users", <UsersPage />, { headerActions: 1 }) },
+                      features.announcements && {
                         path: "admin-announcements",
                         ...page("nav.manageAnnouncements", <AnnouncementsPage admin />, { skeleton: "rows", headerActions: 1 }),
                       },
-                      {
+                      features.runtimeSettings && {
                         path: "admin-settings/runtime",
                         ...page("runtime.title", <RuntimeSettingsPage />, { skeleton: "settings" }),
                       },
@@ -224,16 +241,16 @@ export const router = createBrowserRouter([
                         path: "admin-settings",
                         ...page("nav.systemSettings", <SettingsPage />, { skeleton: "settings" }),
                       },
-                    ],
+                    ]),
                   },
-                ],
+                ]),
               },
-              { path: "settings", ...page("nav.accountSettings", <UserSettingsPage />, { skeleton: "header" }) },
+              features.accounts && { path: "settings", ...page("nav.accountSettings", <UserSettingsPage />, { skeleton: "header" }) },
               { path: "*", ...page("errors.notFoundTitle", <NotFoundPage />, { skeleton: "none" }) },
-            ],
+            ]),
           },
         ],
       },
-    ],
+    ]),
   },
 ]);
