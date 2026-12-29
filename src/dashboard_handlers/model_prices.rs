@@ -2,14 +2,14 @@
 
 use crate::app::AppState;
 use crate::dashboard_handlers::session_helpers::require_admin;
-use crate::error::{AppError, AppResult};
-use crate::model_price_store::{ModelPriceRecord, PricingKeys, SaveModelPrice};
+use crate::model_price_store::{ModelPriceRecord, SaveModelPrice};
 use crate::price_sheet;
 use crate::settlement::Trial;
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
+use monoize_core::error::{AppError, AppResult};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -126,7 +126,7 @@ pub async fn list_unpriced_models(
         .list_available_model_names()
         .await
         .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
-    let keys = PricingKeys::from(state.monoize_runtime.read().await.as_ref());
+    let keys = &state.pricing_policy().keys;
     let prices = keys
         .load(
             &state.full_db().model_price_store,

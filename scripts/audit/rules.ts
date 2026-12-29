@@ -178,10 +178,12 @@ function findings(path: string, source: string) {
     } else if (ruleId === "lint") {
       if (needsReason(text)) emit(`missing suppression reason: ${text.trim()}`);
     } else if (ruleId === "replay") {
-      if (path.startsWith("src/urp/")) emit("URP raw replay field");
+      if (path.startsWith("crates/core/src/urp/")) emit("URP raw replay field");
     } else if (ruleId === "clone") {
       if (
-        /^src\/handlers\/(?:nonstream|streaming|routing)(?:\/|\.rs)/.test(path)
+        /^crates\/core\/src\/handlers\/(?:nonstream|streaming|routing)(?:\/|\.rs)/.test(
+          path,
+        )
       )
         emit(`${parent?.scope}: full request clone (${text})`);
     } else if (ruleId === "blocking") {

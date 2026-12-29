@@ -2,10 +2,10 @@ use super::store::{
     BillingLedgerEntry, MAX_GROUP_IDS, parse_group_ids_json, parse_persisted_json_array,
     serialize_group_ids_json,
 };
-use crate::users::{
-    BillingError, BillingErrorKind, UserStore, canonicalize_group_ids, parse_nano_usd,
-};
+use crate::users::currency::parse_nano_usd;
+use crate::users::{BillingError, BillingErrorKind, UserStore};
 use jiff::{SignedDuration, Timestamp};
+use monoize_core::monoize_routing::groups::canonicalize_group_ids;
 use sea_orm::{
     ConnectionTrait, DatabaseTransaction, QueryResult, TransactionTrait, Value as SeaValue,
 };
@@ -272,7 +272,8 @@ fn parse_price(input: &BillingPlanPriceInput) -> Result<(i128, i64), String> {
         }
         value
     } else if let Some(raw) = input.price_usd.as_deref() {
-        super::utils::parse_usd_to_nano(raw).map_err(|_| "invalid_plan_prices".to_string())?
+        crate::users::currency::parse_usd_to_nano(raw)
+            .map_err(|_| "invalid_plan_prices".to_string())?
     } else {
         return Err("invalid_plan_prices".to_string());
     };

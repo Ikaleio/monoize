@@ -22,7 +22,7 @@ mod users;
 
 // A burst of historical reports must leave pool capacity for authentication,
 // billing and live traffic. Wait before acquiring any database connection.
-async fn report_slot() -> crate::error::AppResult<tokio::sync::SemaphorePermit<'static>> {
+async fn report_slot() -> monoize_core::error::AppResult<tokio::sync::SemaphorePermit<'static>> {
     static REPORTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
     tokio::time::timeout(std::time::Duration::from_secs(5), REPORTS.acquire())
         .await
@@ -30,19 +30,12 @@ async fn report_slot() -> crate::error::AppResult<tokio::sync::SemaphorePermit<'
         .map_err(|_| report_busy())
 }
 
-fn report_busy() -> crate::error::AppError {
-    crate::error::AppError::new(
+fn report_busy() -> monoize_core::error::AppError {
+    monoize_core::error::AppError::new(
         axum::http::StatusCode::TOO_MANY_REQUESTS,
         "dashboard_reports_busy",
         "Too many concurrent dashboard reports. Try again shortly.",
     )
-}
-
-// Open dashboard feeds must finish even when no further events arrive.
-pub(crate) async fn wait_for_shutdown(shutdown: std::sync::Arc<std::sync::atomic::AtomicBool>) {
-    while !shutdown.load(std::sync::atomic::Ordering::Acquire) {
-        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-    }
 }
 
 pub use admin::{get_admin_overview, get_metrics};

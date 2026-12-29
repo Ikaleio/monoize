@@ -3,16 +3,15 @@ pub(super) mod runtime;
 
 use crate::app::AppState;
 use crate::dashboard_handlers::session_helpers::require_admin;
-use crate::error::{AppError, AppResult};
-use crate::model_price_store::PricingKeys;
-use crate::monoize_routing::{
-    CreateMonoizeChannelInput, CreateMonoizeProviderInput, MonoizeProvider, ReorderProvidersInput,
-    UpdateMonoizeProviderInput, validate_channel_options,
-};
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
+use monoize_core::error::{AppError, AppResult};
+use monoize_core::monoize_routing::{
+    CreateMonoizeChannelInput, CreateMonoizeProviderInput, MonoizeProvider, ReorderProvidersInput,
+    UpdateMonoizeProviderInput, validate_channel_options,
+};
 use runtime::{
     HealthSnapshot, ProviderModelRuntimeStatus, advance_routing_config_revision,
     apply_provider_runtime, build_provider_model_runtime_statuses, provider_with_runtime,
@@ -29,7 +28,7 @@ pub use probes::{
 
 fn provider_pricing_model<'a>(
     logical_model: &'a str,
-    model_entry: &'a crate::monoize_routing::MonoizeModelEntry,
+    model_entry: &'a monoize_core::monoize_routing::MonoizeModelEntry,
 ) -> &'a str {
     model_entry
         .redirect
@@ -57,7 +56,7 @@ pub async fn list_providers(
         .await
         .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
 
-    let keys = PricingKeys::from(state.monoize_runtime.read().await.as_ref());
+    let keys = &state.pricing_policy().keys;
     let routes = providers
         .iter()
         .flat_map(|p| &p.channels)
@@ -147,7 +146,7 @@ fn validate_channel_proxy_urls(channels: &[CreateMonoizeChannelInput]) -> AppRes
             .as_deref()
             .map(str::trim)
             .filter(|v| !v.is_empty())
-            && let Err(detail) = crate::node_config::parse_channel_proxy_url(url)
+            && let Err(detail) = monoize_core::http_clients::parse_channel_proxy_url(url)
         {
             return Err(
                 AppError::new(StatusCode::BAD_REQUEST, "invalid_request", detail)
@@ -161,7 +160,7 @@ fn validate_channel_proxy_urls(channels: &[CreateMonoizeChannelInput]) -> AppRes
 /// CP-INV-16a: reports the first offending Channel through `param`.
 fn validate_channel_protocols(channels: &[CreateMonoizeChannelInput]) -> AppResult<()> {
     for (index, channel) in channels.iter().enumerate() {
-        crate::monoize_routing::channel_chat_dialect(channel).map_err(|message| {
+        monoize_core::monoize_routing::channel_chat_dialect(channel).map_err(|message| {
             AppError::new(StatusCode::BAD_REQUEST, "invalid_request", message)
                 .with_param(format!("channels[{index}].chat_dialect"))
         })?;
@@ -200,11 +199,11 @@ pub async fn create_provider(
 async fn reconcile_channels(state: &AppState, channels: &[String]) {
     advance_routing_config_revision(state, channels).await;
     prune_provider_channel_affinity(state, channels).await;
-    state.refresh_responses_ws_pool().await;
+    state.gateway.refresh_responses_ws_pool().await;
 }
 
 fn provider_write_error(error: String) -> AppError {
-    if error == crate::monoize_routing::MonoizeRoutingStore::PROVIDER_CONFLICT {
+    if error == crate::provider_store::MonoizeRoutingStore::PROVIDER_CONFLICT {
         AppError::new(
             StatusCode::CONFLICT,
             "provider_conflict",
@@ -346,7 +345,7 @@ pub async fn get_transform_registry(
 ) -> AppResult<impl IntoResponse> {
     require_admin(&headers, &state).await?;
 
-    let mut items: Vec<Value> = crate::transforms::rules::ALL
+    let mut items: Vec<Value> = monoize_core::transforms::rules::ALL
         .iter()
         .map(|rule| {
             json!({
@@ -384,7 +383,7 @@ pub async fn get_transform_registry(
     Ok(Json(items))
 }
 
-fn localized_text_object(entries: crate::transforms::LocalizedText) -> Value {
+fn localized_text_object(entries: monoize_core::transforms::LocalizedText) -> Value {
     let mut map = serde_json::Map::new();
     for (language, text) in entries {
         map.insert((*language).to_string(), Value::String((*text).to_string()));

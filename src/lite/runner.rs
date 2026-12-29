@@ -1,17 +1,17 @@
+use super::build_app;
 use super::{
     CompiledLiteSnapshot, FlushGuard, LiteCommand, LiteRunArgs, LiteRuntime, LogFormat,
     init_config, init_logging, list_profiles, load_config, spawn_reload, switch_active_profile,
     term,
 };
-use crate::app::{AppState, LiteStateInputs, RuntimeConfig, build_app, build_lite_state};
-use crate::error::AppError;
-use crate::image_transform_cache::ImageTransformCache;
-use crate::model_capability_store::ModelCapabilityStore;
-use crate::monoize_routing::MonoizeRoutingStore;
-use crate::node_config::NodeSettings;
-use crate::runtime_settings;
 use axum::Router;
 use axum::http::StatusCode;
+use monoize_core::client_ip::TrustedProxyConfig;
+use monoize_core::error::AppError;
+use monoize_core::gateway::{Gateway, GatewayInputs, METRICS};
+use monoize_core::http_clients::HttpClients;
+use monoize_core::image_transform_cache::ImageTransformCache;
+use monoize_core::runtime_settings;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
@@ -20,7 +20,7 @@ use tokio::task::JoinHandle;
 
 pub struct PreparedLiteServer {
     pub listen: String,
-    pub state: AppState,
+    pub state: Gateway,
     pub active_routes: watch::Receiver<Router>,
     pub reload_task: JoinHandle<()>,
     pub log_guard: FlushGuard,
@@ -88,7 +88,7 @@ fn resolve_local_paths(
 }
 
 async fn apply_reloaded_snapshot(
-    active: Arc<tokio::sync::Mutex<AppState>>,
+    active: Arc<tokio::sync::Mutex<Gateway>>,
     lite: Arc<LiteRuntime>,
     routes_tx: watch::Sender<Router>,
     mut next: CompiledLiteSnapshot,
@@ -102,14 +102,15 @@ async fn apply_reloaded_snapshot(
     {
         tracing::warn!("listener or Tokio worker changes require restarting monoize lite");
     }
-    state.apply_options(&old.options, &next.options).await?;
+    let proxies = TrustedProxyConfig::parse(&next.options.trusted_proxy_cidrs)?;
+    state
+        .update_resources(&old.options, &next.options, next.proxy_url.as_deref())
+        .await?;
     runtime_settings::publish(next.options.clone());
-    state
-        .monoize_store
-        .replace_in_memory(next.providers.clone(), next.advertise_models.clone());
-    state
-        .model_capability_store
-        .replace_in_memory(next.capability_rules.clone(), next.model_aliases.clone());
+    lite.routes
+        .replace(next.providers.clone(), &next.advertise_models);
+    lite.capabilities
+        .replace(next.capability_rules.clone(), next.model_aliases.clone());
     state.routing_config_revision.fetch_add(1, Ordering::AcqRel);
     let next_runtime = next.runtime_config.clone();
     let profile = next
@@ -118,10 +119,8 @@ async fn apply_reloaded_snapshot(
         .unwrap_or_else(|| String::from("default"));
     let upstream_count = next.providers.len();
     lite.replace(Arc::new(next));
-    state
-        .apply_runtime_settings_update(next_runtime, true)
-        .await;
-    let _ = routes_tx.send_replace(build_app(state.clone()));
+    state.publish_runtime(next_runtime, true, || {}).await;
+    let _ = routes_tx.send_replace(build_app(&state, lite, proxies));
     tracing::info!(
         profile = %profile,
         upstreams = upstream_count,
@@ -146,40 +145,35 @@ pub async fn prepare_server(
             .map_err(|e| AppError::new(StatusCode::BAD_REQUEST, "lite_image_cache_failed", e))?,
     );
 
-    let mut node = NodeSettings::primary_default();
-    node.upstream_proxy_url.clone_from(&snapshot.proxy_url);
-    let runtime = RuntimeConfig {
-        listen: snapshot.listen.clone(),
-        metrics_path: snapshot.metrics_path.clone(),
-        database_dsn: String::new(),
-        request_log_spool_dir: None,
-        node_id: String::new(),
-        node,
-    };
-    let monoize_store = MonoizeRoutingStore::in_memory(
-        snapshot.providers.clone(),
-        snapshot.advertise_models.clone(),
-    );
-    let model_capability_store = Arc::new(ModelCapabilityStore::in_memory(
-        snapshot.capability_rules.clone(),
-        snapshot.model_aliases.clone(),
-    ));
     let lite_runtime = Arc::new(LiteRuntime::new(Arc::clone(&snapshot)));
-    let state = build_lite_state(LiteStateInputs {
-        runtime,
-        monoize_runtime: snapshot.runtime_config.clone(),
-        monoize_store,
-        model_capability_store,
+    let http_clients = HttpClients::new(snapshot.proxy_url.as_deref()).map_err(|error| {
+        AppError::new(StatusCode::BAD_REQUEST, "http_client_init_failed", error)
+    })?;
+    let state = Gateway::new(GatewayInputs {
+        host: lite_runtime.clone(),
+        routes: lite_runtime.routes.clone(),
+        capabilities: lite_runtime.capabilities.clone(),
+        runtime: Arc::new(tokio::sync::RwLock::new(Arc::new(
+            snapshot.runtime_config.clone(),
+        ))),
+        http_clients,
         image_transform_cache,
-        lite: lite_runtime.clone(),
+        capture: None,
+        active_probes: false,
+        metrics: METRICS.clone()?,
+        shutdown: Arc::default(),
+        tasks: Default::default(),
     })
-    .await?;
-
-    state.refresh_responses_ws_pool().await;
+    .await;
+    state.start().await;
     let listen = snapshot.listen.clone();
     let watch_enabled = snapshot.watch;
     let default_dir = temp_cache_dir.clone();
-    let (routes_tx, active_routes) = watch::channel(build_app(state.clone()));
+    let (routes_tx, active_routes) = watch::channel(build_app(
+        &state,
+        lite_runtime.clone(),
+        TrustedProxyConfig::default(),
+    ));
     let log_format = args.log_format;
     let config_path = args.config.clone();
     let initial_snapshot = Arc::clone(&snapshot);
@@ -238,12 +232,12 @@ impl PreparedLiteServer {
     }
 
     pub fn shutdown(&self) {
-        self.state.responses_pool.invalidate();
+        self.state.invalidate_responses_pool();
     }
 }
 
 pub fn init_lite_process(args: &LiteRunArgs) -> Result<FlushGuard, String> {
     let guard = init_logging(args.log_format)?;
-    crate::upstream_websocket::ensure_rustls_crypto_provider();
+    monoize_core::upstream_websocket::ensure_rustls_crypto_provider();
     Ok(guard)
 }

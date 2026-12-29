@@ -9,15 +9,15 @@ mod pictures;
 mod tokens;
 mod tools;
 
-pub use models::{Models, has_counts};
+pub use models::Models;
 pub use pictures::PictureRequest;
 pub use tools::requested_tools;
 
-use crate::exact_decimal::Multiplier;
 use crate::model_price_store::ModelPriceRecord;
 use crate::price_sheet;
-use crate::urp::{BuiltinTool, Node, Tier, TokenCounts, Usage};
 use models::Work;
+use monoize_core::exact_decimal::Multiplier;
+use monoize_core::urp::{BuiltinTool, Node, Tier, TokenCounts, Usage};
 use pictures::Pictures;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -38,7 +38,7 @@ impl<'a> SettledUsage<'a> {
     /// What the provider reported, which can be nothing at all.
     pub fn reported(usage: Option<&'a Usage>) -> Self {
         usage
-            .filter(|usage| has_counts(usage))
+            .filter(|usage| usage.has_counts())
             .map_or(Self::MissingFree, Self::Reported)
     }
 

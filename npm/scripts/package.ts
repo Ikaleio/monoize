@@ -52,11 +52,11 @@ function requiredOption(options: Map<string, string>, name: string): string {
 
 async function cargoVersion(): Promise<string> {
   const manifest = Bun.TOML.parse(await Bun.file(path.join(PROJECT_ROOT, "Cargo.toml")).text()) as {
-    package?: { version?: unknown };
+    workspace?: { package?: { version?: unknown } };
   };
-  const version = manifest.package?.version;
+  const version = manifest.workspace?.package?.version;
   if (typeof version !== "string" || version.length === 0) {
-    throw new Error("Cargo.toml does not contain a package version");
+    throw new Error("Cargo.toml does not contain a workspace package version");
   }
   return version;
 }

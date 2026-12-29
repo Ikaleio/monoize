@@ -1,7 +1,7 @@
 //! Which model did which part of the work behind an answer.
 
 use crate::model_price_store::ModelPriceRecord;
-use crate::urp::{BuiltinTool, Kind, Node, Role, TokenCounts, Usage};
+use monoize_core::urp::{BuiltinTool, Kind, Node, Role, TokenCounts, Usage};
 
 /// The models that can appear in the usage of one answer.
 #[derive(Debug, Clone, Copy, Default)]
@@ -25,7 +25,7 @@ impl<'a> Models<'a> {
     }
 
     /// Reads the names that a response gives. `requested` is
-    /// [`Head::requested_model`](crate::urp::Head::requested_model).
+    /// [`Head::requested_model`](monoize_core::urp::Head::requested_model).
     ///
     /// Not every provider says that a fallback answered. `allowed` therefore holds the fallback
     /// models of the request, and is empty when the provider picks them. A name that merely differs
@@ -180,10 +180,4 @@ fn undated(model: &str) -> &str {
         (is_date && !name.is_empty()).then_some(name)
     };
     cut(9).or_else(|| cut(11)).unwrap_or(model)
-}
-
-/// Whether the provider reported any tokens. A usage object can also hold nothing but a tier.
-pub fn has_counts(usage: &Usage) -> bool {
-    let mut runs = usage.billable();
-    runs.any(|(_, counts)| counts.input.is_some() || counts.output.is_some())
 }

@@ -34,9 +34,10 @@ fn http_client() -> &'static reqwest::Client {
 }
 
 async fn stripe_json(response: reqwest::Response) -> Result<Value, String> {
-    let bytes = crate::bounded_response::read_response_body_with_limit(response, 1024 * 1024)
-        .await
-        .map_err(|error| format!("stripe response read failed: {error}"))?;
+    let bytes =
+        monoize_core::bounded_response::read_response_body_with_limit(response, 1024 * 1024)
+            .await
+            .map_err(|error| format!("stripe response read failed: {error}"))?;
     serde_json::from_slice(&bytes).map_err(|error| format!("stripe response parse failed: {error}"))
 }
 

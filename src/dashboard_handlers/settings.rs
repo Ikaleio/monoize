@@ -1,20 +1,20 @@
 use crate::app::AppState;
 use crate::dashboard_handlers::auth::user_response_from_store;
 use crate::dashboard_handlers::session_helpers::{get_current_user, require_admin};
-use crate::error::{AppError, AppResult};
-use crate::legacy_transform_migration::{lower_legacy_update, validate_capability_overrides};
-use crate::media::MediaPolicy;
-use crate::monoize_routing::{AffinityFailbackMode, DisconnectMode};
-use crate::transforms::TransformRuleConfig;
-use crate::urp::{
-    capabilities::ScopedCapabilityOverride, compat::ProtocolToolRules,
-    compat::wire::DownstreamWireOptions, reasoning::ReasoningBudgetTiers,
-};
-use crate::users::{ModelRedirectRule, validate_model_redirects};
 use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
+use monoize_core::error::{AppError, AppResult};
+use monoize_core::media::MediaPolicy;
+use monoize_core::monoize_routing::redirects::{ModelRedirectRule, validate_model_redirects};
+use monoize_core::monoize_routing::{AffinityFailbackMode, DisconnectMode};
+use monoize_core::transforms::TransformRuleConfig;
+use monoize_core::transforms::legacy::{lower_legacy_update, validate_capability_overrides};
+use monoize_core::urp::{
+    capabilities::ScopedCapabilityOverride, compat::ProtocolToolRules,
+    compat::wire::DownstreamWireOptions, reasoning::ReasoningBudgetTiers,
+};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -47,7 +47,7 @@ pub struct UpdateSettingsRequest {
     pub monoize_active_probe_success_threshold: Option<u32>,
     #[serde(
         default,
-        deserialize_with = "crate::monoize_routing::deserialize_nullable_override"
+        deserialize_with = "monoize_core::monoize_routing::deserialize_nullable_override"
     )]
     pub monoize_active_probe_model: Option<Option<String>>,
     pub monoize_active_probe_stream: Option<bool>,
@@ -310,7 +310,7 @@ fn apply_general_settings(
         settings.global_media_policy = v;
     }
     if let Some(v) = body.global_downstream_wire.take() {
-        crate::legacy_transform_migration::validate_downstream_wire(&v).map_err(|error| {
+        monoize_core::transforms::legacy::validate_downstream_wire(&v).map_err(|error| {
             AppError::new(StatusCode::BAD_REQUEST, "invalid_request", error)
                 .with_param("global_downstream_wire")
         })?;
@@ -467,11 +467,14 @@ fn apply_settings_update(
             .map(|entry| entry.trim().to_owned())
             .filter(|entry| !entry.is_empty())
             .collect();
-        crate::ssrf::SsrfPolicy::compile(settings.monoize_ssrf_protection_enabled, &normalized)
-            .map_err(|message| {
-                AppError::new(StatusCode::BAD_REQUEST, "invalid_request", message)
-                    .with_param("monoize_ssrf_allowlist")
-            })?;
+        monoize_core::ssrf::SsrfPolicy::compile(
+            settings.monoize_ssrf_protection_enabled,
+            &normalized,
+        )
+        .map_err(|message| {
+            AppError::new(StatusCode::BAD_REQUEST, "invalid_request", message)
+                .with_param("monoize_ssrf_allowlist")
+        })?;
         settings.monoize_ssrf_allowlist = normalized;
     }
     if let Some(v) = body.monoize_affinity_enabled {

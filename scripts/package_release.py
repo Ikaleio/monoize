@@ -35,7 +35,7 @@ def package_version(root: Path) -> str:
     manifest = root / "Cargo.toml"
     try:
         with manifest.open("rb") as handle:
-            value = tomllib.load(handle)["package"]["version"]
+            value = tomllib.load(handle)["workspace"]["package"]["version"]
     except (OSError, KeyError, tomllib.TOMLDecodeError) as error:
         raise ReleasePackagingError(f"cannot read package version from {manifest}: {error}") from error
     if not isinstance(value, str) or not value:

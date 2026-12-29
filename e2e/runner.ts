@@ -112,6 +112,7 @@ async function sourceState(root: string) {
       "-z",
       "--",
       "src",
+      "crates/core",
       "frontend",
       "Cargo.toml",
       "Cargo.lock",

@@ -3,11 +3,11 @@
 
 use crate::app::AppState;
 use crate::custom_transforms::CustomTransformError;
-use crate::error::{AppError, AppResult};
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
+use monoize_core::error::{AppError, AppResult};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -67,6 +67,7 @@ pub async fn list_custom_transform_references(
 ) -> AppResult<impl IntoResponse> {
     crate::dashboard_handlers::session_helpers::require_admin(&headers, &state).await?;
     let global_chain: Vec<String> = state
+        .gateway
         .monoize_runtime
         .read()
         .await

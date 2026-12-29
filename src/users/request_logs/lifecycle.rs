@@ -13,7 +13,8 @@ impl UserStore {
         let mut through = crate::timestamps::rfc3339(before);
         let mut last_id = String::new();
         // Cover a full in-memory terminal backlog and one maximum charge queue.
-        let mut remaining = crate::runtime_settings::current().request_log_buffer_entries + 32_768;
+        let mut remaining =
+            monoize_core::runtime_settings::current().request_log_buffer_entries + 32_768;
         while remaining > 0 {
             let page = remaining.min(1024);
             let rows = self.db.read().query_all_raw(self.db.stmt(

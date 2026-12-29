@@ -7,7 +7,6 @@ pub use orders::{CreateOrderRequest, create_recharge_order};
 
 use crate::app::AppState;
 use crate::dashboard_handlers::session_helpers::{get_current_user, require_admin};
-use crate::error::{AppError, AppResult};
 use crate::recharge::amount::{
     format_minor_units, parse_canonical_positive_nano, parse_positive_decimal,
     parse_positive_usd_to_nano, pay_minor_units,
@@ -16,12 +15,13 @@ use crate::recharge::store::{
     ChannelWriteError, LedgerListFilter, OrderListFilter, RechargeChannel, RechargeOrder,
 };
 use crate::recharge::{AckOutcome, NotifyOutcome, PaymentUrls, Verification, adapter_for};
-use crate::users::format_nano_to_usd;
+use crate::users::currency::format_nano_to_usd;
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use jiff::Timestamp;
+use monoize_core::error::{AppError, AppResult};
 use serde::Deserialize;
 use serde_json::{Value, json};
 

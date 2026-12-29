@@ -24,7 +24,7 @@ fn normalize_request_log_filter(value: Option<&str>) -> Option<&str> {
 }
 
 fn request_log_model_filter_max_terms() -> usize {
-    crate::runtime_settings::current().request_log_model_filter_max_terms
+    monoize_core::runtime_settings::current().request_log_model_filter_max_terms
 }
 
 fn validate_request_log_model_filter_with_limit(

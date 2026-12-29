@@ -68,9 +68,7 @@ async fn init_full_services(
     }
     .map_err(|err| startup_error("monoize_store_init_failed", err))?;
     let model_capability_store = Arc::new(ModelCapabilityStore::new(db.clone(), is_replica));
-    let model_registry_store = ModelRegistryStore::new(db.clone())
-        .await
-        .map_err(|err| startup_error("model_registry_store_init_failed", err))?;
+    let model_registry_store = ModelRegistryStore::new(db.clone());
     let model_price_store = crate::model_price_store::ModelPriceStore::new(db.clone());
     let image_transform_cache = Arc::new(
         ImageTransformCache::configured(&env.options)
@@ -104,15 +102,7 @@ async fn finalize_startup_tasks(
     active_probe_user_id: Option<String>,
     managed: bool,
 ) {
-    crate::resources::memory::monitor(state.background_shutdown.clone());
-    spawn_affinity_cleanup(
-        state.channel_affinity.clone(),
-        state.response_history.clone(),
-        state.http_clients.clone(),
-        state.background_shutdown.clone(),
-    );
-    spawn_suspend_resume_watcher(state.clone());
-    state.refresh_responses_ws_pool().await;
+    state.gateway.start().await;
     if is_replica {
         crate::replica::poll::spawn_config_epoch_poller(state.clone());
     }
@@ -121,18 +111,18 @@ async fn finalize_startup_tasks(
         ActiveProbeScheduler {
             state: state.clone(),
             user_id,
-            _task_registration: RequestLogTaskRegistration::new(state.request_log_tasks.clone()),
+            _task_registration: TaskRegistration::new(state.gateway.tasks.clone()),
         }
         .spawn();
     }
-    if managed && let Some(db) = &state.db {
-        crate::runtime_settings::poll(db.db_pool.clone(), state.runtime.clone());
+    if managed {
+        crate::app::options::poll(state.db.db_pool.clone(), state.runtime.clone());
     }
 }
 
 struct BootstrappedEnv {
     db: DbPool,
-    options: Arc<crate::runtime_settings::Options>,
+    options: Arc<monoize_core::runtime_settings::Options>,
     trusted_proxies: TrustedProxyConfig,
     cap_verifier: CapVerifier,
     http_clients: HttpClients,
@@ -146,7 +136,7 @@ async fn bootstrap_runtime_env(
         .await
         .map_err(|e| startup_error("database_init_failed", e))?;
     let initial = if managed {
-        crate::runtime_settings::bootstrap(&db, runtime)
+        crate::app::options::bootstrap(&db, runtime)
             .await
             .map_err(|e| startup_error("runtime_settings_invalid", e))?
     } else {
@@ -159,22 +149,21 @@ async fn bootstrap_runtime_env(
         .map_err(|(code, detail)| startup_error(code, detail))?;
     initialize_database(&db, is_replica).await?;
     if let Some(o) = initial {
-        crate::runtime_settings::seed(&db, runtime, o)
+        crate::app::options::seed(&db, runtime, o)
             .await
             .map_err(|e| startup_error("runtime_settings_init_failed", e))?;
     } else if managed && !is_replica {
         // The first read determines whether migrations are allowed. Read the
         // migrated profile before starting workers or accepting traffic.
-        crate::runtime_settings::bootstrap(&db, runtime)
+        crate::app::options::bootstrap(&db, runtime)
             .await
             .map_err(|e| startup_error("runtime_settings_invalid", e))?;
     }
-    let options = crate::runtime_settings::current();
+    let options = monoize_core::runtime_settings::current();
     let trusted_proxies = TrustedProxyConfig::parse(&options.trusted_proxy_cidrs)
         .map_err(|err| startup_error("trusted_proxy_config_invalid", err))?;
-    let cap_verifier = options
-        .captcha()
-        .map_err(|err| startup_error("cap_config_invalid", err))?;
+    let cap_verifier =
+        options::captcha(&options).map_err(|err| startup_error("cap_config_invalid", err))?;
     let http_clients = HttpClients::new(runtime.node.upstream_proxy_url.as_deref())
         .map_err(|err| startup_error("http_client_init_failed", err))?;
 
@@ -194,7 +183,7 @@ async fn load(mut runtime: RuntimeConfig, managed: bool) -> AppResult<AppState> 
 
 /// Resolve persisted worker settings before starting listeners or background jobs.
 /// The first boot can require a different runtime after reading this node's row.
-pub async fn load_server(workers: crate::resources::Workers) -> AppResult<Option<AppState>> {
+pub async fn load_server(workers: monoize_core::resources::Workers) -> AppResult<Option<AppState>> {
     let mut runtime =
         RuntimeConfig::from_env().map_err(|(code, detail)| startup_error(code, detail))?;
     let env = bootstrap_runtime_env(&mut runtime, true).await?;
@@ -223,131 +212,85 @@ async fn finish_load(
     } else {
         Some(ensure_active_probe_system_user(&db.user_store).await?)
     };
-    let state = gateway_state(
-        runtime,
-        runtime_snapshot,
-        services,
-        Some(Arc::new(db)),
-        None,
-    )
-    .await?;
+    let state = gateway_state(runtime, runtime_snapshot, services, Arc::new(db)).await?;
     finalize_startup_tasks(&state, is_replica, active_probe_user_id, managed).await;
-    Ok(state)
-}
-
-pub struct LiteStateInputs {
-    pub runtime: RuntimeConfig,
-    pub monoize_runtime: MonoizeRuntimeConfig,
-    pub monoize_store: MonoizeRoutingStore,
-    pub model_capability_store: Arc<ModelCapabilityStore>,
-    pub image_transform_cache: Arc<ImageTransformCache>,
-    pub lite: Arc<dyn crate::auth::LiteGateway>,
-}
-
-pub async fn build_lite_state(inputs: LiteStateInputs) -> AppResult<AppState> {
-    let http_clients = HttpClients::new(inputs.runtime.node.upstream_proxy_url.as_deref())
-        .map_err(|err| startup_error("http_client_init_failed", err))?;
-    let services = GatewayServices {
-        http_clients,
-        trusted_proxies: TrustedProxyConfig::default(),
-        cap_verifier: CapVerifier::builtin(),
-        image_transform_cache: inputs.image_transform_cache,
-        log_broadcast: tokio::sync::broadcast::channel(512).0,
-        pending_request_logs: Arc::default(),
-        custom_transform_store: CustomTransformStore::in_memory(),
-        monoize_store: inputs.monoize_store,
-        model_registry_store: ModelRegistryStore::in_memory(inputs.model_capability_store.clone()),
-        model_capability_store: inputs.model_capability_store,
-    };
-    let state = gateway_state(
-        inputs.runtime,
-        inputs.monoize_runtime,
-        services,
-        None,
-        Some(inputs.lite),
-    )
-    .await?;
-    finalize_startup_tasks(&state, false, None, false).await;
     Ok(state)
 }
 
 async fn gateway_state(
     runtime: RuntimeConfig,
-    runtime_snapshot: MonoizeRuntimeConfig,
+    (runtime_snapshot, pricing): (MonoizeRuntimeConfig, host::PricingPolicy),
     services: GatewayServices,
-    db: Option<Arc<DbServices>>,
-    lite: Option<Arc<dyn crate::auth::LiteGateway>>,
+    db: Arc<DbServices>,
 ) -> AppResult<AppState> {
-    let metrics = METRICS.clone()?;
-    services
-        .http_clients
-        .set_ssrf_policy(runtime_snapshot.ssrf_policy.clone());
+    let metrics = monoize_core::gateway::METRICS.clone()?;
     let monoize_runtime = Arc::new(tokio::sync::RwLock::new(Arc::new(runtime_snapshot)));
-    let channel_affinity = Arc::new(std::sync::Mutex::new(ChannelAffinityCache::default()));
-    let response_history = Arc::new(std::sync::Mutex::new(
-        crate::handlers::responses_history::ResponseHistoryStore::default(),
-    ));
-    let background_shutdown = Arc::new(AtomicBool::new(false));
-    let mut request_capture =
-        RequestCaptureStore::new(&runtime.database_dsn, monoize_runtime.clone());
+    let shutdown = Arc::new(AtomicBool::new(false));
     let node = Arc::new(runtime.node.clone());
     let started_at = jiff::Timestamp::now();
-    let metering = if let Some(db) = &db {
-        if !node.is_replica() {
-            spawn_recharge_expiry_sweeper(db.user_store.clone(), background_shutdown.clone());
-        }
-        request_capture = request_capture
-            .start(db.db_pool.clone())
-            .map_err(|error| startup_error("request_capture_failed", error.to_string()))?;
-        initialize_metering(
-            &runtime,
-            &db.db_pool,
-            &db.user_store,
-            started_at,
-            node.is_replica(),
-        )
-        .await?
-    } else {
+    if !node.is_replica() {
+        spawn_recharge_expiry_sweeper(db.user_store.clone(), shutdown.clone());
+    }
+    let request_capture = RequestCaptureStore::new(&runtime.database_dsn, monoize_runtime.clone())
+        .start(db.db_pool.clone())
+        .map_err(|error| startup_error("request_capture_failed", error.to_string()))?;
+    let metering = initialize_metering(
+        &runtime,
+        &db.db_pool,
+        &db.user_store,
+        started_at,
+        node.is_replica(),
+    )
+    .await?;
+    let metering_token_digest = if node.is_replica() {
         None
-    };
-    let metering_token_digest = if db.is_some() && !node.is_replica() {
-        runtime
-            .node
-            .replica_token
+    } else {
+        node.replica_token
             .as_deref()
             .filter(|token| !token.is_empty())
             .map(crate::replica::metering::sha256_hex_lower)
-    } else {
-        None
     };
-
+    let pricing = Arc::new(std::sync::RwLock::new(Arc::new(pricing)));
+    let tasks = TaskTracker::default();
+    let host = Arc::new(host::ServerHost {
+        db: db.clone(),
+        replica: node.is_replica(),
+        metering: metering.clone(),
+        model_registry_store: services.model_registry_store.clone(),
+        custom_transform_store: services.custom_transform_store.clone(),
+        log_broadcast: services.log_broadcast.clone(),
+        pending_request_logs: services.pending_request_logs.clone(),
+        request_log_admissions: Arc::default(),
+        request_log_tasks: tasks.clone(),
+        pricing: pricing.clone(),
+    });
+    let gateway = Gateway::new(GatewayInputs {
+        host,
+        routes: Arc::new(services.monoize_store.clone()),
+        capabilities: services.model_capability_store.clone(),
+        runtime: monoize_runtime,
+        http_clients: services.http_clients,
+        image_transform_cache: services.image_transform_cache,
+        capture: Some(Arc::new(request_capture.clone())),
+        active_probes: !node.is_replica(),
+        metrics,
+        shutdown,
+        tasks,
+    })
+    .await;
     Ok(AppState {
         runtime: Arc::new(runtime),
         started_at,
-        auth: AuthState::new(),
-        http: services.http_clients.global_client(),
-        http_clients: services.http_clients,
+        http: gateway.http_clients.global_client(),
+        gateway,
+        pricing,
         node,
         db,
-        lite,
         metering,
         metering_token_digest,
-        replica_heartbeats: Arc::new(DashMap::new()),
-        metrics,
+        replica_heartbeats: Arc::default(),
         monoize_store: services.monoize_store,
-        monoize_runtime,
-        client_wire: None,
-        request_config: None,
-        channel_health: Arc::new(std::sync::Mutex::new(HashMap::new())),
-        response_history,
-        channel_affinity,
-        affinity_generation: Arc::default(),
-        routing_config_revision: Arc::new(AtomicU64::new(0)),
-        websocket_supported_overlay: Arc::new(DashMap::new()),
-        urp_pool: Arc::default(),
-        responses_pool: Arc::default(),
-        responses_pool_refresh: Arc::default(),
-        settings_update_lock: Arc::new(Mutex::new(())),
+        settings_update_lock: Arc::default(),
         model_capability_store: services.model_capability_store,
         model_registry_store: services.model_registry_store,
         cap_verifier: services.cap_verifier,
@@ -356,23 +299,11 @@ async fn gateway_state(
         log_broadcast: services.log_broadcast,
         announcement_changes: tokio::sync::watch::channel(()).0,
         pending_request_logs: services.pending_request_logs,
-        request_log_admissions: Arc::new(DashMap::new()),
-        request_log_tasks: RequestLogTaskTracker::default(),
-        background_shutdown,
-        sse_connections: Arc::new(DashMap::new()),
-        image_transform_cache: services.image_transform_cache,
+        sse_connections: Arc::default(),
         request_capture,
         trusted_proxies: services.trusted_proxies,
     })
 }
-
-/// A process can install only one global recorder, so every `load_state_with_runtime`
-/// call shares the first install outcome.
-static METRICS: LazyLock<AppResult<PrometheusHandle>> = LazyLock::new(|| {
-    metrics_exporter_prometheus::PrometheusBuilder::new()
-        .install_recorder()
-        .map_err(|err| startup_error("metrics_init_failed", err))
-});
 
 async fn initialize_database(db: &DbPool, is_replica: bool) -> AppResult<()> {
     if !is_replica {
@@ -397,71 +328,6 @@ async fn initialize_database(db: &DbPool, is_replica: bool) -> AppResult<()> {
     Ok(())
 }
 
-pub(crate) fn register_upstream_hosts(global_proxy: Option<&str>, providers: &[MonoizeProvider]) {
-    // SAN-D1 step 2: request logs and early errors can name any configured host.
-    if let Some(proxy_url) = global_proxy {
-        crate::error_sanitize::register_configured_url(proxy_url);
-    }
-    for channel in providers.iter().flat_map(|provider| &provider.channels) {
-        crate::error_sanitize::register_configured_url(&channel.base_url);
-        if let Some(proxy_url) = channel.proxy_url.as_deref() {
-            crate::error_sanitize::register_configured_url(proxy_url);
-        }
-    }
-}
-
-pub fn spawn_suspend_resume_watcher(state: AppState) {
-    use std::time::{Duration, Instant, SystemTime};
-
-    tokio::spawn(async move {
-        let mut wall = SystemTime::now();
-        let mut mono = Instant::now();
-        loop {
-            sleep(Duration::from_secs(3)).await;
-            if state.background_shutdown.load(Ordering::Acquire) {
-                break;
-            }
-            let next_wall = SystemTime::now();
-            let next_mono = Instant::now();
-            let wall_delta = next_wall.duration_since(wall).unwrap_or_default();
-            let mono_delta = next_mono.duration_since(mono);
-            wall = next_wall;
-            mono = next_mono;
-            if wall_delta > mono_delta + Duration::from_secs(10) {
-                tracing::info!(
-                    slept_secs = (wall_delta - mono_delta).as_secs(),
-                    "system suspend/resume detected; recycling upstream connection pools"
-                );
-                let _ = state.http_clients.reset_pools();
-                state.reconcile_responses_ws_pool(true).await;
-            }
-        }
-    });
-}
-
-pub(crate) fn spawn_affinity_cleanup(
-    affinity: Arc<std::sync::Mutex<ChannelAffinityCache>>,
-    history: Arc<std::sync::Mutex<crate::handlers::responses_history::ResponseHistoryStore>>,
-    http_clients: HttpClients,
-    shutdown: Arc<AtomicBool>,
-) {
-    tokio::spawn(async move {
-        loop {
-            crate::runtime_settings::wait_interval(
-                crate::monoize_routing::channel_affinity_cleanup_interval,
-            )
-            .await;
-            if shutdown.load(Ordering::Acquire) {
-                break;
-            }
-            let now = jiff::Timestamp::now().as_second();
-            crate::monoize_routing::cleanup_channel_affinity(&mut affinity.lock().unwrap(), now);
-            history.lock().unwrap().cleanup();
-            http_clients.retire_idle_clients();
-        }
-    });
-}
-
 /// RC-X1/RC-X2 (`recharge-system.spec.md`): primary-only expiry sweeper; the first
 /// tick runs when background tasks start.
 fn spawn_recharge_expiry_sweeper(user_store: UserStore, shutdown: Arc<AtomicBool>) {
@@ -474,7 +340,7 @@ fn spawn_recharge_expiry_sweeper(user_store: UserStore, shutdown: Arc<AtomicBool
                 tracing::warn!(error, "recharge expiry sweep failed");
             }
             crate::recharge::reconcile_refunds(&user_store).await;
-            crate::runtime_settings::wait_interval(|| {
+            monoize_core::runtime_settings::wait_interval(|| {
                 std::time::Duration::from_secs(crate::recharge::tick_interval_secs())
             })
             .await;

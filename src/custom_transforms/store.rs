@@ -5,10 +5,10 @@ use super::SandboxLimits;
 use super::frontmatter::{
     CUSTOM_TRANSFORM_ID_PREFIX, CustomTransformVisibility, at_line, parse_frontmatter,
 };
+use crate::custom_transforms::script;
 use crate::db::DbPool;
-use crate::transforms::script;
-use crate::transforms::{Phase, TransformScope};
 use jiff::Timestamp;
+use monoize_core::transforms::{Phase, TransformScope};
 use sea_orm::{ConnectionTrait, TransactionTrait};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, RwLock};
 
 pub fn source_max_bytes() -> usize {
-    crate::runtime_settings::current().custom_js_source_max_bytes
+    monoize_core::runtime_settings::current().custom_js_source_max_bytes
 }
 
 /// CJS-VAL-4 registry default when no `configSchema` is declared.
@@ -133,9 +133,9 @@ impl CustomTransformError {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct CustomTransformStore {
-    db: Option<DbPool>,
+    db: DbPool,
     publication: Arc<tokio::sync::Mutex<()>>,
     snapshot: CustomTransformSnapshotHandle,
 }
@@ -146,21 +146,12 @@ const SELECT_COLUMNS: &str = "id, name, description, author, source, enabled, vi
 impl CustomTransformStore {
     pub async fn new(db: DbPool) -> Result<Self, String> {
         let store = Self {
-            db: Some(db),
-            ..Self::default()
+            db,
+            publication: Arc::default(),
+            snapshot: Default::default(),
         };
         store.reload().await?;
         Ok(store)
-    }
-
-    pub fn in_memory() -> Self {
-        Self::default()
-    }
-
-    fn db(&self) -> Result<&DbPool, String> {
-        self.db
-            .as_ref()
-            .ok_or_else(|| "custom transform store is read-only in memory mode".into())
     }
 
     /// The shared handle for read-side consumers (API-key validation).
@@ -175,9 +166,7 @@ impl CustomTransformStore {
 
     /// CJS-RT-1/CJS-RT-7: rebuilds the snapshot from the enabled rows.
     pub async fn reload(&self) -> Result<(), String> {
-        let Some(db) = &self.db else {
-            return Ok(());
-        };
+        let db = &self.db;
         let _publication = self.publication.lock().await;
         self.snapshot.set(Self::load_snapshot(db, db.read()).await?);
         Ok(())
@@ -220,9 +209,7 @@ impl CustomTransformStore {
 
     /// CJS-API-1 listing: every row including disabled ones, ordered by id.
     pub async fn list(&self) -> Result<Vec<CustomTransformRecord>, String> {
-        let Some(db) = &self.db else {
-            return Ok(Vec::new());
-        };
+        let db = &self.db;
         let rows = db
             .read()
             .query_all_raw(db.stmt(
@@ -235,9 +222,7 @@ impl CustomTransformStore {
     }
 
     pub async fn get(&self, id: &str) -> Result<Option<CustomTransformRecord>, String> {
-        let Some(db) = &self.db else {
-            return Ok(None);
-        };
+        let db = &self.db;
         let row = db
             .read()
             .query_one_raw(db.stmt(
@@ -255,7 +240,7 @@ impl CustomTransformStore {
         source: String,
         enabled: bool,
     ) -> Result<CustomTransformRecord, CustomTransformError> {
-        let db = self.db().map_err(CustomTransformError::Internal)?;
+        let db = &self.db;
         let validated = validate_source_for_save(&source, None).await?;
         let now = crate::timestamps::rfc3339(Timestamp::now());
 
@@ -398,7 +383,7 @@ impl CustomTransformStore {
         sql: &str,
         values: Vec<sea_orm::Value>,
     ) -> Result<(), CustomTransformError> {
-        let db = self.db().map_err(CustomTransformError::Internal)?;
+        let db = &self.db;
         let _publication = self.publication.lock().await;
         let write_guard = db.write().await;
         let txn = write_guard
@@ -444,7 +429,7 @@ impl CustomTransformStore {
     ) -> Result<BTreeMap<String, Vec<CustomTransformReference>>, String> {
         let mut references: BTreeMap<String, Vec<CustomTransformReference>> = BTreeMap::new();
 
-        let db = self.db()?;
+        let db = &self.db;
         let provider_rows = db
             .read()
             .query_all_raw(db.stmt(

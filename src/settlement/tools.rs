@@ -1,6 +1,6 @@
 //! Provider tools that are billed apart from tokens (MP-T1 to MP-T9).
 
-use crate::urp::{
+use monoize_core::urp::{
     BuiltinCall, BuiltinTool, Executor, Kind, Node, Protocol, Request, Tool, ToolChange, ToolEntry,
     ToolSpec, ToolUsage,
 };

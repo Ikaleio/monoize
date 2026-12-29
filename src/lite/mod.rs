@@ -20,21 +20,42 @@ pub use profiles::{LiteProfileSummary, list_profiles, switch_active_profile};
 pub use reload::spawn_reload;
 pub use runner::{PreparedLiteServer, dispatch_cli, init_lite_process, prepare_server};
 
-use crate::auth::{AuthResult, LiteGateway, LiteRequestError, LiteRequestSummary};
-use crate::error::AppResult;
-use axum::extract::Request;
-use axum::http::HeaderMap;
-use axum::response::Response;
+use axum::{
+    Router,
+    extract::State,
+    http::{HeaderMap, StatusCode, Uri},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use monoize_core::auth::AuthResult;
+use monoize_core::client_ip::TrustedProxyConfig;
+use monoize_core::error::AppResult;
+use monoize_core::gateway::{Gateway, host::*, router};
+use monoize_core::handlers::MonoizeAttempt;
+use monoize_core::monoize_routing::{ModelTokenLimits, memory};
+use monoize_core::urp::{Protocol, Usage};
+use serde_json::json;
+use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
 #[derive(Clone)]
 pub struct LiteRuntime {
     current: Arc<RwLock<Arc<CompiledLiteSnapshot>>>,
+    routes: Arc<memory::Routes>,
+    capabilities: Arc<memory::Capabilities>,
 }
 
 impl LiteRuntime {
     pub fn new(snapshot: Arc<CompiledLiteSnapshot>) -> Self {
         Self {
+            routes: Arc::new(memory::Routes::new(
+                snapshot.providers.clone(),
+                &snapshot.advertise_models,
+            )),
+            capabilities: Arc::new(memory::Capabilities::new(
+                snapshot.capability_rules.clone(),
+                snapshot.model_aliases.clone(),
+            )),
             current: Arc::new(RwLock::new(snapshot)),
         }
     }
@@ -51,28 +72,222 @@ impl LiteRuntime {
     }
 }
 
-impl LiteGateway for LiteRuntime {
-    fn check_ingress(&self, request: &mut Request) -> Result<(), Box<Response>> {
-        self.snapshot().inbound.check_ingress(request)
-    }
-
-    fn authenticate(&self, headers: &HeaderMap, gemini_key: Option<&str>) -> AppResult<AuthResult> {
+#[async_trait::async_trait]
+impl Host for LiteRuntime {
+    async fn authenticate(
+        &self,
+        headers: &HeaderMap,
+        gemini_key: Option<&str>,
+    ) -> AppResult<AuthResult> {
         self.snapshot().inbound.authenticate(headers, gemini_key)
     }
 
-    fn model_list_upstream(&self) -> Option<Arc<ModelListUpstream>> {
-        self.snapshot().model_list.clone()
+    fn session(self: Arc<Self>) -> Arc<dyn Session> {
+        self
     }
 
-    fn stealth_fallback(&self) -> bool {
-        self.snapshot().inbound.stealth
+    async fn model_list(
+        &self,
+        key: &str,
+        headers: &HeaderMap,
+        uri: &Uri,
+        gemini: bool,
+    ) -> Option<AppResult<Response>> {
+        let source = self.snapshot().model_list.clone()?;
+        if gemini && !source.is_gemini() {
+            return None;
+        }
+        Some(source.fetch(key, headers, uri).await)
     }
 
-    fn log_request_summary(&self, summary: LiteRequestSummary<'_>) {
-        logging::log_summary(summary);
+    async fn token_limits(
+        &self,
+        ids: &[&str],
+    ) -> Result<HashMap<String, ModelTokenLimits>, String> {
+        let catalog = self.capabilities.catalog();
+        let mut limits = HashMap::new();
+        for &id in ids {
+            let resolved = catalog.resolve(Some(Protocol::Responses), None, id, None);
+            if let Some(limit) = resolved.capabilities.default_max_tokens {
+                limits.insert(
+                    id.to_owned(),
+                    ModelTokenLimits {
+                        max_input_tokens: None,
+                        max_output_tokens: Some(i64::try_from(limit).unwrap_or(i64::MAX)),
+                        max_tokens: None,
+                    },
+                );
+            }
+        }
+        Ok(limits)
+    }
+}
+
+#[async_trait::async_trait]
+impl Session for LiteRuntime {
+    async fn group_ratios(&self) -> Result<&HashMap<String, String>, String> {
+        static EMPTY: std::sync::LazyLock<HashMap<String, String>> =
+            std::sync::LazyLock::new(HashMap::new);
+        Ok(&EMPTY)
     }
 
-    fn log_request_error(&self, error: LiteRequestError<'_>) {
-        logging::log_error(error, self.snapshot().runtime_config.mask_sensitive_info);
+    async fn open(
+        self: Arc<Self>,
+        _auth: &AuthResult,
+        _context: RequestLogContext<'_>,
+        _attempts: &mut Vec<MonoizeAttempt>,
+        _request: Option<&monoize_core::urp::Request>,
+        _warmup: bool,
+    ) -> AppResult<Box<dyn RequestRecord>> {
+        Ok(Box::new(LiteRecord(self)))
     }
+}
+
+// Error redaction follows the current configuration, even if it changed during the request.
+struct LiteRecord(Arc<LiteRuntime>);
+
+#[async_trait::async_trait]
+impl RequestRecord for LiteRecord {
+    fn finish(
+        self: Box<Self>,
+        _auth: &AuthResult,
+        context: RequestLogContext<'_>,
+        outcome: Outcome<'_>,
+    ) {
+        let (attempt, error) = match outcome {
+            Outcome::Success(attempt, success) => {
+                let usage = success.usage.filter(|usage| usage.has_counts());
+                let counts = usage.map(Usage::total);
+                logging::log_summary(LiteRequestSummary {
+                    request_id: context.request_id,
+                    logical_model: context.model,
+                    upstream_model: &attempt.upstream_model,
+                    provider_id: &attempt.provider_id,
+                    channel_id: &attempt.channel_id,
+                    is_stream: context.is_stream,
+                    client_gone: success.client_gone,
+                    duration_ms: context.started_at.elapsed().as_millis() as u64,
+                    ttfb_ms: success.ttfb_ms,
+                    ttft_ms: success.ttft_ms,
+                    usage: counts.as_ref(),
+                    dispatch: success.upstream_dispatch,
+                });
+                return;
+            }
+            Outcome::Error(attempt, error, _) => (attempt, LoggedError::from(error)),
+            Outcome::StreamError(attempt, report) => {
+                (Some(attempt), LoggedError::from(report.error))
+            }
+        };
+        let mask = self.0.snapshot().runtime_config.mask_sensitive_info;
+        logging::log_error(lite_request_error(context, attempt, error), mask);
+    }
+}
+
+pub struct LiteRequestSummary<'a> {
+    pub request_id: Option<&'a str>,
+    pub logical_model: &'a str,
+    pub upstream_model: &'a str,
+    pub provider_id: &'a str,
+    pub channel_id: &'a str,
+    pub is_stream: bool,
+    pub client_gone: bool,
+    pub duration_ms: u64,
+    pub ttfb_ms: Option<u64>,
+    pub ttft_ms: Option<u64>,
+    pub usage: Option<&'a monoize_core::urp::TokenCounts>,
+    pub dispatch: Option<monoize_core::upstream_websocket::UpstreamDispatch>,
+}
+
+pub struct LiteRequestError<'a> {
+    pub request_id: Option<&'a str>,
+    pub logical_model: &'a str,
+    pub provider_id: Option<&'a str>,
+    pub channel_id: Option<&'a str>,
+    pub is_stream: bool,
+    pub status: u16,
+    pub code: &'a str,
+    pub message: &'a str,
+    pub duration_ms: u64,
+}
+
+fn lite_request_error<'a>(
+    context: RequestLogContext<'a>,
+    attempt: Option<&'a MonoizeAttempt>,
+    error: LoggedError<'a>,
+) -> LiteRequestError<'a> {
+    let LoggedError {
+        status,
+        code,
+        message,
+    } = error;
+    LiteRequestError {
+        request_id: context.request_id,
+        logical_model: context.model,
+        provider_id: attempt.map(|a| a.provider_id.as_str()),
+        channel_id: attempt.map(|a| a.channel_id.as_str()),
+        is_stream: context.is_stream,
+        status,
+        code,
+        message,
+        duration_ms: context.started_at.elapsed().as_millis() as u64,
+    }
+}
+
+async fn lite_ingress_middleware(
+    axum::extract::State(lite): axum::extract::State<Arc<LiteRuntime>>,
+    mut request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    if let Err(response) = lite.snapshot().inbound.check_ingress(&mut request) {
+        return *response;
+    }
+    next.run(request).await
+}
+
+async fn lite_fallback(State(lite): State<Arc<LiteRuntime>>) -> axum::response::Response {
+    if lite.snapshot().inbound.stealth {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    (
+        StatusCode::NOT_FOUND,
+        axum::Json(json!({"error": {"code": "not_found", "message": "not found"}})),
+    )
+        .into_response()
+}
+
+async fn codex_usage(State(state): State<Gateway>, headers: HeaderMap) -> AppResult<Response> {
+    monoize_core::handlers::auth_tenant(&headers, &state).await?;
+    Ok(monoize_core::balance_compat::codex(true, None))
+}
+
+async fn deepseek_balance(State(state): State<Gateway>, headers: HeaderMap) -> AppResult<Response> {
+    monoize_core::handlers::auth_tenant(&headers, &state).await?;
+    Ok(monoize_core::balance_compat::deepseek(true, "0"))
+}
+
+fn build_app(state: &Gateway, lite: Arc<LiteRuntime>, proxies: TrustedProxyConfig) -> Router {
+    let balance = Router::new()
+        .route("/api/codex/usage", get(codex_usage))
+        .route("/user/balance", get(deepseek_balance))
+        .layer(tower_http::cors::CorsLayer::very_permissive());
+    let routes = router::routes()
+        .route(
+            &lite.snapshot().metrics_path,
+            get(monoize_core::handlers::metrics),
+        )
+        .merge(balance)
+        .with_state(state.clone());
+    // Strip a path prefix before matching routes. Stealth misses must not reveal request IDs.
+    let gateway = router::layers(routes, state, proxies)
+        .fallback(axum::routing::any(lite_fallback).with_state(lite.clone()));
+    Router::new()
+        .fallback_service(gateway)
+        .layer(axum::middleware::from_fn_with_state(
+            lite,
+            lite_ingress_middleware,
+        ))
+        .layer(axum::middleware::from_fn(
+            monoize_core::handlers::gemini::remove_query_key,
+        ))
 }

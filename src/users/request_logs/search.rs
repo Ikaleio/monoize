@@ -209,7 +209,7 @@ impl RequestLogSearch {
         if self
             .session_id
             .as_ref()
-            .is_some_and(|id| crate::client_sessions::normalize(id).is_none())
+            .is_some_and(|id| monoize_core::client_sessions::normalize(id).is_none())
         {
             return Err("session_id");
         }
@@ -244,7 +244,8 @@ impl RequestLogSearch {
             n
         };
         let mut session = |id: &str, any: bool| -> Result<(), String> {
-            let normalized = crate::client_sessions::normalize(id).ok_or("invalid session ID")?;
+            let normalized =
+                monoize_core::client_sessions::normalize(id).ok_or("invalid session ID")?;
             sql.push_str(" AND (");
             if any {
                 let n = bind(id.into());

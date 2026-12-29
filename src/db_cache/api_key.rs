@@ -115,7 +115,7 @@ impl ApiKeyCache {
         }
         let capacity = self
             .capacity
-            .unwrap_or_else(|| crate::runtime_settings::current().api_key_cache_capacity);
+            .unwrap_or_else(|| monoize_core::runtime_settings::current().api_key_cache_capacity);
         if let Some(victim) = guard.clock.admit(&key, capacity) {
             self.remove_key_locked(&mut guard, &victim);
         }

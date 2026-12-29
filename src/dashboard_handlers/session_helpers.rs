@@ -1,7 +1,7 @@
 use crate::app::AppState;
-use crate::error::{AppError, AppResult};
 use crate::users::{User, UserStore};
 use axum::http::{HeaderMap, StatusCode};
+use monoize_core::error::{AppError, AppResult};
 
 pub(super) fn is_valid_username(username: &str) -> bool {
     (3..=22).contains(&username.len())
@@ -39,6 +39,10 @@ fn extract_session_from_cookie(headers: &HeaderMap) -> Option<String> {
 }
 
 pub(crate) async fn get_current_user(headers: &HeaderMap, state: &AppState) -> AppResult<User> {
+    session_user(headers, &state.full_db().user_store).await
+}
+
+pub(crate) async fn session_user(headers: &HeaderMap, user_store: &UserStore) -> AppResult<User> {
     let token = extract_session_token(headers).ok_or_else(|| {
         AppError::new(
             StatusCode::UNAUTHORIZED,
@@ -46,8 +50,6 @@ pub(crate) async fn get_current_user(headers: &HeaderMap, state: &AppState) -> A
             "missing dashboard session",
         )
     })?;
-
-    let user_store = &state.full_db().user_store;
 
     let session = user_store
         .get_session_by_token(&token)

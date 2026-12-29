@@ -3,7 +3,6 @@
 
 use crate::app::AppState;
 use crate::dashboard_handlers::session_helpers::get_current_user;
-use crate::error::{AppError, AppResult};
 use crate::request_capture::{CaptureRecord, ReadError};
 use crate::users::{User, UserRole};
 use axum::Json;
@@ -12,6 +11,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use jiff::Timestamp;
+use monoize_core::error::{AppError, AppResult};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;

@@ -9,7 +9,6 @@ impl ModelRegistryStore {
         &self,
         http: &reqwest::Client,
     ) -> Result<ModelMetadataSyncResult, String> {
-        self.db()?;
         let root = crate::price_sync::fetch_models_dev_root(http).await?;
         self.apply_models_dev_metadata(&root).await
     }
@@ -23,7 +22,7 @@ impl ModelRegistryStore {
         root: &Value,
     ) -> Result<ModelMetadataSyncResult, String> {
         let grouped = group_models_dev_variants(root)?;
-        let guard = self.db()?.write().await;
+        let guard = self.db.write().await;
         let txn = guard.begin().await.map_err(|e| e.to_string())?;
         let result = self.sync_metadata_tx(&txn, &grouped).await?;
         txn.commit().await.map_err(|e| e.to_string())?;
@@ -35,7 +34,7 @@ impl ModelRegistryStore {
         txn: &sea_orm::DatabaseTransaction,
         grouped: &[(String, Vec<SyncProviderVariant>)],
     ) -> Result<ModelMetadataSyncResult, String> {
-        let db = self.db()?;
+        let db = &self.db;
         let fetched_at = crate::timestamps::rfc3339(Timestamp::now());
 
         let del_result = txn
@@ -83,7 +82,7 @@ impl ModelRegistryStore {
         fetched_at: &str,
     ) -> Result<(), String> {
         const METADATA_SYNC_CHUNK_SIZE: usize = 100;
-        let db = self.db()?;
+        let db = &self.db;
         for chunk in metadata_writes.chunks(METADATA_SYNC_CHUNK_SIZE) {
             let mut values: Vec<sea_orm::Value> = Vec::with_capacity(chunk.len() * 8);
             let mut rows = Vec::with_capacity(chunk.len());

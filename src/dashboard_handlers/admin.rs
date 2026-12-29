@@ -1,10 +1,10 @@
 use crate::app::AppState;
 use crate::dashboard_handlers::session_helpers::require_admin;
 use crate::dashboard_handlers::settings::redact_dsn;
-use crate::error::{AppError, AppResult};
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
+use monoize_core::error::{AppError, AppResult};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -36,7 +36,7 @@ pub async fn get_metrics(
     headers: HeaderMap,
 ) -> AppResult<impl axum::response::IntoResponse> {
     require_admin(&headers, &state).await?;
-    Ok(state.metrics.render())
+    Ok(state.gateway.metrics.render())
 }
 
 /// admin-dashboard.spec.md AD-1..AD-5: one admin-only aggregate snapshot of
@@ -123,7 +123,7 @@ pub async fn get_admin_overview(
             "metrics_path": state.runtime.metrics_path,
             "database_backend": database_backend,
             "database_dsn_redacted": dsn_redacted,
-            "upstream_proxy_url": state.http_clients.global_proxy_url().as_deref().and_then(|url| reqwest::Url::parse(url).ok()).map(|url| url.origin().ascii_serialization()),
+            "upstream_proxy_url": state.gateway.http_clients.global_proxy_url().as_deref().and_then(|url| reqwest::Url::parse(url).ok()).map(|url| url.origin().ascii_serialization()),
         },
         "replica": {
             "ingest_enabled": state.metering_token_digest.is_some(),
@@ -134,9 +134,9 @@ pub async fn get_admin_overview(
         "system": {
             "pending_request_logs": state.pending_request_logs.len(),
             "sse_connections": sse_connections,
-            "channel_health_entries": state.channel_health.lock().unwrap().len(),
-            "channel_affinity_entries": state.channel_affinity.lock().unwrap().len(),
-            "routing_config_revision": state.routing_config_revision
+            "channel_health_entries": state.gateway.channel_health.lock().unwrap().len(),
+            "channel_affinity_entries": state.gateway.channel_affinity.lock().unwrap().len(),
+            "routing_config_revision": state.gateway.routing_config_revision
                 .load(std::sync::atomic::Ordering::Relaxed)
                 .to_string(),
         },
@@ -162,9 +162,9 @@ async fn overview_channel_health(
         .list_providers()
         .await
         .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
-    let health = state.channel_health.lock().unwrap();
+    let health = state.gateway.channel_health.lock().unwrap();
     // Health state stores unix seconds; AD-2 serializes these timestamps as unix milliseconds.
-    let now_secs = crate::handlers::routing::now_ts();
+    let now_secs = monoize_core::handlers::routing::now_ts();
     let mut channel_health: Vec<Value> = Vec::new();
     for provider in providers {
         for channel in provider.channels {

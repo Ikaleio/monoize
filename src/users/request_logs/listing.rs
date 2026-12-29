@@ -1,5 +1,5 @@
 use super::*;
-use crate::error::AppResult;
+use monoize_core::error::AppResult;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration as StdDuration, Instant};

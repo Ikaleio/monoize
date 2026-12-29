@@ -115,12 +115,12 @@ test.skipIf(!process.env.E2E_DOCKER_IMAGE)(
       /\s+/,
     )[0]!;
     const document =
-      "# Entry points\n`src/main.rs`\n# Modules\n`src/urp/mod.rs`\n# Request flow\n`src/app.rs`\n# Sources\n`src/main.rs` `src/urp/mod.rs` `src/app.rs`\n";
+      "# Entry points\n`src/main.rs`\n# Modules\n`crates/core/src/urp/mod.rs`\n# Request flow\n`src/app.rs`\n# Sources\n`src/main.rs` `crates/core/src/urp/mod.rs` `src/app.rs`\n";
     const server = fixture(0, [
       `git clone ${repo} /work/repo`,
       `git -C /work/repo checkout --detach ${commit}`,
       "cat -- /work/repo/src/main.rs",
-      "cat -- /work/repo/src/urp/mod.rs",
+      "cat -- /work/repo/crates/core/src/urp/mod.rs",
       "cat -- /work/repo/src/app.rs",
       `printf '%s' '${document}' > /work/architecture.md`,
     ]);

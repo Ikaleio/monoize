@@ -17,13 +17,13 @@ use serde_json::Value;
 pub use store::{NotifyOutcome, RechargeChannel, RechargeOrder};
 
 pub fn order_ttl_secs() -> u64 {
-    crate::runtime_settings::current().recharge_order_ttl_secs as u64
+    monoize_core::runtime_settings::current().recharge_order_ttl_secs as u64
 }
 pub fn tick_interval_secs() -> u64 {
-    crate::runtime_settings::current().recharge_tick_interval_secs as u64
+    monoize_core::runtime_settings::current().recharge_tick_interval_secs as u64
 }
 pub fn max_pending_orders() -> u64 {
-    crate::runtime_settings::current().recharge_max_pending_orders as u64
+    monoize_core::runtime_settings::current().recharge_max_pending_orders as u64
 }
 
 /// RC-G2 derived URLs handed to `create_payment`.

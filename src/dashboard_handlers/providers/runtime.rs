@@ -1,7 +1,7 @@
 use crate::app::AppState;
-use crate::handlers::channel_probe::ChannelProbeOutcome;
-use crate::handlers::routing::{channel_recovery_mode, health_key, now_ts};
-use crate::monoize_routing::{ChannelHealthState, MonoizeChannel, MonoizeProvider};
+use monoize_core::handlers::channel_probe::ChannelProbeOutcome;
+use monoize_core::handlers::routing::{channel_recovery_mode, health_key, now_ts};
+use monoize_core::monoize_routing::{ChannelHealthState, MonoizeChannel, MonoizeProvider};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::Ordering;
@@ -25,17 +25,21 @@ pub(super) async fn record_channel_test_health(
     let recovery = if outcome.ok {
         None
     } else {
-        let mode = channel_recovery_mode(state, channel.effective_api_type(model_id).0);
-        let runtime = state.monoize_runtime.read().await;
+        let mode = channel_recovery_mode(&state.gateway, channel.effective_api_type(model_id).0);
+        let runtime = state.gateway.monoize_runtime.read().await;
         let wait = mode.ordinary_wait(
             runtime.probe_interval(provider, channel),
             runtime.passive_cooldown(channel),
         );
         Some((mode, wait))
     };
-    let mut health = state.channel_health.lock().unwrap();
-    if state.routing_config_revision.load(Ordering::Acquire) != revision
-        || !crate::monoize_routing::prepare_channel_health_insert(&mut health, &key)
+    let mut health = state.gateway.channel_health.lock().unwrap();
+    if state
+        .gateway
+        .routing_config_revision
+        .load(Ordering::Acquire)
+        != revision
+        || !monoize_core::monoize_routing::prepare_channel_health_insert(&mut health, &key)
     {
         return;
     }
@@ -158,7 +162,7 @@ impl HealthSnapshot {
         }
         // No model scans, formatting, allocation or indexing under the lock.
         {
-            let health = state.channel_health.lock().unwrap();
+            let health = state.gateway.channel_health.lock().unwrap();
             let now = now_ts();
             for (key, slot) in &mut pending {
                 *slot = health
@@ -322,8 +326,11 @@ pub(super) fn build_provider_model_runtime_statuses(
 
 pub(super) async fn advance_routing_config_revision(state: &AppState, channel_ids: &[String]) {
     let ids: HashSet<&str> = channel_ids.iter().map(String::as_str).collect();
-    let mut health = state.channel_health.lock().unwrap();
-    state.routing_config_revision.fetch_add(1, Ordering::AcqRel);
+    let mut health = state.gateway.channel_health.lock().unwrap();
+    state
+        .gateway
+        .routing_config_revision
+        .fetch_add(1, Ordering::AcqRel);
     if ids.is_empty() {
         return;
     }
@@ -342,6 +349,7 @@ pub(super) async fn prune_provider_channel_affinity(state: &AppState, channel_id
     }
     let ids: HashSet<&str> = channel_ids.iter().map(String::as_str).collect();
     state
+        .gateway
         .channel_affinity
         .lock()
         .unwrap()

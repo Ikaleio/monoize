@@ -45,7 +45,9 @@ impl Default for LastUsedBatcher {
 impl LastUsedBatcher {
     fn capacity(&self) -> usize {
         match self.limits {
-            LastUsedLimits::Live => crate::runtime_settings::current().last_used_buffer_entries,
+            LastUsedLimits::Live => {
+                monoize_core::runtime_settings::current().last_used_buffer_entries
+            }
             LastUsedLimits::Fixed { capacity, .. } => capacity,
         }
     }
@@ -53,7 +55,7 @@ impl LastUsedBatcher {
     fn flush_chunk_entries(&self) -> usize {
         match self.limits {
             LastUsedLimits::Live => {
-                crate::runtime_settings::current().last_used_flush_chunk_entries
+                monoize_core::runtime_settings::current().last_used_flush_chunk_entries
             }
             LastUsedLimits::Fixed { flush_chunk, .. } => flush_chunk,
         }
@@ -84,7 +86,7 @@ impl LastUsedBatcher {
     pub fn with_capacity(capacity: usize) -> Self {
         Self::with_limits(
             capacity,
-            crate::runtime_settings::current().last_used_flush_chunk_entries,
+            monoize_core::runtime_settings::current().last_used_flush_chunk_entries,
         )
     }
 

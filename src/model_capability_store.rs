@@ -1,13 +1,13 @@
 use crate::db::{DbPool, WriteTransaction};
 use crate::db_cache::{SnapshotCache, request_path_ttl};
 use crate::entity::{model_capability_aliases as aliases, model_capability_rules as rules};
-use crate::urp::capabilities::{
+use jiff::Timestamp;
+use monoize_core::urp::capabilities::{
     CapabilityCatalog, ModelAliasRule, ModelCapabilityRule, builtin_capability_rules,
 };
-use jiff::Timestamp;
 use sea_orm::{EntityTrait, Set, sea_query::OnConflict};
 use serde::Serialize;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -78,58 +78,24 @@ pub enum ModelCapabilityStoreError {
 
 #[derive(Clone)]
 pub struct ModelCapabilityStore {
-    backend: Backend,
-}
-
-#[derive(Clone)]
-enum Backend {
-    Db {
-        db: DbPool,
-        catalog: SnapshotCache<CapabilityCatalog>,
-    },
-    Memory(Arc<RwLock<Arc<CapabilityCatalog>>>),
+    db: DbPool,
+    catalog: SnapshotCache<CapabilityCatalog>,
 }
 
 impl ModelCapabilityStore {
     pub fn new(db: DbPool, is_replica: bool) -> Self {
         Self {
-            backend: Backend::Db {
-                db,
-                catalog: SnapshotCache::new(request_path_ttl(is_replica)),
-            },
-        }
-    }
-
-    pub fn in_memory(rules: Vec<ModelCapabilityRule>, aliases: Vec<ModelAliasRule>) -> Self {
-        let catalog = Arc::new(CapabilityCatalog::with_overrides(rules, aliases));
-        Self {
-            backend: Backend::Memory(Arc::new(RwLock::new(catalog))),
-        }
-    }
-
-    pub fn replace_in_memory(&self, rules: Vec<ModelCapabilityRule>, aliases: Vec<ModelAliasRule>) {
-        if let Backend::Memory(catalog) = &self.backend {
-            let next = Arc::new(CapabilityCatalog::with_overrides(rules, aliases));
-            *catalog.write().unwrap_or_else(|e| e.into_inner()) = next;
-        }
-    }
-
-    fn db(&self) -> Result<&DbPool, String> {
-        match &self.backend {
-            Backend::Db { db, .. } => Ok(db),
-            Backend::Memory(_) => Err("capability store is read-only in memory mode".into()),
+            db,
+            catalog: SnapshotCache::new(request_path_ttl(is_replica)),
         }
     }
 
     pub(crate) fn invalidate(&self) {
-        if let Backend::Db { catalog, .. } = &self.backend {
-            catalog.invalidate();
-        }
+        self.catalog.invalidate();
     }
 
     async fn begin_change(&self) -> Result<WriteTransaction, ModelCapabilityStoreError> {
-        self.db()
-            .map_err(ModelCapabilityStoreError::Internal)?
+        self.db
             .begin_write()
             .await
             .map_err(|e| ModelCapabilityStoreError::Internal(e.to_string()))
@@ -140,7 +106,7 @@ impl ModelCapabilityStore {
         write: WriteTransaction,
     ) -> Result<(), ModelCapabilityStoreError> {
         use ModelCapabilityStoreError::Internal;
-        crate::settings::bump_config_epoch_in_tx(self.db().map_err(Internal)?, &write)
+        crate::settings::bump_config_epoch_in_tx(&self.db, &write)
             .await
             .map_err(Internal)?;
         write.commit().await.map_err(|e| Internal(e.to_string()))?;
@@ -149,13 +115,7 @@ impl ModelCapabilityStore {
     }
 
     pub async fn catalog(&self) -> Result<Arc<CapabilityCatalog>, String> {
-        let catalog = match &self.backend {
-            Backend::Db { catalog, .. } => catalog,
-            Backend::Memory(catalog) => {
-                return Ok(catalog.read().unwrap_or_else(|e| e.into_inner()).clone());
-            }
-        };
-        catalog
+        self.catalog
             .get_or_load(|| {
                 let store = self.clone();
                 async move {
@@ -325,14 +285,14 @@ impl ModelCapabilityStore {
 
     async fn rule_rows(&self) -> Result<Vec<rules::Model>, String> {
         rules::Entity::find()
-            .all(self.db()?.read())
+            .all(self.db.read())
             .await
             .map_err(|e| e.to_string())
     }
 
     async fn alias_rows(&self) -> Result<Vec<aliases::Model>, String> {
         aliases::Entity::find()
-            .all(self.db()?.read())
+            .all(self.db.read())
             .await
             .map_err(|e| e.to_string())
     }
@@ -354,4 +314,11 @@ fn decode_rule(row: rules::Model) -> Result<(ModelCapabilityRule, String), Strin
         },
         row.updated_at,
     ))
+}
+
+#[async_trait::async_trait]
+impl monoize_core::gateway::host::Capabilities for ModelCapabilityStore {
+    async fn catalog(&self) -> Result<Arc<CapabilityCatalog>, String> {
+        self.catalog().await
+    }
 }

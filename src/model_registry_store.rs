@@ -1,7 +1,5 @@
 mod models_dev;
 use crate::db::DbPool;
-use crate::model_capability_store::ModelCapabilityStore;
-use crate::urp::Protocol;
 use jiff::Timestamp;
 pub use models_dev::normalize_model_id;
 pub(crate) use models_dev::{group_models_dev_variants, official_variant};
@@ -9,15 +7,8 @@ use sea_orm::{ConnectionTrait, TransactionTrait};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
-use std::sync::Arc;
 
-#[derive(sea_orm::FromQueryResult)]
-pub(crate) struct ModelTokenLimits {
-    model_id: String,
-    pub max_input_tokens: Option<i64>,
-    pub max_output_tokens: Option<i64>,
-    pub max_tokens: Option<i64>,
-}
+use monoize_core::monoize_routing::ModelTokenLimits;
 
 /// Metadata rows no longer carry prices (`model-pricing.spec.md` MP-Y10);
 /// prices live only in `price_sheets`.
@@ -69,65 +60,25 @@ pub struct ModelMetadataSyncResult {
 
 #[derive(Clone)]
 pub struct ModelRegistryStore {
-    backend: Backend,
-}
-
-#[derive(Clone)]
-enum Backend {
-    Db(DbPool),
-    Memory(Arc<ModelCapabilityStore>),
+    db: DbPool,
 }
 
 impl ModelRegistryStore {
-    pub async fn new(db: DbPool) -> Result<Self, String> {
-        Ok(Self {
-            backend: Backend::Db(db),
-        })
-    }
-
-    pub fn in_memory(capabilities: Arc<ModelCapabilityStore>) -> Self {
-        Self {
-            backend: Backend::Memory(capabilities),
-        }
-    }
-
-    fn db(&self) -> Result<&DbPool, String> {
-        match &self.backend {
-            Backend::Db(db) => Ok(db),
-            Backend::Memory(_) => Err("model metadata requires a database".into()),
-        }
+    pub fn new(db: DbPool) -> Self {
+        Self { db }
     }
 
     /// Loads only the token limits for a visible page of logical models.
-    pub(crate) async fn model_token_limits<'a>(
+    pub(crate) async fn model_token_limits(
         &self,
-        mut ids: impl ExactSizeIterator<Item = &'a str>,
+        ids: &[&str],
     ) -> Result<HashMap<String, ModelTokenLimits>, String> {
         use crate::entity::model_metadata_records::{Column, Entity};
         use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QuerySelect};
 
         let mut limits = HashMap::new();
-        let db = match &self.backend {
-            Backend::Db(db) => db,
-            Backend::Memory(capabilities) => {
-                let catalog = capabilities.catalog().await?;
-                for id in ids {
-                    let resolved = catalog.resolve(Some(Protocol::Responses), None, id, None);
-                    if let Some(limit) = resolved.capabilities.default_max_tokens {
-                        let max_output_tokens = Some(i64::try_from(limit).unwrap_or(i64::MAX));
-                        let row = ModelTokenLimits {
-                            model_id: id.to_owned(),
-                            max_input_tokens: None,
-                            max_output_tokens,
-                            max_tokens: None,
-                        };
-                        limits.insert(row.model_id.clone(), row);
-                    }
-                }
-                return Ok(limits);
-            }
-        };
-        while ids.len() > 0 {
+        let db = &self.db;
+        for page in ids.chunks(500) {
             let rows = Entity::find()
                 .select_only()
                 .columns([
@@ -136,20 +87,27 @@ impl ModelRegistryStore {
                     Column::MaxOutputTokens,
                     Column::MaxTokens,
                 ])
-                .filter(Column::ModelId.is_in(ids.by_ref().take(500)))
-                .into_model::<ModelTokenLimits>()
+                .filter(Column::ModelId.is_in(page.iter().copied()))
+                .into_tuple::<(String, Option<i64>, Option<i64>, Option<i64>)>()
                 .all(db.read())
                 .await
                 .map_err(|e| e.to_string())?;
-            for row in rows {
-                limits.insert(row.model_id.clone(), row);
+            for (id, max_input_tokens, max_output_tokens, max_tokens) in rows {
+                limits.insert(
+                    id,
+                    ModelTokenLimits {
+                        max_input_tokens,
+                        max_output_tokens,
+                        max_tokens,
+                    },
+                );
             }
         }
         Ok(limits)
     }
 
     pub async fn list_model_metadata(&self) -> Result<Vec<DbModelMetadataRecord>, String> {
-        let db = self.db()?;
+        let db = &self.db;
         let rows = db
             .read()
             .query_all_raw(db.stmt(
@@ -168,7 +126,7 @@ impl ModelRegistryStore {
     pub async fn list_marketplace_model_metadata(
         &self,
     ) -> Result<Vec<DbModelMetadataRecord>, String> {
-        let db = self.db()?;
+        let db = &self.db;
         let rows = db
             .read()
             .query_all_raw(db.stmt(
@@ -195,7 +153,7 @@ impl ModelRegistryStore {
         &self,
         model_id: &str,
     ) -> Result<Option<DbModelMetadataRecord>, String> {
-        let db = self.db()?;
+        let db = &self.db;
         let row = db
             .read()
             .query_one_raw(db.stmt(
@@ -224,7 +182,7 @@ impl ModelRegistryStore {
         if !matches!(source, "manual" | "models_dev") {
             return Err("source must be manual or models_dev".to_string());
         }
-        let db = self.db()?;
+        let db = &self.db;
         let write_guard = db.write().await;
         let txn = write_guard.begin().await.map_err(|e| e.to_string())?;
         if db.is_postgres() {
@@ -294,7 +252,7 @@ impl ModelRegistryStore {
     }
 
     pub async fn delete_model_metadata(&self, model_id: &str) -> Result<bool, String> {
-        let db = self.db()?;
+        let db = &self.db;
         let write_guard = db.write().await;
         let result = write_guard
             .execute_raw(db.stmt(

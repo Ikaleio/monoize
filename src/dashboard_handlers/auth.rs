@@ -4,14 +4,13 @@ use crate::dashboard_handlers::session_helpers::{
     get_current_user, is_reserved_internal_username, is_valid_username,
 };
 use crate::db::WriteTransaction;
-use crate::error::{AppError, AppResult};
-use crate::users::{
-    RegisterUserError, User, UserRole, UserStore, UserTodayUsage, format_nano_to_usd,
-};
+use crate::users::currency::format_nano_to_usd;
+use crate::users::{RegisterUserError, User, UserRole, UserStore, UserTodayUsage};
 use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use monoize_core::error::{AppError, AppResult};
 use sea_orm::ConnectionTrait;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -233,7 +232,7 @@ pub(super) async fn finish_login(
 pub struct UpdateMeRequest {
     #[serde(
         default,
-        deserialize_with = "crate::monoize_routing::deserialize_nullable_override"
+        deserialize_with = "monoize_core::monoize_routing::deserialize_nullable_override"
     )]
     pub email: Option<Option<String>>,
 }

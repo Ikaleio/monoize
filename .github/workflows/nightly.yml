@@ -35,7 +35,7 @@ jobs:
         shell: bash
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
           release_tag="v$version"
           python3 scripts/package_release.py validate --tag "$release_tag"
           echo "release_tag=$release_tag" >> "$GITHUB_OUTPUT"

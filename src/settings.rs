@@ -1,14 +1,22 @@
 use crate::db::DbPool;
 use crate::entity::system_settings;
-use crate::media::MediaPolicy;
-use crate::monoize_routing::{AffinityFailbackMode, DisconnectMode};
-use crate::transforms::TransformRuleConfig;
-use crate::urp::{
+use jiff::Timestamp;
+use monoize_core::capture::DEFAULT_REQUEST_CAPTURE_MAX_TOTAL_BYTES;
+use monoize_core::media::MediaPolicy;
+use monoize_core::monoize_routing::redirects::{ModelRedirectRule, validate_model_redirects};
+use monoize_core::monoize_routing::{AffinityFailbackMode, DisconnectMode};
+use monoize_core::monoize_routing::{
+    BUILTIN_REASONING_EFFORT_SUFFIXES, DEFAULT_STREAM_IDLE_TIMEOUT_MS,
+    default_reasoning_suffix_map,
+    failures::{
+        FailureClassificationRule, RetryableFailureClass, default_failure_classification_rules,
+    },
+};
+use monoize_core::transforms::TransformRuleConfig;
+use monoize_core::urp::{
     capabilities::ScopedCapabilityOverride, compat::ProtocolToolRules,
     compat::wire::DownstreamWireOptions, reasoning::ReasoningBudgetTiers,
 };
-use crate::users::{ModelRedirectRule, validate_model_redirects};
-use jiff::Timestamp;
 use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, Set, sea_query::OnConflict};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -103,121 +111,7 @@ pub struct SystemSettings {
     pub updated_at: Timestamp,
 }
 
-pub const BUILTIN_REASONING_EFFORT_SUFFIXES: &[(&str, &str)] = &[
-    ("-none", "none"),
-    ("-minimum", "minimum"),
-    ("-minimal", "minimal"),
-    ("-low", "low"),
-    ("-medium", "medium"),
-    ("-high", "high"),
-    ("-xhigh", "xhigh"),
-    ("-max", "max"),
-];
-
 pub(crate) const FAILURE_CLASSIFICATION_RULES_KEY: &str = "monoize_failure_classification_rules";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RetryableFailureClass {
-    RateLimited,
-    Transient,
-    Persistent,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FailureClassificationRule {
-    pub status_codes: Vec<u16>,
-    pub keyword: String,
-    pub class: RetryableFailureClass,
-}
-
-/// CFG-4b defaults, in order: key-level relay conditions whose HTTP status
-/// would otherwise classify as Transient or RateLimited.
-const DEFAULT_PERSISTENT_RULES: [(Option<u16>, &str); 9] = [
-    (Some(503), "no available account"),
-    (None, "no credits remaining"),
-    (Some(503), "no available gemini accounts"),
-    (Some(503), "no available openai accounts"),
-    (Some(503), "no available grok accounts"),
-    (Some(503), "no available compatible accounts"),
-    (Some(502), "upstream authentication failed"),
-    (Some(502), "upstream access forbidden"),
-    (Some(429), "额度已用完"),
-];
-
-pub(crate) fn default_failure_classification_rules() -> Vec<FailureClassificationRule> {
-    DEFAULT_PERSISTENT_RULES
-        .iter()
-        .map(|&(status, keyword)| FailureClassificationRule {
-            status_codes: status.into_iter().collect(),
-            keyword: keyword.to_owned(),
-            class: RetryableFailureClass::Persistent,
-        })
-        .collect()
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct CompiledFailureRules(std::sync::Arc<[FailureClassificationRule]>);
-
-impl Default for CompiledFailureRules {
-    fn default() -> Self {
-        Self::new(default_failure_classification_rules())
-    }
-}
-
-impl CompiledFailureRules {
-    pub(crate) fn new(mut rules: Vec<FailureClassificationRule>) -> Self {
-        for rule in &mut rules {
-            if rule.keyword.is_ascii() {
-                rule.keyword.make_ascii_lowercase();
-            } else {
-                rule.keyword = simple_lowercase(&rule.keyword);
-            }
-        }
-        Self(rules.into())
-    }
-
-    pub(crate) fn classify(
-        &self,
-        http_status: Option<u16>,
-        fields: [Option<&str>; 3],
-    ) -> Option<RetryableFailureClass> {
-        let mut lowered_fields = [const { std::cell::OnceCell::new() }; 3];
-        self.0.iter().find_map(|rule| {
-            (rule.status_codes.is_empty()
-                || http_status.is_some_and(|status| rule.status_codes.contains(&status)))
-            .then_some(())?;
-            fields
-                .iter()
-                .zip(&mut lowered_fields)
-                .any(|(field, lowered)| {
-                    let Some(field) = field else {
-                        return false;
-                    };
-                    lowered
-                        .get_or_init(|| {
-                            if field
-                                .bytes()
-                                .all(|byte| byte.is_ascii() && !byte.is_ascii_uppercase())
-                            {
-                                std::borrow::Cow::<str>::Borrowed(field)
-                            } else {
-                                std::borrow::Cow::Owned(simple_lowercase(field))
-                            }
-                        })
-                        .contains(&rule.keyword)
-                })
-                .then_some(rule.class)
-        })
-    }
-}
-
-fn simple_lowercase(text: &str) -> String {
-    // U+0130 is the only unconditional full lowercase expansion: its simple mapping is 'i'.
-    text.chars()
-        .map(|c| c.to_lowercase().next().unwrap_or(c))
-        .collect()
-}
 
 pub(crate) fn parse_failure_classification_rules(
     value: &serde_json::Value,
@@ -366,10 +260,6 @@ fn default_true() -> bool {
     true
 }
 
-pub(crate) const DEFAULT_STREAM_IDLE_TIMEOUT_MS: u64 = 600_000;
-
-/// RCD-C4 (`request-capture-dumps.spec.md`): 1 GiB default capture size budget.
-pub const DEFAULT_REQUEST_CAPTURE_MAX_TOTAL_BYTES: u64 = 1_073_741_824;
 /// RCD-C4: smallest non-zero budget accepted by the settings store.
 pub const MIN_REQUEST_CAPTURE_MAX_TOTAL_BYTES: u64 = 1_048_576;
 
@@ -380,14 +270,6 @@ pub fn clamp_request_capture_max_total_bytes(value: u64) -> u64 {
     } else {
         value.max(MIN_REQUEST_CAPTURE_MAX_TOTAL_BYTES)
     }
-}
-
-pub(crate) fn default_reasoning_suffix_map() -> HashMap<String, String> {
-    let mut m = HashMap::new();
-    m.insert("-thinking".to_string(), "high".to_string());
-    m.insert("-reasoning".to_string(), "high".to_string());
-    m.insert("-nothinking".to_string(), "none".to_string());
-    m
 }
 
 /// MP-T10 seed table: USD-denominated defaults mirroring new-api semantics.

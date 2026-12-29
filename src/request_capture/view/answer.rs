@@ -1,8 +1,8 @@
 //! Puts the pieces of an answer together, with the same decoders that the gateway uses.
 
 use super::{Codec, Frame};
-use crate::handlers::{decode_response, stream_decoder};
-use crate::urp::{Delta, EventKind, FinishReason, Kind, Node, StreamEvent};
+use monoize_core::handlers::{decode_response, stream_decoder};
+use monoize_core::urp::{Delta, EventKind, FinishReason, Kind, Node, StreamEvent};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 

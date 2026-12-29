@@ -1,80 +1,5 @@
 use super::*;
 
-impl AppState {
-    pub(crate) fn lock_health(
-        &self,
-    ) -> std::sync::MutexGuard<'_, HashMap<String, ChannelHealthState>> {
-        let started = std::time::Instant::now();
-        let guard = self.channel_health.lock().unwrap();
-        metrics::histogram!("monoize_health_lock_seconds").record(started.elapsed().as_secs_f64());
-        guard
-    }
-
-    pub(crate) fn lock_affinity(&self) -> std::sync::MutexGuard<'_, ChannelAffinityCache> {
-        let started = std::time::Instant::now();
-        let guard = self.channel_affinity.lock().unwrap();
-        metrics::histogram!("monoize_affinity_lock_seconds")
-            .record(started.elapsed().as_secs_f64());
-        guard
-    }
-
-    /// The primary settings writer and replica epoch poller each serialize
-    /// publications. No request can observe the new settings with old fences.
-    pub(crate) async fn apply_runtime_settings_update(
-        &self,
-        next: MonoizeRuntimeConfig,
-        routing_changed: bool,
-    ) {
-        let old = self.monoize_runtime.read().await.clone();
-        let reset_affinity = old.affinity_enabled != next.affinity_enabled
-            || old.affinity_idle_ttl_seconds != next.affinity_idle_ttl_seconds
-            || old.affinity_failback_mode != next.affinity_failback_mode
-            || old.affinity_failback_delay_seconds != next.affinity_failback_delay_seconds;
-        let reset_health = old.passive_failure_count_threshold
-            != next.passive_failure_count_threshold
-            || old.passive_cooldown_seconds != next.passive_cooldown_seconds
-            || old.passive_window_seconds != next.passive_window_seconds
-            || old.passive_rate_limit_cooldown_seconds != next.passive_rate_limit_cooldown_seconds
-            || old.honor_rate_limit != next.honor_rate_limit
-            || old.active_interval_seconds != next.active_interval_seconds
-            || old.active_success_threshold != next.active_success_threshold
-            || old.active_probe_model != next.active_probe_model
-            || old.active_probe_stream != next.active_probe_stream
-            || old.failure_classification_rules != next.failure_classification_rules;
-        let refresh_ws = routing_changed || old.responses_ws_changed(&next);
-        self.http_clients.set_ssrf_policy(next.ssrf_policy.clone());
-        let next = Arc::new(next);
-        {
-            // Acquire the async guard first. Publish both revisions and the
-            // new runtime under the affected cache locks without yielding.
-            let mut runtime = self.monoize_runtime.write().await;
-            let mut health = if reset_health {
-                Some(self.channel_health.lock().unwrap())
-            } else {
-                None
-            };
-            let mut affinity = if reset_affinity {
-                Some(self.channel_affinity.lock().unwrap())
-            } else {
-                None
-            };
-            if let Some(health) = health.as_mut() {
-                self.routing_config_revision.fetch_add(1, Ordering::AcqRel);
-                health.clear();
-            }
-            if let Some(affinity) = affinity.as_mut() {
-                self.affinity_generation.fetch_add(1, Ordering::AcqRel);
-                affinity.clear();
-            }
-            *runtime = next;
-        }
-        drop(old);
-        if refresh_ws {
-            self.refresh_responses_ws_pool().await;
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct RuntimeConfig {
     pub listen: String,
@@ -135,7 +60,7 @@ fn resolve_database_dsn() -> String {
 /// primary publishes it after mutations and the replica rebuilds it on epoch change.
 pub(crate) fn runtime_config_from_settings(
     settings_snapshot: &crate::settings::SystemSettings,
-) -> MonoizeRuntimeConfig {
+) -> (MonoizeRuntimeConfig, host::PricingPolicy) {
     let mut runtime = MonoizeRuntimeConfig {
         passive_failure_count_threshold: settings_snapshot.monoize_passive_failure_threshold.max(1),
         passive_cooldown_seconds: settings_snapshot.monoize_passive_cooldown_seconds.max(1),
@@ -144,11 +69,12 @@ pub(crate) fn runtime_config_from_settings(
             .monoize_passive_rate_limit_cooldown_seconds
             .max(1),
         honor_rate_limit: settings_snapshot.monoize_honor_rate_limit,
-        failure_classification_rules: crate::settings::CompiledFailureRules::new(
-            settings_snapshot
-                .monoize_failure_classification_rules
-                .clone(),
-        ),
+        failure_classification_rules:
+            monoize_core::monoize_routing::failures::CompiledFailureRules::new(
+                settings_snapshot
+                    .monoize_failure_classification_rules
+                    .clone(),
+            ),
         active_interval_seconds: settings_snapshot
             .monoize_active_probe_interval_seconds
             .max(1),
@@ -164,10 +90,8 @@ pub(crate) fn runtime_config_from_settings(
         global_model_redirects: Vec::new(),
         compiled_global_model_redirects: Vec::new(),
         reasoning_suffix_map: settings_snapshot.reasoning_suffix_map.clone(),
-        pricing_model_aliases: settings_snapshot.pricing_model_aliases.clone(),
         allow_free_when_unpriced: settings_snapshot.allow_free_when_unpriced,
         allow_free_when_missing_usage: settings_snapshot.allow_free_when_missing_usage,
-        tool_prices: settings_snapshot.tool_prices.clone(),
         codex_model_ids: settings_snapshot.codex_model_ids.clone(),
         request_timeout_ms: settings_snapshot.monoize_request_timeout_ms.max(1),
         stream_idle_timeout_ms: settings_snapshot.monoize_stream_idle_timeout_ms.max(1),
@@ -177,7 +101,7 @@ pub(crate) fn runtime_config_from_settings(
         request_capture_enabled: settings_snapshot.monoize_request_capture_enabled,
         request_capture_max_total_bytes: settings_snapshot.monoize_request_capture_max_total_bytes,
         mask_sensitive_info: settings_snapshot.monoize_mask_sensitive_info,
-        ssrf_policy: crate::ssrf::SsrfPolicy::compile(
+        ssrf_policy: monoize_core::ssrf::SsrfPolicy::compile(
             settings_snapshot.monoize_ssrf_protection_enabled,
             &settings_snapshot.monoize_ssrf_allowlist,
         )
@@ -188,5 +112,25 @@ pub(crate) fn runtime_config_from_settings(
         affinity_failback_delay_seconds: settings_snapshot.monoize_affinity_failback_delay_seconds,
     };
     let _ = runtime.set_global_model_redirects(settings_snapshot.global_model_redirects.clone());
-    runtime
+    (runtime, host::PricingPolicy::from(settings_snapshot))
+}
+
+impl AppState {
+    pub(crate) async fn apply_runtime_settings_update(
+        &self,
+        (next, prices): (MonoizeRuntimeConfig, host::PricingPolicy),
+        routing_changed: bool,
+    ) {
+        // Session creation runs under the same runtime lock, so policy and prices cannot tear.
+        let prices = Arc::new(prices);
+        self.gateway
+            .publish_runtime(next, routing_changed, || {
+                *self.pricing.write().unwrap() = prices;
+            })
+            .await;
+    }
+
+    pub(crate) fn pricing_policy(&self) -> Arc<host::PricingPolicy> {
+        self.pricing.read().unwrap().clone()
+    }
 }

@@ -1,6 +1,6 @@
 //! What a price per image goes by. Such a model often reports no tokens at all.
 
-use crate::urp::{ImageGenerationOptions, Kind, Medium, Node, Role};
+use monoize_core::urp::{ImageGenerationOptions, Kind, Medium, Node, Role};
 
 /// What the request says about images.
 #[derive(Debug, Clone, Default)]

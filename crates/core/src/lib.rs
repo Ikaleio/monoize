@@ -1,0 +1,33 @@
+//! Protocol conversion, routing and serving shared by gateway hosts.
+
+pub mod auth;
+pub mod balance_compat;
+pub mod bounded_response;
+pub mod capture;
+pub mod client_ip;
+pub mod client_sessions;
+pub mod config;
+mod decision;
+pub mod egress;
+mod embedding;
+pub mod error;
+pub mod error_sanitize;
+pub mod exact_decimal;
+pub mod gateway;
+pub mod gemini_models;
+mod glob;
+pub mod handlers;
+pub mod http_clients;
+pub mod image_transform_cache;
+mod keyed_hash;
+pub mod media;
+pub mod monoize_routing;
+pub mod payload;
+pub mod resources;
+pub mod runtime_settings;
+pub mod ssrf;
+pub mod transforms;
+pub mod upstream;
+pub mod upstream_websocket;
+pub mod urp;
+mod urp_spine;

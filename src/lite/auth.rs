@@ -1,13 +1,17 @@
 use super::config::{credential, expand_env};
 use super::profiles::{deserialize_redirects, prepare_policy};
-use crate::auth::AuthResult;
-use crate::error::{AppError, AppResult};
-use crate::handlers::gemini::{QueryKey, strip_query_key};
-use crate::media::MediaPolicy;
-use crate::monoize_routing::MonoizeProvider;
-use crate::transforms::TransformRuleConfig;
-use crate::urp::{capabilities::ScopedCapabilityOverride, compat::wire::DownstreamWireOptions};
-use crate::users::{ModelRedirectRule, ResponsesWsMode, UserRole, compile_model_redirects};
+use monoize_core::auth::AuthResult;
+use monoize_core::error::{AppError, AppResult};
+use monoize_core::handlers::gemini::{QueryKey, strip_query_key};
+use monoize_core::media::MediaPolicy;
+use monoize_core::monoize_routing::MonoizeProvider;
+use monoize_core::monoize_routing::ResponsesWsMode;
+use monoize_core::monoize_routing::redirects::{ModelRedirectRule, compile_model_redirects};
+use monoize_core::transforms::TransformRuleConfig;
+use monoize_core::urp::{
+    capabilities::ScopedCapabilityOverride, compat::wire::DownstreamWireOptions,
+};
+
 use axum::Json;
 use axum::extract::{OriginalUri, Request};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Uri, header::AUTHORIZATION};
@@ -188,7 +192,6 @@ impl LiteInboundKeyConfig {
             api_key_name: self.name,
             user_id: None,
             username: None,
-            user_role: UserRole::User,
             internal_source: None,
             client_session_ids: Vec::new(),
             max_multiplier: None,
@@ -197,7 +200,6 @@ impl LiteInboundKeyConfig {
             plan_model_limits: Vec::new(),
             ip_whitelist: self.ip_whitelist,
             sub_account_enabled: false,
-            sub_account_balance_nano: "0".into(),
             model_redirects: compile_model_redirects(&self.redirects)?,
             transforms: self.transforms,
             media_policy: self.media_policy,

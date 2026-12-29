@@ -1,6 +1,5 @@
 use crate::app::AppState;
 use crate::dashboard_handlers::session_helpers::get_current_user;
-use crate::error::{AppError, AppResult};
 use crate::users::{RequestLogCursor, RequestLogView};
 use axum::Json;
 use axum::extract::State;
@@ -10,6 +9,7 @@ use axum::response::{IntoResponse, Sse};
 use dashmap::DashMap;
 use futures_util::{StreamExt, stream};
 use jiff::Timestamp;
+use monoize_core::error::{AppError, AppResult};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -250,7 +250,12 @@ pub async fn list_my_request_logs(
     // SAN-CFG5 item 5: skipped entirely when masking is disabled.
     // RL-API15: non-admin callers never receive upstream response models or dispatches.
     if !is_admin {
-        let mask_errors = state.monoize_runtime.read().await.mask_sensitive_info;
+        let mask_errors = state
+            .gateway
+            .monoize_runtime
+            .read()
+            .await
+            .mask_sensitive_info;
         for log in &mut logs.data {
             log.hide_admin_details();
             if mask_errors {
@@ -534,7 +539,7 @@ impl SseConnectionGuard {
 }
 
 fn max_sse_connections_per_user() -> usize {
-    crate::runtime_settings::current().request_log_sse_max_connections_per_user
+    monoize_core::runtime_settings::current().request_log_sse_max_connections_per_user
 }
 
 fn pending_ids(
@@ -556,7 +561,7 @@ struct LiveLogStreamState {
     is_admin: bool,
     user_id: String,
     _guard: SseConnectionGuard,
-    runtime: Arc<tokio::sync::RwLock<Arc<crate::monoize_routing::MonoizeRuntimeConfig>>>,
+    runtime: Arc<tokio::sync::RwLock<Arc<monoize_core::monoize_routing::MonoizeRuntimeConfig>>>,
     pending_request_logs: Arc<DashMap<String, crate::users::InsertRequestLog>>,
     pending: std::vec::IntoIter<(Timestamp, String)>,
     ready_sent: bool,
@@ -666,7 +671,7 @@ pub async fn stream_request_logs(
             is_admin,
             user_id,
             _guard: guard,
-            runtime: state.monoize_runtime.clone(),
+            runtime: state.gateway.monoize_runtime.clone(),
             pending_request_logs,
             pending,
             ready_sent: false,
@@ -677,8 +682,9 @@ pub async fn stream_request_logs(
         (capture_receiver, capture_user_id, is_admin),
         next_capture_event,
     );
-    let stream = stream::select(live_stream, capture_stream)
-        .take_until(super::wait_for_shutdown(state.background_shutdown));
+    let stream = stream::select(live_stream, capture_stream).take_until(
+        monoize_core::gateway::tasks::wait_for_shutdown(state.gateway.background_shutdown),
+    );
 
     let mut response = Sse::new(stream)
         .keep_alive(

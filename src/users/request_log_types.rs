@@ -1,5 +1,5 @@
-use crate::exact_decimal::Multiplier;
 use jiff::Timestamp;
+use monoize_core::exact_decimal::Multiplier;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -66,7 +66,7 @@ pub struct InsertRequestLog {
     pub affinity_key_hash: Option<String>,
     pub affinity_target: Option<String>,
     pub session_affinity_value: Option<String>,
-    pub upstream_dispatch: Option<crate::upstream_websocket::UpstreamDispatch>,
+    pub upstream_dispatch: Option<monoize_core::upstream_websocket::UpstreamDispatch>,
     pub created_at: Timestamp,
 }
 
@@ -191,7 +191,7 @@ pub struct RequestLogRow {
     pub tried_providers: Option<Value>,
     pub session_affinity_value: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub upstream_dispatch: Option<crate::upstream_websocket::UpstreamDispatch>,
+    pub upstream_dispatch: Option<monoize_core::upstream_websocket::UpstreamDispatch>,
     pub provider: RequestLogProvider,
     pub channel: RequestLogChannel,
     pub affinity: RequestLogAffinity,
@@ -214,7 +214,7 @@ impl RequestLogRow {
     /// only; the stored row is never modified.
     pub fn mask_error_detail_for_non_admin(&mut self) {
         if let Some(message) = self.error.message.as_deref() {
-            self.error.message = Some(crate::error_sanitize::mask_sensitive_text(message));
+            self.error.message = Some(monoize_core::error_sanitize::mask_sensitive_text(message));
         }
         let Some(Value::Array(items)) = self.tried_providers.as_mut() else {
             return;
@@ -224,7 +224,7 @@ impl RequestLogRow {
                 continue;
             };
             if let Some(error_text) = obj.get("error").and_then(Value::as_str) {
-                let masked = crate::error_sanitize::mask_sensitive_text(error_text);
+                let masked = monoize_core::error_sanitize::mask_sensitive_text(error_text);
                 obj.insert("error".to_string(), Value::String(masked));
             }
         }

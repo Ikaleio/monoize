@@ -4,6 +4,8 @@
 !build.rs
 !src
 !src/**
+!crates/core
+!crates/core/**
 !vendor/sea-orm-migration
 !vendor/sea-orm-migration/**
 !frontend
