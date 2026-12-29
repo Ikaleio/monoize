@@ -11,7 +11,7 @@ use super::ORIGIN;
 use super::annotations::{Answer, Cited, bytes_of, chars_of};
 use super::names::{ProtoNames, fill, snake_case};
 use crate::urp::{
-    Citation, CitationSource, Layout, Native, Reader, Slot, Span, Spelling,
+    Citation, CitationSource, Layout, Native, Protocol, Reader, Slot, Span, Spelling,
     codec::value::{Object, Put, filled, is_filled, string},
 };
 use serde_json::{Map, Value, json};
@@ -196,13 +196,27 @@ fn read_link(link: Object, range: &Range<'_>, framed: bool) -> Option<Citation> 
     })
 }
 
-/// Whether a citation came from a support, and not from the citation metadata.
+/// Google distinguishes search results from attributions such as a license on generated code.
+/// Messages has web_search_result_location; the two OpenAI APIs use url_citation.
 pub(super) fn is_support(citation: &Citation) -> bool {
-    let layout = citation
-        .native
-        .as_ref()
-        .and_then(|native| native.layout(ORIGIN));
-    layout.is_some_and(|layout| layout.nested("support").is_some())
+    let Some(native) = &citation.native else {
+        return false;
+    };
+    match native.origin() {
+        Protocol::Messages | Protocol::ChatCompletion | Protocol::Responses => {
+            matches!(citation.source, CitationSource::Url { .. })
+        }
+        ORIGIN => native
+            .layout(ORIGIN)
+            .is_some_and(|layout| layout.nested("support").is_some()),
+        _ => false,
+    }
+}
+
+/// Some web sources come without a position in the answer.
+struct Link {
+    chunk: (Option<usize>, Value),
+    support: Option<Support>,
 }
 
 /// A support under construction.
@@ -226,22 +240,29 @@ pub(super) fn write(
     let mut supports: Vec<Support> = Vec::new();
     let mut fresh: Vec<(Option<usize>, Value)> = Vec::new();
     for cited in cited {
-        let Some(link) = write_link(cited) else {
+        let Some(Link { chunk, support }) = write_link(cited) else {
             continue;
         };
-        let (index, chunk) = &link.chunks[0];
-        if find(known, *index, chunk).is_none() && !fresh.contains(&link.chunks[0]) {
-            fresh.push((*index, chunk.clone()));
+        if find(known, chunk.0, &chunk.1).is_none() && !fresh.contains(&chunk) {
+            if support.is_none() {
+                fresh.push(chunk);
+                continue;
+            }
+            fresh.push(chunk.clone());
         }
+        let Some(mut link) = support else { continue };
         let same = supports.last_mut().filter(|last| {
             (last.place, last.node, last.span) == (link.place, link.node, link.span)
         });
         match same {
             Some(support) => {
-                support.chunks.extend(link.chunks);
+                support.chunks.push(chunk);
                 support.scores.extend(link.scores);
             }
-            None => supports.push(link),
+            None => {
+                link.chunks.push(chunk);
+                supports.push(link);
+            }
         }
     }
     supports.sort_by_key(|support| support.place);
@@ -294,9 +315,9 @@ fn find(known: &[Value], index: Option<usize>, chunk: &Value) -> Option<usize> {
     named.or_else(|| known.iter().position(|known| known == chunk))
 }
 
-/// One support with one chunk. `None` for a link that lost its range, for example because a
+/// One chunk and its support. `None` for a native link that lost its range, for example because a
 /// transform changed the words.
-fn write_link(cited: Cited<'_>) -> Option<Support> {
+fn write_link(cited: Cited<'_>) -> Option<Link> {
     let Cited {
         citation,
         node,
@@ -313,8 +334,16 @@ fn write_link(cited: Cited<'_>) -> Option<Support> {
     let CitationSource::Url { url, title } = source else {
         return None;
     };
+    let Some(layout) = native.and_then(|native| native.into_layout(ORIGIN)) else {
+        let mut web = Map::new();
+        web.put("uri", url);
+        web.put_some("title", title);
+        return Some(Link {
+            chunk: (None, json!({"web": web})),
+            support: answer.and_then(|span| web_support(node, part, text, span)),
+        });
+    };
     let span = answer?;
-    let layout = native.and_then(|native| native.into_layout(ORIGIN))?;
     let raw = |name: &str| match layout.get(name) {
         Some(Slot::Raw(value)) => Some(value.clone()),
         _ => None,
@@ -363,12 +392,38 @@ fn write_link(cited: Cited<'_>) -> Option<Support> {
     let Some(Value::Object(object)) = link.shift_remove("support") else {
         return None;
     };
+    Some(Link {
+        chunk: (index, chunk),
+        support: Some(Support {
+            place,
+            node,
+            span,
+            object,
+            chunks: Vec::new(),
+            scores,
+        }),
+    })
+}
+
+fn web_support(node: u32, part: Option<usize>, text: &str, span: Span) -> Option<Support> {
+    if span.start >= span.end {
+        return None;
+    }
+    let start = bytes_of(text, span.start)?;
+    let end = bytes_of(text, span.end)?;
+    let mut segment = Map::new();
+    segment.put_some("partIndex", part);
+    segment.put("startIndex", start);
+    segment.put("endIndex", end);
+    segment.put("text", &text[start..end]);
+    let mut object = Map::new();
+    object.put("segment", segment);
     Some(Support {
-        place,
+        place: None,
         node,
         span,
         object,
-        chunks: vec![(index, chunk)],
-        scores,
+        chunks: Vec::new(),
+        scores: Vec::new(),
     })
 }
