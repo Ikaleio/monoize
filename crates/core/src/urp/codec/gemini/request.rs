@@ -3,7 +3,7 @@
 use super::names::ProtoNames;
 use super::{ORIGIN, generation, parts, tools};
 use crate::urp::{
-    Message, Native, Place, Reader, Request, Role, Spelling, Tier, Transcript,
+    Kind, Message, Native, Place, Reader, Request, Role, Spelling, Tier, Transcript,
     codec::Malformed,
     codec::value::{Parsed, boolean, filled, token},
 };
@@ -99,11 +99,26 @@ pub(super) fn read_message(
         }
         _ => Err(value),
     });
+    let history = owner.is_none();
     let owner = owner.or(named).unwrap_or(Role::User);
     let mut nodes = Vec::new();
     let _ = reader.take_spelled("parts", |value| {
         parts::list(value, &owner, &mut nodes).map(|spelling| ((), spelling))
     });
+    if history && owner == Role::Assistant {
+        // A client may move a thought's trailing signature onto the next call. Actual Gemini
+        // signatures belong to that call; foreign reasoning state belongs to the thought.
+        let mut parts = nodes.iter_mut().peekable();
+        while let Some(node) = parts.next() {
+            if let Kind::Reasoning(thought) = &mut node.kind
+                && thought.sealed.is_none()
+                && let Some(next) = parts.peek_mut()
+                && matches!(next.kind, Kind::ToolCall(_))
+            {
+                thought.sealed = next.signature.take_if(|sealed| sealed.origin != ORIGIN);
+            }
+        }
+    }
     let message = Message {
         place,
         native: Some(Native::new(ORIGIN, reader.finish())),

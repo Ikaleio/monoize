@@ -53,7 +53,7 @@ use auth_preflight::auth_tenant_with_gemini_key;
 use caller::Caller;
 use helpers::*;
 use json_forward::*;
-pub use model_discovery::{ModelProfile, model_profile};
+pub use model_discovery::{ModelProfile, model_profile, model_profiles};
 use routing::*;
 use usage::*;
 
@@ -205,7 +205,11 @@ fn visible_model<'a>(models: &'a [VisibleModel], id: &str) -> AppResult<&'a Visi
     models
         .binary_search_by(|m| m.id.as_ref().cmp(id))
         .map(|i| &models[i])
-        .map_err(|_| AppError::new(StatusCode::NOT_FOUND, "not_found", "model not found"))
+        .map_err(|_| model_not_found())
+}
+
+fn model_not_found() -> AppError {
+    AppError::new(StatusCode::NOT_FOUND, "not_found", "model not found")
 }
 
 async fn visible_models(

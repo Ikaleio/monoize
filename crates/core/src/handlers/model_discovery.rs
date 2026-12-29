@@ -26,17 +26,62 @@ pub struct ModelProfile {
     pub websocket: Option<bool>,
     pub native_compaction: Option<bool>,
     pub image_generation: Option<bool>,
+    /// Whether a translated search has a wire representation, not a guarantee of vendor access.
+    pub web_search: Option<bool>,
 }
 
-/// Describes one model visible to this key. Hidden and absent models both return not found.
-pub async fn model_profile(state: &Gateway, auth: AuthResult, id: &str) -> AppResult<ModelProfile> {
+/// All advertised models visible to the key, in catalog order. Limits are fetched in one batch.
+pub async fn model_profiles(
+    state: &Gateway,
+    auth: AuthResult,
+) -> AppResult<Vec<(String, ModelProfile)>> {
     let state = state.clone().for_request().await;
     let headers = HeaderMap::new();
     let access = Access::new(&auth, &headers);
     let models = visible_models(&state, &headers, auth).await?;
-    let model = visible_model(&models, id)?;
+    let profiles = profiles(&state, models.iter(), access).await?;
+    Ok(profiles
+        .into_iter()
+        .map(|(visible, profile)| (visible.id.to_string(), profile))
+        .collect())
+}
+
+/// One visible model, or a concrete name served by a wildcard. Do not enumerate wildcard names.
+pub async fn model_profile(state: &Gateway, auth: AuthResult, id: &str) -> AppResult<ModelProfile> {
+    let state = state.clone().for_request().await;
+    let headers = HeaderMap::new();
+    let access = Access::new(&auth, &headers);
+    let routes = request_catalog(&state).await?;
+    let advertised = routes.contains_exact_model(id);
+    let (models, explicit);
+    let model = if advertised {
+        models = visible_models(&state, &headers, auth).await?;
+        visible_model(&models, id)?
+    } else {
+        if id.trim().is_empty() || id.contains(['*', '?']) || !routes.contains_model(id) {
+            return Err(model_not_found());
+        }
+        let mut request = urp::Request {
+            model: id.to_owned(),
+            ..Default::default()
+        };
+        apply_configured_model_redirects_to_model(&state, &mut request.model, &auth);
+        if !auth.allows_model(&request.model) {
+            return Err(model_not_found());
+        }
+        resolve_model_suffix(&state, &mut request).await?;
+        explicit = VisibleModel {
+            id: Arc::from(id),
+            target: Arc::from(request.model),
+        };
+        &explicit
+    };
     let mut result = profiles(&state, std::iter::once(model), access).await?;
-    Ok(result.pop().expect("one profile per visible model").1)
+    let profile = result.pop().expect("one profile per visible model").1;
+    if !advertised && profile.protocol.is_none() {
+        return Err(model_not_found());
+    }
+    Ok(profile)
 }
 
 pub(super) struct Access {
@@ -207,6 +252,13 @@ impl Upstream<'_> {
             _ if caps.image_output || caps.responses_image_tool_model_passthrough => Some(true),
             _ => patch.as_ref().and_then(|patch| patch.image_output),
         };
+        let web_search = protocol.wire().map(|protocol| {
+            let wire = urp::Target {
+                protocol,
+                dialect: self.dialect.unwrap_or(urp::ChatDialect::Generic),
+            };
+            urp::compat::supports_web_search(wire, upstream)
+        });
         ModelProfile {
             protocol: Some(protocol),
             output_limit: caps.default_max_tokens.and_then(|n| i64::try_from(n).ok()),
@@ -215,6 +267,7 @@ impl Upstream<'_> {
             websocket,
             native_compaction,
             image_generation,
+            web_search,
             ..ModelProfile::default()
         }
     }
