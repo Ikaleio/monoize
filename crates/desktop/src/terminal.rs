@@ -174,7 +174,9 @@ fn open(dir: &Path, line: &str) -> anyhow::Result<()> {
     .into_iter()
     .flatten()
     {
-        let parts = shell_words::split(spec)?;
+        let Ok(parts) = shell_words::split(spec) else {
+            continue;
+        };
         let Some((program, args)) = parts.split_first() else {
             continue;
         };

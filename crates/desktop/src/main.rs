@@ -36,6 +36,8 @@ enum Action {
     Settings,
     Quit,
     Switch(Option<String>),
+    #[cfg(not(desktop_dev))]
+    ClientsChanged,
     Clients(u64, Vec<(ClientKind, String)>),
     Launch(ClientKind),
     Page(u64, String),
@@ -278,6 +280,12 @@ impl Desktop {
                     self.dispatch(&body)?;
                 }
             }
+            #[cfg(not(desktop_dev))]
+            Action::ClientsChanged => {
+                if self.service.is_some() {
+                    self.refresh_clients();
+                }
+            }
             Action::Clients(request, clients) => {
                 if self.service.is_some() && request == self.client_request {
                     self.tray.clients = clients;
@@ -374,12 +382,6 @@ fn main() -> Result<()> {
                 window_id, event, ..
             } => match app.page.as_ref().filter(|p| p.window.id() == window_id) {
                 Some(_) if matches!(event, WindowEvent::CloseRequested) => app.close(),
-                Some(_)
-                    if matches!(event, WindowEvent::Focused(false)) && app.service.is_some() =>
-                {
-                    app.refresh_clients();
-                    Ok(())
-                }
                 Some(page) if matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_)) => {
                     app.frame = Frame::capture(&page.window).or(app.frame);
                     Ok(())

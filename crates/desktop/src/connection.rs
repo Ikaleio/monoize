@@ -45,16 +45,24 @@ pub async fn app_launch(
         .body(Vec::new())
         .map_err(Failure::other)?;
     let exchange = send(request).await.map_err(Failure::offline)?;
-    if !exchange.response.status().is_success() {
-        return Err(Failure::other(exchange.response.status()));
-    }
+    let status = exchange.response.status();
     let body = exchange
         .response
         .into_body()
         .collect()
         .await
-        .map_err(Failure::offline)?;
-    serde_json::from_slice(&body.to_bytes()).map_err(|_| Failure::other("Invalid launch settings"))
+        .map_err(Failure::offline)?
+        .to_bytes();
+    if !status.is_success() {
+        if let Ok(data) = serde_json::from_slice::<serde_json::Value>(&body)
+            && let Some(message) = data["error"]["message"].as_str()
+            && !message.trim().is_empty()
+        {
+            return Err(Failure::other(message));
+        }
+        return Err(Failure::other(status));
+    }
+    serde_json::from_slice(&body).map_err(|_| Failure::other("Invalid launch settings"))
 }
 
 async fn send(mut request: Request<Vec<u8>>) -> Result<Exchange> {

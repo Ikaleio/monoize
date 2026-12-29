@@ -70,6 +70,8 @@ impl Page {
         let color = background(dark);
         window.set_background_color(Some(color));
         let init = json!({"preferences":prefs,"locale":sys_locale::get_locale().unwrap_or_default(),"dark":dark});
+        #[cfg(not(desktop_dev))]
+        let api_proxy = proxy.clone();
         let builder = WebViewBuilder::new()
             .with_incognito(true)
             .with_background_color(color)
@@ -99,8 +101,16 @@ impl Page {
                 move |_, request, responder| {
                     if request.uri().path().starts_with(crate::connection::API) {
                         // Writes finish even if the window closes. Wry discards the late response.
+                        let notify =
+                            crate::assets::changes_clients(&request).then(|| api_proxy.clone());
                         runtime.spawn(async move {
-                            responder.respond(crate::assets::api(request).await)
+                            let reply = crate::assets::api(request).await;
+                            if reply.status().is_success()
+                                && let Some(proxy) = notify
+                            {
+                                _ = proxy.send_event(Action::ClientsChanged);
+                            }
+                            responder.respond(reply);
                         });
                     } else {
                         responder.respond(crate::assets::serve(request.uri().path()));

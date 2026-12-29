@@ -1,12 +1,18 @@
 use std::borrow::Cow;
 use wry::http::{
-    Response, StatusCode,
+    Method, Response, StatusCode,
     header::{CONTENT_SECURITY_POLICY, CONTENT_TYPE, HeaderValue, X_CONTENT_TYPE_OPTIONS},
 };
 
 const POLICY: HeaderValue = HeaderValue::from_static(
     "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
 );
+
+pub fn changes_clients(request: &wry::http::Request<Vec<u8>>) -> bool {
+    let path = request.uri().path();
+    matches!(*request.method(), Method::PUT | Method::DELETE)
+        && (path == "/api/dashboard/clients" || path.starts_with("/api/dashboard/clients/"))
+}
 
 pub async fn api(request: wry::http::Request<Vec<u8>>) -> Response<Vec<u8>> {
     let mut response = crate::connection::fetch(request)
