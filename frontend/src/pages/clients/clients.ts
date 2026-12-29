@@ -1,8 +1,8 @@
 import type { TFunction } from "i18next";
 import { DashboardApiError } from "@/lib/api";
 import { apiErrorMessage } from "@/lib/api-error";
+import { ANTIGRAVITY, FX, OMP, OPENCODE, PI, type Mark } from "./client-marks";
 import type {
-  AppKind,
   Client,
   ClientKind,
   ClientMode,
@@ -20,8 +20,8 @@ type ModeTexts = {
 };
 
 type ClientTexts = {
-  /** The model family whose icon stands for the client. Null shows a terminal. */
-  icon: string | null;
+  /** The client's own mark, or the model family whose icon stands for it. */
+  icon: string | Mark;
   /** What stops working while the gateway is off, once the client uses it by default. */
   defaultKey: string | null;
   /** What else to know before that choice. */
@@ -31,8 +31,8 @@ type ClientTexts = {
   beside?: ModeTexts & { statusKey: string };
   /** What else undoing means. */
   undoNoteKey?: string;
-  /** What else to know before giving roles to other models. */
-  roleNoteKey?: string;
+  /** What to know once a model is chosen that the client does not know. */
+  foreignModelKey?: string;
   /** The client's own words for its roles, which its documentation and commands use. */
   roleWords?: true;
   /** What happens to running sessions. */
@@ -44,7 +44,13 @@ export const CLIENTS: Record<ClientKind, ClientTexts> = {
     icon: "claude",
     defaultKey: "clients.defaultClaude",
     sessionsKey: "clients.sessionsSwitch",
-    roleNoteKey: "clients.rolesClaude",
+    foreignModelKey: "clients.foreignClaude",
+  },
+  claude_desktop: {
+    icon: "claude",
+    defaultKey: null,
+    sessionsKey: "clients.sessionsStay",
+    undoNoteKey: "clients.undoClaudeDesktop",
   },
   codex: {
     icon: "gpt",
@@ -62,29 +68,29 @@ export const CLIENTS: Record<ClientKind, ClientTexts> = {
     sessionsKey: "clients.sessionsStay",
   },
   omp: {
-    icon: null,
+    icon: OMP,
     roleWords: true,
     defaultKey: "clients.defaultOmp",
     sessionsKey: "clients.sessionsStay",
   },
   pi: {
-    icon: null,
+    icon: PI,
     defaultKey: "clients.defaultPi",
     sessionsKey: "clients.sessionsStay",
   },
   opencode: {
-    icon: null,
+    icon: OPENCODE,
     defaultKey: "clients.defaultOpencode",
     besideNoteKey: "clients.besideOpencode",
     sessionsKey: "clients.sessionsStay",
   },
   fx: {
-    icon: null,
+    icon: FX,
     defaultKey: "clients.defaultFx",
     sessionsKey: "clients.sessionsStay",
   },
   agy: {
-    icon: "gemini",
+    icon: ANTIGRAVITY,
     defaultKey: null,
     sessionsKey: "clients.sessionsStay",
   },
@@ -165,41 +171,43 @@ const MODES: Record<ClientMode, ModeTexts> = {
     titleKey: "clients.defaultTitle",
     submitKey: "clients.defaultSubmit",
   },
+  export: {
+    labelKey: "clients.setUp",
+    titleKey: "clients.exportTitle",
+    hintKey: "clients.exportHint",
+    submitKey: "clients.exportSubmit",
+  },
 };
 
 export const modeTexts = ({ client }: Client, mode: ClientMode): ModeTexts =>
   (mode === "beside" && CLIENTS[client].beside) || MODES[mode];
 
-export const APP_KEYS: Record<AppKind, { labelKey: string }> = {
-  cli: { labelKey: "clients.appCli" },
-  desktop: { labelKey: "clients.appDesktop" },
-  ide: { labelKey: "clients.appIde" },
-};
-
-const has = ({ apps }: Client, kind: AppKind) =>
-  apps.some((app) => app.kind === kind);
-
-/** Says which other programs follow the client's default. */
-export function alsoKey(client: Client) {
-  const ide = has(client, "ide");
-  if (has(client, "desktop"))
-    return ide
-      ? { textKey: "clients.alsoDesktopIde" }
-      : { textKey: "clients.alsoDesktop" };
-  return ide ? { textKey: "clients.alsoIde" } : null;
-}
+/** The other programs that follow the client's default, by name. */
+export const otherApps = ({ apps }: Client, t: TFunction) =>
+  apps
+    .filter(({ kind }) => kind !== "cli")
+    .map(({ name }) => name)
+    .join(t("clients.separator"));
 
 export const isInstalled = ({ apps }: Client) =>
   apps.some(({ installed }) => installed);
 
-/** It has other programs too, but none of them can use the gateway. */
-export const isCliOnly = ({ apps, modes }: Client) =>
-  !modes.includes("default") &&
-  apps.some((app) => app.kind !== "cli" && app.installed);
+export const isExport = ({ modes }: Client) => modes.includes("export");
 
-/** The command line tool is there, which is the one that can be started from here. */
-export const isLaunchable = ({ apps }: Client) =>
-  apps.some(({ kind, installed }) => kind === "cli" && installed);
+/** What the button of the row starts: the command line tool, or an app where there is no tool. */
+export const mainApp = ({ apps }: Client) =>
+  apps.find(({ kind, launchable }) => kind === "cli" && launchable) ??
+  apps.find(({ launchable }) => launchable);
+
+/** The graphical apps that can be started from here. */
+export const launchableApps = ({ apps }: Client) =>
+  apps.filter(({ kind, launchable }) => kind !== "cli" && launchable);
+
+/** It has other programs too, but none of them can use the gateway. */
+export const isCliOnly = (client: Client) =>
+  client.modes.join() === "launch" &&
+  launchableApps(client).length === 0 &&
+  client.apps.some(({ kind, installed }) => kind !== "cli" && installed);
 
 export const optionsOf = (options: ClientOption[]): ClientOptions =>
   Object.fromEntries(
@@ -230,7 +238,7 @@ export const canStart = ({ active, modes }: Client) =>
 
 /** The key was deleted while the client's settings still name it. */
 export const lacksKey = ({ active, key_id }: Client) =>
-  (active === "beside" || active === "default") && key_id === null;
+  active !== null && active !== "launch" && key_id === null;
 
 export const optionFieldId = (client: Client, option: ClientOption) =>
   `client-${client.client}-${option.id}`;

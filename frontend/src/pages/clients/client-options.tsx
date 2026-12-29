@@ -131,26 +131,35 @@ function RoleFields({
 }: FieldsProps & { options: ClientOption[] }) {
   const { t } = useTranslation();
   const [all, setAll] = useState(false);
+  const [touched, setTouched] = useState(false);
   // A role that was given a model stays in view, so that nothing works out of sight.
   const shown = options.filter(
     ({ id, value, changed_by_user }) =>
       all || OPTIONS[id].common || value !== null || changed_by_user,
   );
-  const { roleNoteKey } = CLIENTS[props.client.client];
+  const { foreignModelKey } = CLIENTS[props.client.client];
+  // All models of Claude Code, the only client with such a note, have this name.
+  const foreign = props.client.options.some(
+    ({ kind, value }) => kind === "model" && value && !/^claude/i.test(value),
+  );
   return (
     <section className="space-y-3">
-      <div className="space-y-1">
-        <h3 className="text-sm font-medium">{t("clients.roles")}</h3>
-        <p className="max-w-3xl text-sm text-muted-foreground">
-          {t("clients.rolesNote")}
-        </p>
-        {roleNoteKey && (
-          <p className="max-w-3xl text-sm text-muted-foreground">
-            {t(roleNoteKey)}
-          </p>
-        )}
+      <h3 className="text-sm font-medium">{t("clients.roles")}</h3>
+      <OptionGrid
+        {...props}
+        options={shown}
+        onChange={(option, value) => {
+          setTouched(true);
+          props.onChange(option, value);
+        }}
+      />
+      <div
+        role="status"
+        className="max-w-3xl space-y-1 text-sm text-muted-foreground empty:hidden"
+      >
+        {touched && <p>{t("clients.rolesNote")}</p>}
+        {foreignModelKey && foreign && <p>{t(foreignModelKey)}</p>}
       </div>
-      <OptionGrid {...props} options={shown} />
       {(all || shown.length < options.length) && (
         <Button
           type="button"

@@ -9,7 +9,7 @@ import {
   type ClientMode,
   type ClientOptions,
 } from "@/lib/clients";
-import { alsoKey, clientErrorMessage, CLIENTS, modeTexts } from "./clients";
+import { clientErrorMessage, CLIENTS, modeTexts, otherApps } from "./clients";
 import { FileChanges } from "./file-changes";
 
 export type ModeRequest = {
@@ -26,10 +26,13 @@ function Consequence({ client, mode, thenLaunch }: ModeRequest) {
   const { name } = client;
   const texts = CLIENTS[client.client];
   const toDefault = mode === "default";
-  const also = alsoKey(client);
+  const apps = otherApps(client, t);
   const noteKeys = toDefault
     ? [texts.defaultNoteKey, "clients.olderSessions"]
-    : [mode === "beside" ? texts.besideNoteKey : undefined];
+    : [
+        mode === "beside" ? texts.besideNoteKey : undefined,
+        mode === "export" ? "clients.exportNote" : undefined,
+      ];
   const meaningKey = toDefault
     ? texts.defaultKey
     : mode === "launch"
@@ -41,7 +44,7 @@ function Consequence({ client, mode, thenLaunch }: ModeRequest) {
     <div className="space-y-1.5">
       {thenLaunch && <p>{t("clients.entryFirst", { name })}</p>}
       {meaningKey && <p>{t(meaningKey, { name })}</p>}
-      {toDefault && also && <p>{t(also.textKey, { name })}</p>}
+      {toDefault && apps && <p>{t("clients.alsoIn", { apps })}</p>}
       {(toDefault || client.active === "default") && (
         <p>{t(sessionsKey, { name })}</p>
       )}

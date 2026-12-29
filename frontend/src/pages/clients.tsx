@@ -21,16 +21,18 @@ import {
   undoClients,
   useClients,
   type Client,
+  type ClientApp,
   type ClientKind,
   type ClientMode,
   type ClientOption,
   type ClientOptions,
 } from "@/lib/clients";
 import { useService } from "@/lib/service";
-import { launchClient } from "@/lib/shell";
+import { launchApp, launchClient } from "@/lib/shell";
 import { ClientIcon, ClientRow, COLUMNS } from "./clients/client-row";
 import {
   canStart,
+  CLIENTS,
   clientErrorMessage,
   isIncomplete,
   isInstalled,
@@ -112,11 +114,14 @@ function useClientActions() {
     });
   };
 
-  const launch = (client: Client) => {
+  const launch = (client: Client, { kind }: Pick<ClientApp, "kind">) => {
     if (askForMissing(client)) return;
     if (!canStart(client)) return choose(client, "beside", true);
     void during(client.client, () =>
-      launchClient(client.client).catch((error) => toastShellError(error, t)),
+      (kind === "cli"
+        ? launchClient(client.client)
+        : launchApp(client.client, kind)
+      ).catch((error) => toastShellError(error, t)),
     );
   };
 
@@ -147,9 +152,12 @@ function useClientActions() {
     });
   };
 
-  const finish = ({ client, thenLaunch }: ModeRequest) => {
+  const finish = ({ client, mode, thenLaunch }: ModeRequest) => {
     setDraft(client.client);
-    if (thenLaunch) launch({ ...client, active: "beside" });
+    if (thenLaunch) launch({ ...client, active: "beside" }, { kind: "cli" });
+    // The steps that follow are in the details.
+    if (mode === "export")
+      setExpanded((current) => new Set(current).add(client.client));
   };
   const close = () => {
     // A choice for the plain command that was not confirmed is dropped.
@@ -179,6 +187,9 @@ function useClientActions() {
 
 function UndoAll({ clients }: { clients: Client[] }) {
   const { t } = useTranslation();
+  const noteKeys = clients.flatMap(
+    ({ client }) => CLIENTS[client].undoNoteKey ?? [],
+  );
   const [open, setOpen] = useState(false);
   return (
     <>
@@ -189,9 +200,12 @@ function UndoAll({ clients }: { clients: Client[] }) {
         open={open}
         onOpenChange={setOpen}
         title={t("clients.undoAllTitle")}
-        description={t("clients.undoAllHint", {
-          names: clients.map(({ name }) => name).join(t("clients.separator")),
-        })}
+        description={[
+          t("clients.undoAllHint", {
+            names: clients.map(({ name }) => name).join(t("clients.separator")),
+          }),
+          ...noteKeys.map((key) => t(key)),
+        ].join(" ")}
         confirmLabel={t("clients.undoAll")}
         onConfirm={() => undo(t)}
       />
@@ -271,7 +285,7 @@ export function ClientsPage() {
                   canLaunch={canLaunch}
                   checked={actions.checked === client.client}
                   onToggle={() => actions.toggle(client.client)}
-                  onLaunch={() => actions.launch(client)}
+                  onLaunch={(app) => actions.launch(client, app)}
                   onOption={(option, value) =>
                     actions.change(client, option, value)
                   }

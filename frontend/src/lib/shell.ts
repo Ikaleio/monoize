@@ -1,7 +1,7 @@
 /** The bridge to the native window around the page. It carries streams and what a page cannot do. */
 import { useSyncExternalStore } from "react";
 import type { SupportedLanguage } from "@/i18n";
-import type { ClientKind } from "./clients";
+import type { AppKind, ClientKind } from "./clients";
 import type { ThemePreference } from "./theme";
 
 export type Preferences = {
@@ -14,7 +14,8 @@ export type Preferences = {
 /** `missing`: no service answers. `connecting`: one is starting or being reconnected. */
 export type ServiceStatus = "missing" | "connecting" | "online";
 
-export type ShellErrorCode = "offline" | "missing_command" | "other";
+export type ShellErrorCode =
+  "offline" | "missing_command" | "app_running" | "other";
 
 export class ShellError extends Error {
   readonly code: ShellErrorCode;
@@ -133,6 +134,10 @@ export const openConfigFile = (file?: { client: ClientKind; path: string }) =>
 /** Asks for a folder and starts the client there in a terminal. Also ends when the user cancels. */
 export const launchClient = (client: ClientKind) =>
   call("launch_client", { client });
+
+/** Starts a client's graphical app once with the gateway. It must not be running. */
+export const launchApp = (client: ClientKind, app: AppKind) =>
+  call("launch_app", { client, app });
 
 export const clientCommand = (client: ClientKind) =>
   call<string>("client_command", { client });

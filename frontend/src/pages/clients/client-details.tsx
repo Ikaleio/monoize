@@ -2,17 +2,26 @@ import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
+import { CopyButton } from "@/components/ui/copy-button";
 import { SegmentedControl } from "@/components/ui/segmented-control";
-import type { Client, ClientMode, ClientOption } from "@/lib/clients";
+import type {
+  Client,
+  ClientApp,
+  ClientMode,
+  ClientOption,
+} from "@/lib/clients";
 import { formatDateTime } from "@/lib/format-time";
+import { shortPath } from "@/lib/service";
 import { useApiKeys } from "@/lib/swr";
 import {
-  alsoKey,
   CLIENTS,
   isCliOnly,
   isInstalled,
-  isLaunchable,
+  isExport,
+  launchableApps,
+  mainApp,
   modeTexts,
+  otherApps,
 } from "./clients";
 import { ClientOptionFields } from "./client-options";
 import { FileChanges } from "./file-changes";
@@ -40,10 +49,9 @@ function ModeChoice({
   const { name, modes } = client;
   const { defaultKey } = CLIENTS[client.client];
   const mode = client.active ?? (modes.includes("launch") ? "launch" : null);
-  const also = mode === "default" ? alsoKey(client) : null;
+  const apps = mode === "default" && otherApps(client, t);
   let hintKey: string | null = "clients.entryFirst";
-  if (mode === "launch" && !isLaunchable(client))
-    hintKey = "clients.cliMissing";
+  if (mode === "launch" && !mainApp(client)) hintKey = "clients.cliMissing";
   else if (mode) hintKey = modeTexts(client, mode).hintKey ?? defaultKey;
   return (
     <Section title={t("clients.when", { name })}>
@@ -58,11 +66,79 @@ function ModeChoice({
       )}
       <div className="max-w-3xl space-y-1 text-sm text-muted-foreground">
         {hintKey && <p>{t(hintKey, { name })}</p>}
-        {also && <p>{t(also.textKey, { name })}</p>}
-        {isCliOnly(client) && isLaunchable(client) && (
+        {apps && <p>{t("clients.alsoIn", { apps })}</p>}
+        {isCliOnly(client) && mainApp(client) && (
           <p>{t("clients.cliOnly", { name })}</p>
         )}
       </div>
+    </Section>
+  );
+}
+
+/** The apps beside the command line tool, each with its own start. */
+function AppLaunches({
+  client,
+  disabled,
+  onLaunch,
+}: {
+  client: Client;
+  disabled: boolean;
+  onLaunch: (app: ClientApp) => void;
+}) {
+  const { t } = useTranslation();
+  const apps = launchableApps(client);
+  if (apps.length === 0) return null;
+  return (
+    <Section title={t("clients.apps")}>
+      <p className="max-w-3xl text-sm text-muted-foreground">
+        {t("clients.appsHint")}
+      </p>
+      <ul className="max-w-md divide-y rounded-md border bg-card">
+        {apps.map((app) => (
+          <li key={app.name} className="flex items-center gap-3 px-3 py-2">
+            <span className="min-w-0 flex-1 truncate text-sm">
+              {app.name}{" "}
+              <span className="text-xs text-muted-foreground">
+                {app.version}
+              </span>
+            </span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              aria-label={t("clients.launchItem", { name: app.name })}
+              disabled={disabled}
+              onClick={() => onLaunch(app)}
+            >
+              {t("clients.launch")}
+            </Button>
+          </li>
+        ))}
+      </ul>
+    </Section>
+  );
+}
+
+/** How the user takes the file into the client. The menu names are those of the client. */
+function ImportSteps({ client, path }: { client: Client; path: string }) {
+  const { t } = useTranslation();
+  const { name } = client;
+  return (
+    <Section title={t("clients.importTitle", { name })}>
+      <ol className="max-w-3xl list-decimal space-y-1.5 pl-5 text-sm marker:text-muted-foreground">
+        <li>{t("clients.importDeveloper")}</li>
+        <li>{t("clients.importOpen")}</li>
+        <li>
+          {t("clients.importChoose")}
+          <span className="mt-1 flex items-center gap-1">
+            <code className="min-w-0 rounded bg-muted px-1.5 py-0.5 font-mono text-xs [overflow-wrap:anywhere]">
+              {shortPath(path)}
+            </code>
+            <CopyButton value={path} label={t("clients.copyPath")} />
+          </span>
+        </li>
+        <li>{t("clients.importApply")}</li>
+      </ol>
     </Section>
   );
 }
@@ -94,24 +170,34 @@ function ClientKey({ client }: { client: Client }) {
 export function ClientDetails({
   client,
   busy,
+  canLaunch,
   checked,
+  onLaunch,
   onOption,
   onMode,
   onUndo,
 }: {
   client: Client;
   busy: boolean;
+  canLaunch: boolean;
   checked: boolean;
+  onLaunch: (app: ClientApp) => void;
   onOption: (option: ClientOption, value: string | null) => void;
   onMode: (mode: ClientMode) => void;
   onUndo: () => void;
 }) {
   const { t } = useTranslation();
-  const { name, active, files } = client;
+  const { name, active, files, export_path } = client;
   const { undoNoteKey } = CLIENTS[client.client];
   return (
     <div className="space-y-5 border-t bg-muted/20 px-4 py-4 md:pl-[3.25rem]">
-      {isInstalled(client) && (
+      {isExport(client) && !active && (
+        <p className="max-w-3xl text-sm text-muted-foreground">
+          {t("clients.exportHint", { name })}
+        </p>
+      )}
+      {export_path && <ImportSteps client={client} path={export_path} />}
+      {isInstalled(client) && !isExport(client) && (
         <>
           <ClientOptionFields
             client={client}
@@ -120,6 +206,11 @@ export function ClientDetails({
             onChange={onOption}
           />
           <ModeChoice client={client} onChoose={onMode} />
+          <AppLaunches
+            client={client}
+            disabled={busy || !canLaunch}
+            onLaunch={onLaunch}
+          />
         </>
       )}
       {files.length > 0 && (

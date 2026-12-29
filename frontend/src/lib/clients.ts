@@ -4,13 +4,21 @@ import { api, basedOn } from "./api";
 import { clientCommand } from "./shell";
 
 export type ClientKind =
-  "claude_code" | "codex" | "omp" | "pi" | "opencode" | "fx" | "agy";
+  | "claude_code"
+  | "claude_desktop"
+  | "codex"
+  | "omp"
+  | "pi"
+  | "opencode"
+  | "fx"
+  | "agy";
 
 /**
  * When a client uses the gateway. `launch`: only when it is started from here. `beside`: also when
- * one of the gateway's models is chosen in it. `default`: always.
+ * one of the gateway's models is chosen in it. `default`: always. `export`: a file is written, which
+ * the user imports in the client.
  */
-export type ClientMode = "launch" | "beside" | "default";
+export type ClientMode = "launch" | "beside" | "default" | "export";
 
 /** `changed`: the user edited what was written. `unreadable`: the file cannot be parsed. */
 export type ClientStatus = "current" | "changed" | "unreadable";
@@ -77,14 +85,17 @@ export type AppKind = "cli" | "desktop" | "ide";
 /** A program that reads the client's settings. */
 export interface ClientApp {
   kind: AppKind;
+  name: string;
   installed: boolean;
+  /** Installed, and can be started from here on this system. */
+  launchable: boolean;
   version: string | null;
 }
 
 export interface Client {
   client: ClientKind;
   name: string;
-  /** All of them follow the client's default. Only `cli` can be launched from here. */
+  /** All of them follow the client's default. */
   apps: ClientApp[];
   /** The ways that can be chosen for this client. */
   modes: ClientMode[];
@@ -97,6 +108,8 @@ export interface Client {
   last_used_at: string | null;
   options: ClientOption[];
   files: ClientFile[];
+  /** The file to import, once there is one. */
+  export_path: string | null;
 }
 
 /** The options that have a value. A client decides the others itself. */

@@ -10,6 +10,9 @@ export function shellErrorMessage(error: unknown, t: TFunction): string {
     case "missing_command":
       // The message of this code is the path where the engine should be.
       return t("service.missingCommand", { path: error.message });
+    case "app_running":
+      // The message of this code is the name of the app.
+      return t("clients.quitFirst", { name: error.message });
     case "offline":
       return t("service.offline");
     case "other":

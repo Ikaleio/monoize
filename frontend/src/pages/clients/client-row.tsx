@@ -1,6 +1,6 @@
 import { useId } from "react";
 import { AnimatePresence } from "framer-motion";
-import { Check, ChevronRight, Copy, SquareTerminal } from "lucide-react";
+import { Check, ChevronRight, Copy } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { ModelBadge } from "@/components/ModelBadge";
 import { ModelIcon } from "@/components/ModelIcon";
@@ -13,6 +13,7 @@ import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard";
 import {
   useClientCommand,
   type Client,
+  type ClientApp,
   type ClientKind,
   type ClientMode,
   type ClientOption,
@@ -21,16 +22,17 @@ import { shortPath } from "@/lib/service";
 import { cn } from "@/lib/utils";
 import { ClientDetails } from "./client-details";
 import {
-  APP_KEYS,
   canStart,
   CLIENTS,
   isIncomplete,
-  isLaunchable,
+  isExport,
+  isInstalled,
   lacksKey,
+  mainApp,
 } from "./clients";
 
 export const COLUMNS =
-  "minmax(10rem,1fr) minmax(0,1fr) minmax(7.5rem,0.7fr) 9.5rem";
+  "minmax(10rem,1.4fr) minmax(0,1fr) minmax(7.5rem,0.6fr) 9.5rem";
 
 export function ClientIcon({
   client,
@@ -41,10 +43,18 @@ export function ClientIcon({
 }) {
   const { icon } = CLIENTS[client];
   const classes = cn("size-5 shrink-0", className);
-  return icon ? (
+  return typeof icon === "string" ? (
     <ModelIcon model={icon} className={classes} />
   ) : (
-    <SquareTerminal className={classes} aria-hidden="true" />
+    <svg
+      viewBox={icon.viewBox}
+      fill="currentColor"
+      fillRule="evenodd"
+      className={classes}
+      aria-hidden="true"
+    >
+      <path d={icon.path} />
+    </svg>
   );
 }
 
@@ -67,10 +77,12 @@ function ClientStatusCell({ client }: { client: Client }) {
   if (client.active === "default") {
     return <StatusBadge variant="info">{t("clients.isDefault")}</StatusBadge>;
   }
-  return client.active === "beside" ? (
-    <span className="text-xs text-muted-foreground">
-      {t(CLIENTS[client.client].beside?.statusKey ?? "clients.isListed")}
-    </span>
+  const quietKey =
+    client.active === "beside"
+      ? (CLIENTS[client.client].beside?.statusKey ?? "clients.isListed")
+      : client.active === "export" && "clients.isExported";
+  return quietKey ? (
+    <span className="text-xs text-muted-foreground">{t(quietKey)}</span>
   ) : null;
 }
 
@@ -141,9 +153,12 @@ function ClientName({
   // A lone command line tool is what one expects, so its version says enough.
   const apps = client.apps
     .filter(({ installed }) => installed)
-    .map(({ kind, version }) =>
-      kind === "cli" && version ? version : t(APP_KEYS[kind].labelKey),
-    )
+    .map(({ kind, name, version }) => {
+      if (kind === "cli") return version ?? t("clients.appCli");
+      // An app that is the whole client has its name above already.
+      return name === client.name && client.apps.length === 1 ? version : name;
+    })
+    .filter(Boolean)
     .join(" · ");
   return (
     <div role="cell" className="flex min-w-0 items-center gap-2.5">
@@ -170,7 +185,7 @@ function ClientName({
           {client.name}
         </p>
         <p title={apps} className="truncate text-xs text-muted-foreground">
-          {apps || t("clients.notInstalled")}
+          {isInstalled(client) ? apps : t("clients.notInstalled")}
         </p>
       </div>
     </div>
@@ -186,7 +201,7 @@ export type ClientRowProps = {
   canLaunch: boolean;
   checked: boolean;
   onToggle: () => void;
-  onLaunch: () => void;
+  onLaunch: (app: ClientApp) => void;
   onOption: (option: ClientOption, value: string | null) => void;
   onMode: (mode: ClientMode) => void;
   onUndo: () => void;
@@ -197,6 +212,7 @@ export function ClientRow(props: ClientRowProps) {
   const { t } = useTranslation();
   const panelId = useId();
   const model = client.options.find(({ id }) => id === "model");
+  const app = mainApp(client);
   const broken = client.status !== "current" || lacksKey(client);
   return (
     <div className="border-b last:border-b-0">
@@ -241,20 +257,30 @@ export function ClientRow(props: ClientRowProps) {
           role="cell"
           className="relative flex items-center justify-end gap-1 justify-self-end"
         >
-          {isLaunchable(client) && (
-            <>
-              <CopyCommand client={client} />
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                aria-label={t("clients.launchItem", { name: client.name })}
-                disabled={busy || !props.canLaunch}
-                onClick={props.onLaunch}
-              >
-                {t("clients.launch")}
-              </Button>
-            </>
+          {app?.kind === "cli" && <CopyCommand client={client} />}
+          {app && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              aria-label={t("clients.launchItem", { name: client.name })}
+              disabled={busy || !props.canLaunch}
+              onClick={() => props.onLaunch(app)}
+            >
+              {t("clients.launch")}
+            </Button>
+          )}
+          {isExport(client) && isInstalled(client) && !client.active && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              aria-label={t("clients.exportTitle", { name: client.name })}
+              disabled={busy || !props.canLaunch}
+              onClick={() => props.onMode("export")}
+            >
+              {t("clients.setUp")}
+            </Button>
           )}
         </div>
       </TableRow>
@@ -271,7 +297,9 @@ export function ClientRow(props: ClientRowProps) {
             <ClientDetails
               client={client}
               busy={busy}
+              canLaunch={props.canLaunch}
               checked={props.checked}
+              onLaunch={props.onLaunch}
               onOption={props.onOption}
               onMode={props.onMode}
               onUndo={props.onUndo}
