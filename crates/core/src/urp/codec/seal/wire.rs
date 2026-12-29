@@ -334,10 +334,16 @@ pub(super) fn write(mut sealed: Sealed, model: Option<&str>) -> io::Result<Strin
         true
     } else {
         let mut valid = true;
-        body = Some(payload::rewrite_large(&sealed.value, |piece, _| {
-            valid &= trailer.scan(piece);
-            normalize(piece);
-        })?);
+        // Only a state in this alphabet is worth a copy, which stays on disk until the request ends.
+        payload::read_utf8_chunks(payload::text_reader(&sealed.value)?, |piece| {
+            valid = valid && trailer.scan(piece);
+            Ok(())
+        })?;
+        if valid {
+            body = Some(payload::rewrite_large(&sealed.value, |piece, _| {
+                normalize(piece);
+            })?);
+        }
         valid
     };
     if !alphabet {
