@@ -117,7 +117,12 @@ struct Listener {
 
 impl Listener {
     /// The next frame, or `None` when nobody needs one any more.
-    async fn next(&mut self, source: &mut Source, meter: &Meter) -> Option<Arrived> {
+    async fn next(
+        &mut self,
+        source: &mut Source,
+        meter: &Meter,
+        has_answer: bool,
+    ) -> Option<Arrived> {
         if !*self.gone.borrow() {
             tokio::select! {
                 biased;
@@ -132,6 +137,7 @@ impl Listener {
         let is_enough = match self.mode {
             DisconnectMode::Exact if meter.is_counted => return None,
             DisconnectMode::Exact => false,
+            DisconnectMode::Immediate if !has_answer => return None,
             DisconnectMode::Balanced => meter.knows_input(),
             DisconnectMode::Immediate => true,
         };
@@ -404,6 +410,19 @@ impl EventReader {
         self.first_frame.ms()
     }
 
+    /// Whether the upstream reacted to the request. HTTP and another Monoize did so with their
+    /// status, before there was a reader. A shared socket only does with its first frame.
+    pub(crate) fn has_answer(&self) -> bool {
+        let is_socket = matches!(
+            self.feed,
+            Feed::Native {
+                source: Source::Socket { .. },
+                ..
+            }
+        );
+        !is_socket || self.first_frame.ms().is_some()
+    }
+
     pub(crate) fn meter(&self) -> &Meter {
         &self.meter
     }
@@ -423,6 +442,7 @@ impl EventReader {
         if self.meter.ending.is_some() || self.meter.is_cut {
             return Ok(None);
         }
+        let has_answer = self.has_answer();
         let events = match &mut self.feed {
             Feed::Replay(batches) => {
                 let Some(events) = batches.next() else {
@@ -433,7 +453,7 @@ impl EventReader {
             }
             Feed::Native { source, decoder } => {
                 let arrived = match &mut self.listener {
-                    Some(listener) => listener.next(source, &self.meter).await,
+                    Some(listener) => listener.next(source, &self.meter, has_answer).await,
                     None => Some(source.next().await),
                 };
                 let Some(arrived) = arrived else {

@@ -2,7 +2,7 @@
 //! move the request to another channel, because the client has seen nothing.
 
 use super::deliver::Shown;
-use super::errors::{Failure, broken_stream, reported_failure};
+use super::errors::{Failure, broken_stream, client_gone, reported_failure};
 use super::*;
 use crate::upstream::FailureResponse;
 use crate::upstream::reader::EventReader;
@@ -31,6 +31,9 @@ pub(super) async fn open(
     loop {
         let events = match reader.next().await {
             Ok(Some(events)) => events,
+            Ok(None) if reader.meter().is_cut && !reader.has_answer() => {
+                return Err(client_gone().into());
+            }
             // There is no output to wait for any more.
             Ok(None) if reader.meter().is_cut => return Ok(Opened { held, reader }),
             Ok(None) => return Err(broken_stream(ended_early(), response)),

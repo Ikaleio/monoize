@@ -176,7 +176,10 @@ impl Call {
 
     /// Waits for an upstream that has not answered yet. What it did so far is unknown, so only
     /// [`DisconnectMode::Immediate`] gives up on it when the client leaves.
-    async fn while_wanted<T>(&self, call: impl Future<Output = T>) -> Result<T, Failure> {
+    pub(super) async fn while_wanted<T>(
+        &self,
+        call: impl Future<Output = T>,
+    ) -> Result<T, Failure> {
         if self.on_disconnect != DisconnectMode::Immediate {
             return Ok(call.await);
         }

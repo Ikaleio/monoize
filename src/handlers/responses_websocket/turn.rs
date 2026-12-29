@@ -272,7 +272,16 @@ impl RegisteredTurn<'_> {
             pipeline,
             ws_prefix,
         ));
-        let (result, capture) = Box::pin(crate::payload::scoped(payload, answered)).await;
+        let mut closed = conn.lifetime.subscribe();
+        let (result, capture) = tokio::select! {
+            biased;
+            answered = Box::pin(crate::payload::scoped(payload, answered)) => answered,
+            // The end of this wait tells the exchange that the client is gone, as it does for HTTP.
+            // The exchange settles in a task of its own.
+            _ = closed.wait_for(|closed| *closed) => {
+                return TurnOutcome { disconnected: true, ..TurnOutcome::default() };
+            }
+        };
         let result = match (result, capture) {
             (Ok(response), Some(capture)) => Ok(capture.answer(response)),
             (Err(error), Some(capture)) => {
