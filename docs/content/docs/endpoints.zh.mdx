@@ -61,7 +61,7 @@ WebSocket 的用法和好处见[WebSocket 与增量续接](./websocket.mdx)。
 | POST | `/v1/messages` | Messages | SSE |
 | POST | `/v1/messages/count_tokens` | 数输入有多少 Token | — |
 
-数 Token 要靠上游，只有接口类型是 Messages 或 Gemini 的 Channel 能处理。Responses 类型的 Channel 要在「Responses 选项」里设好「Token 计数协议」。都没有的话返回 404，内容是 `token counting is not available for model …`。
+Token 数由上游计算。Messages 和 Gemini 类型的 Channel 各用自己的计数接口，标准 Responses 用 `/v1/responses/input_tokens`。如果 Responses 上游提供的是 Messages 或 Gemini 的计数接口，可以在「Responses 选项」里指定「Token 计数协议」。没有匹配的 Channel 时返回 404，内容是 `token counting is not available for model …`。
 
 ## Gemini
 

@@ -1,5 +1,5 @@
 use super::{MonoizeChannel, ProviderType};
-use crate::monoize_routing::{CountTokensProtocol, ResponsesOptions};
+use crate::monoize_routing::{CountTokensProtocol, ResponsesDialect, ResponsesOptions};
 use crate::urp::ChatDialect;
 
 /// AT-4: the set of effective API types that an endpoint may route to.
@@ -8,7 +8,7 @@ pub(in crate::handlers) enum RouteSurface {
     Generation,
     /// `/v1/embeddings`, and `embedContent` of Gemini.
     Embeddings,
-    /// Token counting, which only `messages` and `gemini` attempts serve (DMC2).
+    /// A native input counter, never a generation request.
     CountTokens,
     /// `/v1/systemone`, `/v1/decisions` and `/v1beta/decisions`.
     Decision,
@@ -34,7 +34,10 @@ impl RouteSurface {
         (native, None, ResponsesOptions::default())
     }
 
-    pub(super) fn admits(self, provider_type: ProviderType) -> bool {
+    pub(super) fn admits(
+        self,
+        (provider_type, _, responses): (ProviderType, Option<ChatDialect>, ResponsesOptions),
+    ) -> bool {
         match self {
             Self::Generation => !provider_type.is_decision_only(),
             Self::Embeddings => matches!(
@@ -46,6 +49,8 @@ impl RouteSurface {
             ),
             Self::CountTokens => {
                 matches!(provider_type, ProviderType::Messages | ProviderType::Gemini)
+                    || (provider_type == ProviderType::Responses
+                        && responses.dialect == ResponsesDialect::Standard)
             }
             Self::Decision => provider_type.decision_format().is_some(),
         }

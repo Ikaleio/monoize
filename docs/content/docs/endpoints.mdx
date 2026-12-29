@@ -61,7 +61,7 @@ The image endpoints work with image Channels and with chat models that can produ
 | POST | `/v1/messages` | Messages | SSE |
 | POST | `/v1/messages/count_tokens` | Count input tokens | — |
 
-The upstream does the counting, so this needs a Channel whose API type is Messages or Gemini. A Responses Channel works too once you set **Token counting protocol** in its **Responses options**. If there's no such Channel, you get a 404 that says `token counting is not available for model …`.
+The upstream counts the tokens. Messages and Gemini Channels use their own counters. Standard Responses Channels use `/v1/responses/input_tokens`. If a Responses Channel offers a Messages or Gemini counter instead, set **Token counting protocol** in **Responses options**. Without a matching Channel you get a 404: `token counting is not available for model …`.
 
 ## Gemini
 

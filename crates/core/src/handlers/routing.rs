@@ -360,7 +360,7 @@ async fn collect_provider_attempts(
         .filter(|channel| channel.resolve_model_entry(&urp.model).is_some())
         // AT-4: filter before the Provider attempt limit so Channels of the
         // other surface never consume attempt slots.
-        .filter(|channel| surface.admits(surface.select(channel, &urp.model).0))
+        .filter(|channel| surface.admits(surface.select(channel, &urp.model)))
         // A tripped static Channel is still a match, not a missing credential.
         .filter(|channel| {
             if !channel.forward_client_key {

@@ -150,7 +150,7 @@ responses = { transport = "prefer_ws", auto_prefix = true }
 | `named_streams` | 字符串 | `"anonymize"` | 客户端带 `stream_id` 时怎么办，可选 `anonymize`、`preserve`、`reject` |
 | `store_continuation` | 布尔 | `false` | HTTP 请求带 `store: true` 时，只发上游已存响应之后的内容 |
 | `store_ttl_seconds` | 整数 | 30 天 | 上游保留响应多久，要先开 `store_continuation` |
-| `count_tokens_via` | 字符串 | — | 用上游的哪种接口数 Token，可选 `messages`、`gemini` |
+| `count_tokens_via` | 字符串 | — | 改用上游的 `messages` 或 `gemini` 接口数 Token。不填时，标准 Responses 用 `/v1/responses/input_tokens`，Codex 方言不提供计数。 |
 
 `transport = "http"` 时不能开续接、多路复用和预热。什么时候该开这些，看 [WebSocket 与增量续接](./websocket.mdx)。
 

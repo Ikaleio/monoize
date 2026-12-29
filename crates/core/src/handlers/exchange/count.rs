@@ -21,6 +21,22 @@ const MESSAGES: [&str; 11] = [
     "mcp_servers",
 ];
 
+const RESPONSES: [&str; 13] = [
+    "access_programs",
+    "conversation",
+    "input",
+    "instructions",
+    "model",
+    "parallel_tool_calls",
+    "personality",
+    "previous_response_id",
+    "reasoning",
+    "text",
+    "tool_choice",
+    "tools",
+    "truncation",
+];
+
 const GEMINI: [&str; 11] = [
     "contents",
     "tools",
@@ -102,18 +118,23 @@ impl Call {
             unreachable!("only an image edit is a form");
         };
         let is_gemini = attempt.provider_type == ProviderType::Gemini;
-        let (path, mut body) = match is_gemini {
-            true => {
+        let (path, mut body) = match attempt.provider_type {
+            ProviderType::Gemini => {
                 let model = gemini_upstream_model(&prepared.model);
                 let mut body = only(body, &GEMINI);
                 body["model"] = format!("models/{model}").into();
                 let body = json!({"generateContentRequest": body});
                 (gemini_model_path(model, "countTokens"), body)
             }
-            false => {
+            ProviderType::Messages => {
                 let path = "/v1/messages/count_tokens".to_owned();
                 (path, only(body, &MESSAGES))
             }
+            ProviderType::Responses => {
+                let path = "/v1/responses/input_tokens".to_owned();
+                (path, only(body, &RESPONSES))
+            }
+            _ => unreachable!("only channels with a token counter are admitted"),
         };
         let sent = call_json_attempt(
             &self.state,

@@ -150,7 +150,7 @@ responses = { transport = "prefer_ws", auto_prefix = true }
 | `named_streams` | string | `"anonymize"` | Handling of a client's `stream_id`: `anonymize`, `preserve`, or `reject` |
 | `store_continuation` | boolean | `false` | For HTTP requests with `store: true`, send only what comes after the response the upstream has stored |
 | `store_ttl_seconds` | integer | 30 days | How long the upstream keeps responses, in seconds. Requires `store_continuation` |
-| `count_tokens_via` | string | — | Upstream API used to count tokens: `messages` or `gemini` |
+| `count_tokens_via` | string | — | Use the upstream’s `messages` or `gemini` counter. By default, standard Responses uses `/v1/responses/input_tokens` and the Codex dialect has no counter. |
 
 With `transport = "http"`, you can't turn on continuation, multiplexing, or warm connections. [WebSocket and incremental requests](./websocket.mdx) explains when each of these is worth using.
 
