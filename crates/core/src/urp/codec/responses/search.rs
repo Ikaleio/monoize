@@ -11,6 +11,44 @@ use crate::urp::{
     },
 };
 
+/// Returns whether to request the sources. Responses limits all hosted calls together, so a
+/// per-search cap can only go on the request when it won't limit unrelated tools.
+pub(super) fn controls(
+    tools: &[crate::urp::Tool],
+    extra: &Object,
+    object: &mut Object,
+    losses: &mut crate::urp::Losses,
+) -> bool {
+    use crate::urp::{Owner, ToolSpec};
+    let mut sources = false;
+    let mut hosted = 0;
+    let mut limit = None;
+    for tool in tools {
+        if let ToolSpec::Builtin {
+            search,
+            client_search: None,
+            ..
+        } = &tool.spec
+        {
+            hosted += 1;
+            if crate::urp::compat::is_search(tool) {
+                sources = true;
+                limit = search
+                    .as_ref()
+                    .and_then(|options| options.max_uses)
+                    .or(limit);
+            }
+        }
+    }
+    let Some(limit) = limit else { return sources };
+    if hosted == 1 && !extra.contains_key("max_tool_calls") {
+        object.put("max_tool_calls", limit);
+    } else {
+        losses.add(Owner::Tool, None, "search.max_uses");
+    }
+    sources
+}
+
 pub(super) fn read(reader: &mut Reader) -> Box<WebSearch> {
     let mut search = Box::new(WebSearch::default());
     search.results = search::sources(reader, "results", ORIGIN);
@@ -54,7 +92,7 @@ pub(super) fn read(reader: &mut Reader) -> Box<WebSearch> {
     search
 }
 
-pub(super) fn write(search: WebSearch, layout: &Layout, object: &mut Object, client: bool) {
+pub(super) fn write(search: WebSearch, layout: &Layout, object: &mut Object) {
     if let Some(state) = search.status {
         let token = layout.token("status", |name| status(name) == state);
         let default = if state == ToolStatus::Running {
@@ -66,15 +104,6 @@ pub(super) fn write(search: WebSearch, layout: &Layout, object: &mut Object, cli
     }
     if !search.results.is_empty() {
         object.put("results", search::write_sources(search.results, ORIGIN));
-    } else if client && layout.is_empty() && !search.sources.is_empty() {
-        // Some clients use the detailed result array and ignore action.sources.
-        let results = search.sources.iter().map(|source| {
-            let mut result = typed("text_result");
-            result.put("url", source.url.as_str());
-            result.put_some("title", source.title.as_deref());
-            result
-        });
-        object.put("results", results.collect::<Vec<_>>());
     }
     let Some(action) = search.action else { return };
     let action = match action {

@@ -81,8 +81,13 @@ pub(in crate::handlers) struct Exchange {
     attempts: AttemptDriver,
 }
 
-fn admit_search(request: &mut Request, attempts: &[MonoizeAttempt]) -> AppResult<()> {
-    let channels = attempts.iter().map(|attempt| {
+fn admit_search(
+    request: &mut Request,
+    attempts: &mut Vec<MonoizeAttempt>,
+    surface: RouteSurface,
+) -> AppResult<()> {
+    let counting = matches!(surface, RouteSurface::CountTokens);
+    urp::compat::admit_search(request, attempts, counting, |attempt| {
         let target = urp::Target {
             protocol: attempt.provider_type.wire()?,
             dialect: attempt.chat_dialect,
@@ -92,8 +97,8 @@ fn admit_search(request: &mut Request, attempts: &[MonoizeAttempt]) -> AppResult
             attempt.upstream_model.as_str(),
             &attempt.runtime().protocol_tool_rules,
         ))
-    });
-    urp::compat::admit_search(request, channels).map_err(AppError::from)
+    })
+    .map_err(AppError::from)
 }
 
 impl Exchange {
@@ -125,10 +130,15 @@ impl Exchange {
             return Ok(None);
         }
         bind_media_request_routes(&mut incoming.request, &mut attempts, caller.client)?;
-        admit_search(&mut incoming.request, &attempts)?;
         let turn = caller.turn.as_ref();
         let history = responses_history::HistoryContext::new(&caller.state, &incoming, turn);
         let call = Call::new(caller, &mut incoming, sockets, commit).await;
+        // Responses echoes the caller's declarations even when no channel can use a tool.
+        admit_search(
+            &mut incoming.request,
+            &mut attempts,
+            RouteSurface::Generation,
+        )?;
         let warmup = call.turn.as_ref().is_some_and(|turn| turn.warmup);
         let record = call
             .state

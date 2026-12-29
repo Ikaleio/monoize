@@ -444,6 +444,7 @@ fn write(tool: Tool, losses: &mut Losses) -> Result<Option<Value>, Unsupported> 
 
 fn write_search(options: SearchOptions, object: &mut Object) {
     let SearchOptions {
+        max_uses: _, // Applied to the whole request when search is its only hosted tool.
         external_web_access,
         indexed_web_access,
         context_size,

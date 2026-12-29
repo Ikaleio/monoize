@@ -126,7 +126,7 @@ fn write(
         parallel: parallel_tool_calls,
         form,
     };
-    tools::write_all(selection, &layout, &mut object, losses)?;
+    tools::write_all(selection, &layout, &mut object, losses);
     object.put("model", model);
     object.put("messages", messages);
     object.put_some("stream", stream);

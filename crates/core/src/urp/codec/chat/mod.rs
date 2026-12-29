@@ -83,7 +83,6 @@ struct Form<'a> {
     dialect: ChatDialect,
     /// Absent when a client reads the message.
     capabilities: Option<&'a ResolvedModelCapabilities>,
-    model: &'a str,
     /// See [`Client::issuer`].
     issuer: Option<&'a str>,
     /// The member for the words of a thought. Absent when the reader takes none.
@@ -102,7 +101,6 @@ impl<'a> Form<'a> {
         Self {
             dialect: upstream.dialect,
             capabilities: Some(upstream.capabilities),
-            model,
             issuer: Some(model),
             words: match upstream.dialect {
                 _ if details => Some("reasoning"),
@@ -123,7 +121,6 @@ impl<'a> Form<'a> {
         Self {
             dialect: ChatDialect::Generic,
             capabilities: None,
-            model: client.model,
             issuer: client.issuer(client.model),
             words: Some(if plain {
                 "reasoning_content"

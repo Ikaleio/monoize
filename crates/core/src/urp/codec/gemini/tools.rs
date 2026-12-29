@@ -280,6 +280,7 @@ fn write_search(
     lose: &mut impl FnMut(&str),
 ) {
     let SearchOptions {
+        max_uses,
         context_size,
         allowed_domains,
         mut blocked_domains,
@@ -291,6 +292,7 @@ fn write_search(
         object.put("excludeDomains", std::mem::take(&mut blocked_domains));
     }
     for (lost, path) in [
+        (max_uses.is_some(), "search.max_uses"),
         (context_size.is_some(), "search.context_size"),
         (!allowed_domains.is_empty(), "search.allowed_domains"),
         (!blocked_domains.is_empty(), "search.blocked_domains"),

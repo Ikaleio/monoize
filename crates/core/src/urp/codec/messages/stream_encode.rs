@@ -145,16 +145,18 @@ impl StreamEncoder {
             | EventKind::MessageStart { .. }
             | EventKind::MessageDone { .. } => {}
             EventKind::NodeAmend {
-                index, citations, ..
+                index,
+                citations,
+                logprobs,
             } => {
-                if let Some(open) = &self.open
-                    && open.track.shape == Shape::Text
-                    && open.track.index == Some(index)
-                {
-                    for citation in citations.into_iter().filter_map(citations::write) {
-                        self.delta_frame("citations_delta", "citation", citation);
-                    }
-                }
+                self.node_delta(
+                    index,
+                    Delta::Text {
+                        text: String::new(),
+                        citations,
+                        logprobs,
+                    },
+                );
             }
         }
     }
@@ -323,7 +325,7 @@ impl StreamEncoder {
             };
             if !finish && self.waiting[at].shape == Shape::BuiltinCall && !self.waiting[at].native {
                 let (calls, rest) = self.waiting.make_contiguous().split_at_mut(at + 1);
-                if super::search::awaiting_titles(&mut calls[at], rest.first()) {
+                if super::search::awaiting_titles(&mut calls[at], rest) {
                     return;
                 }
             }

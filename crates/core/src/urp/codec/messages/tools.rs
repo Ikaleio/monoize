@@ -7,7 +7,9 @@ use crate::urp::{
     SearchOptions, Slot, Spelling, Tool, ToolCaller, ToolChange, ToolChoice, ToolEntry, ToolRef,
     ToolSpec, ToolSyntax, Unsupported,
     codec::adapt::refers_to,
-    codec::value::{Object, Parsed, Put, boolean, filled, is_filled, json_schema, string, token},
+    codec::value::{
+        Object, Parsed, Put, boolean, filled, is_filled, json_schema, string, token, unsigned,
+    },
     codec::{cache_control, schema, search, write_cache_control},
 };
 use serde_json::{Map, Value, json};
@@ -52,11 +54,11 @@ pub(super) fn read(value: Value) -> Parsed<Tool> {
             strict: reader.take("strict", boolean),
         },
         Some(tool) => ToolSpec::Builtin {
+            search: search_options(&mut reader, &tool),
             tool,
             origin: ORIGIN,
             server: reader.take("mcp_server_name", filled),
             model: reader.take("model", filled),
-            search: search_options(&mut reader),
             image: None,
             mask: None,
             client_search: None,
@@ -75,11 +77,14 @@ pub(super) fn read(value: Value) -> Parsed<Tool> {
     })
 }
 
-fn search_options(reader: &mut Reader) -> Option<Box<SearchOptions>> {
+fn search_options(reader: &mut Reader, tool: &BuiltinTool) -> Option<Box<SearchOptions>> {
     let mut options = SearchOptions {
         location: search::read_location(reader),
         ..SearchOptions::default()
     };
+    if *tool == BuiltinTool::WebSearch {
+        options.max_uses = reader.take("max_uses", unsigned);
+    }
     search::read_domains(reader, &mut options);
     (options != SearchOptions::default()).then(|| Box::new(options))
 }
@@ -376,6 +381,7 @@ fn write(tool: Tool, losses: &mut Losses) -> Option<Value> {
             object.put_some("model", model);
             if let Some(options) = search {
                 let SearchOptions {
+                    max_uses,
                     context_size,
                     allowed_domains,
                     blocked_domains,
@@ -385,6 +391,7 @@ fn write(tool: Tool, losses: &mut Losses) -> Option<Value> {
                 if context_size.is_some() {
                     lose("search.context_size");
                 }
+                object.put_some("max_uses", max_uses);
                 search::write_domains(allowed_domains, blocked_domains, &mut object);
                 object.put_some("user_location", location.map(search::write_location));
             }

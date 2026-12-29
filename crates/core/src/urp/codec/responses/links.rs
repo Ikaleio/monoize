@@ -2,24 +2,18 @@
 //! leaves every annotation range intact and follows the normal text-delta path in a stream.
 
 use super::ORIGIN;
-use crate::urp::{BuiltinTool, CitationSource, Kind, Node, Role};
+use crate::urp::{CitationSource, Kind, Node, Role};
 use std::collections::HashSet;
 use std::fmt::Write;
 
 pub(super) fn block<'a>(nodes: impl Iterator<Item = &'a Node>) -> Option<Node> {
-    let mut searched = false;
     let mut texts = Vec::new();
     for node in nodes {
-        match &node.kind {
-            Kind::BuiltinCall(call) if call.tool == BuiltinTool::WebSearch => {
-                searched |= node.layout(ORIGIN).is_none();
-            }
-            Kind::Text(text) if node.role == Role::Assistant => texts.push(text),
-            _ => {}
+        if let Kind::Text(text) = &node.kind
+            && node.role == Role::Assistant
+        {
+            texts.push(text);
         }
-    }
-    if !searched {
-        return None;
     }
     let mut seen = HashSet::new();
     let mut links = String::new();
@@ -27,7 +21,13 @@ pub(super) fn block<'a>(nodes: impl Iterator<Item = &'a Node>) -> Option<Node> {
         let CitationSource::Url { url, title } = &citation.source else {
             continue;
         };
-        if !seen.insert(url) || texts.iter().any(|text| text.text.contains(url)) {
+        if citation
+            .native
+            .as_ref()
+            .is_some_and(|source| source.origin() == ORIGIN)
+            || !seen.insert(url)
+            || texts.iter().any(|text| text.text.contains(url))
+        {
             continue;
         }
         let Some(href) = address(url) else { continue };

@@ -70,6 +70,7 @@ pub struct StreamDecoder {
     /// The arguments of a call were not readable.
     broken: bool,
     has_calls: bool,
+    searched: bool,
     /// Every source that the provider listed.
     chunks: Vec<Value>,
     usage: Option<Usage>,
@@ -292,7 +293,9 @@ impl StreamDecoder {
         for (node, (citations, logprobs)) in facts {
             self.assembly.amend(node, citations, logprobs);
         }
-        if let Some(node) = search {
+        if let Some(mut node) = search {
+            self.searched = true;
+            node.msg = self.message;
             self.nodes = self.assembly.before_parts(node) + 1;
         }
     }
@@ -375,7 +378,11 @@ impl DecodeStream for StreamDecoder {
             end.finish = Some(FinishReason::ToolCalls);
         }
         end.usage = self.usage.take();
-        let output = self.assembly.streamed(0..self.nodes);
+        let mut output = self.assembly.streamed(0..self.nodes);
+        if self.searched {
+            let at = super::search::position(output.iter().map(|entry| &entry.node));
+            output[at..].sort_by_key(|entry| !matches!(&entry.node.kind, Kind::BuiltinCall(call) if call.search.is_some()));
+        }
         self.assembly.done(output, end);
         self.assembly.take(ORIGIN, None, None)
     }

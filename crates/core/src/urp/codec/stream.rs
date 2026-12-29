@@ -104,7 +104,7 @@ impl Assembly {
         let start = self
             .events
             .iter()
-            .position(|event| matches!(event.kind, EventKind::NodeStart { .. }));
+            .position(|event| matches!(&event.kind, EventKind::NodeStart { node, .. } if !matches!(node.kind, Kind::Reasoning(_))));
         let index = self.open(node);
         self.close(index, None);
         if let Some(start) = start {
@@ -144,6 +144,19 @@ impl Assembly {
             return;
         }
         apply_delta(&mut self.nodes[index as usize].value, &facts);
+        // A frame can end the text to start a tool call and then cite that same text. Its
+        // completion is still local; attach the facts before an encoder can close the part.
+        for event in self.events.iter_mut().rev() {
+            if let EventKind::NodeDone {
+                index: closed,
+                node,
+            } = &mut event.kind
+                && *closed == index
+            {
+                apply_delta(node, &facts);
+                return;
+            }
+        }
         self.push(EventKind::NodeAmend {
             index,
             citations,

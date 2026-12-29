@@ -69,11 +69,16 @@ impl ItemWriter<'_> {
             Kind::Media(media) => media::write_generated(*media, &layout)?,
             Kind::BuiltinCall(call)
                 if native
-                    || call.tool == BuiltinTool::WebSearch
+                    || (call.tool == BuiltinTool::WebSearch
+                        && (matches!(self.receiver, Receiver::Client(_))
+                            || call
+                                .search
+                                .as_ref()
+                                .is_some_and(|search| search.action.is_some())))
                     || (call.tool == BuiltinTool::ToolSearch
                         && call.executor == crate::urp::Executor::Client) =>
             {
-                builtin_call(call, &layout, matches!(self.receiver, Receiver::Client(_)))?
+                builtin_call(call, &layout)?
             }
             Kind::BuiltinResult(result) if native => builtin_result(result, &layout, self.losses)?,
             Kind::BuiltinCall(BuiltinCall {
@@ -429,7 +434,7 @@ fn tool_call(call: ToolCall, native: bool) -> Object {
     object
 }
 
-fn builtin_call(call: BuiltinCall, layout: &Layout, client: bool) -> Result<Object, Unsupported> {
+fn builtin_call(call: BuiltinCall, layout: &Layout) -> Result<Object, Unsupported> {
     let BuiltinCall {
         tool,
         search,
@@ -473,7 +478,7 @@ fn builtin_call(call: BuiltinCall, layout: &Layout, client: bool) -> Result<Obje
         arguments => object.put_some("arguments", arguments),
     }
     match search {
-        Some(search) => super::search::write(*search, layout, &mut object, client),
+        Some(search) => super::search::write(*search, layout, &mut object),
         None => put_status(is_error, layout, &mut object),
     }
     object.put_some(

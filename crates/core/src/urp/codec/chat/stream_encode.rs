@@ -49,7 +49,6 @@ impl Reader {
         Form {
             dialect: ChatDialect::Generic,
             capabilities: None,
-            model: &self.model,
             issuer: self.envelopes.then_some(&self.model),
             words: self.words,
             details: self.details,

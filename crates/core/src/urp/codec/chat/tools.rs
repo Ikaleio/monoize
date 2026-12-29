@@ -1,10 +1,9 @@
 //! Tool definitions and the tool choice.
 
-use super::{BREAKPOINT, CACHE_CONTROL, Form, ORIGIN, builtin_tool, marker, unsupported};
+use super::{BREAKPOINT, CACHE_CONTROL, Form, ORIGIN, builtin_tool, marker};
 use crate::urp::{
     AllowedMode, BuiltinTool, CacheBreakpoint, ChatDialect, CustomFormat, Layout, Losses, Native,
-    Owner, Reader, SearchOptions, Slot, Spelling, Target, Tool, ToolChoice, ToolRef, ToolSpec,
-    ToolSyntax, Unsupported,
+    Owner, Reader, SearchOptions, Slot, Spelling, Tool, ToolChoice, ToolRef, ToolSpec, ToolSyntax,
     codec::value::{Object, Parsed, Put, boolean, filled, is_filled, json_schema, string, token},
     codec::{schema, search},
 };
@@ -294,7 +293,7 @@ pub(super) fn write_all(
     layout: &Layout,
     object: &mut Object,
     losses: &mut Losses,
-) -> Result<(), Unsupported> {
+) {
     let Selection {
         tools,
         choice,
@@ -317,16 +316,9 @@ pub(super) fn write_all(
             .native
             .as_ref()
             .is_none_or(|native| native.origin() != ORIGIN);
-        if search && foreign && form.dialect != ChatDialect::OpenRouter {
-            let target = Target {
-                protocol: ORIGIN,
-                dialect: form.dialect,
-            };
-            if !crate::urp::compat::supports_web_search(target, form.model) {
-                return Err(unsupported("web search on this model"));
-            }
-            object.put(SEARCH, write_search(tool, losses));
-        } else if search && !foreign && !has("type") {
+        if search
+            && ((foreign && form.dialect != ChatDialect::OpenRouter) || (!foreign && !has("type")))
+        {
             object.put(SEARCH, write_search(tool, losses));
         } else if legacy {
             functions.push(write_function(tool, &form, losses));
@@ -342,20 +334,19 @@ pub(super) fn write_all(
     }
     // Without tools, the provider rejects what a client of another protocol may say about them.
     if !any && layout.is_empty() {
-        return Ok(());
+        return;
     }
     object.put_some("parallel_tool_calls", parallel);
-    let Some(choice) = choice else { return Ok(()) };
+    let Some(choice) = choice else { return };
     if layout.is_typed("function_call") {
         object.put("function_call", write_legacy_choice(choice, losses));
-        return Ok(());
+        return;
     }
     let same = |name: &str| mode_of(name).as_ref() == Some(&choice);
     match layout.token("tool_choice", same) {
         Some(name) => object.put("tool_choice", name),
         None => object.put("tool_choice", write_choice(choice, losses)),
     }
-    Ok(())
 }
 
 /// Writes one definition, also for a message that adds tools. `None` for a tool that the upstream
@@ -476,18 +467,6 @@ fn write_format(format: CustomFormat) -> Value {
     }
 }
 
-/// Whether the vendor runs a tool of this name.
-fn runs(dialect: ChatDialect, name: &str) -> bool {
-    let vendor = name.split([':', '_']).next();
-    match dialect {
-        ChatDialect::Generic => true,
-        ChatDialect::DeepSeek => vendor == Some("deepseek"),
-        ChatDialect::Vercel => vendor == Some("vercel"),
-        ChatDialect::OpenRouter => !matches!(vendor, Some("deepseek" | "vercel")),
-        ChatDialect::OpenAi => false,
-    }
-}
-
 fn write_builtin(
     tool: Tool,
     layout: Layout,
@@ -522,7 +501,7 @@ fn write_builtin(
     let mut object = Map::new();
     let native = layout
         .token("type", |name| builtin_tool(name) == kind)
-        .filter(|name| runs(dialect, name));
+        .filter(|name| dialect.runs(name));
     match native {
         Some(name) => object.put("type", name),
         None if origin == ORIGIN && dialect == ChatDialect::Generic => {
@@ -543,6 +522,9 @@ fn write_builtin(
     let mut parameters = Map::new();
     parameters.put_some("model", model);
     if let Some(search) = search {
+        if search.max_uses.is_some() {
+            losses.add(Owner::Tool, Some(origin), "search.max_uses");
+        }
         let SearchOptions {
             context_size,
             allowed_domains,
@@ -573,6 +555,9 @@ fn write_search(tool: Tool, losses: &mut Losses) -> Value {
         ..
     } = tool.spec
     {
+        if search.max_uses.is_some() {
+            losses.add(Owner::Tool, None, "search.max_uses");
+        }
         let SearchOptions {
             context_size,
             allowed_domains,

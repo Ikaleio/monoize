@@ -249,13 +249,17 @@ pub(super) fn write(
     searches: Searches,
 ) -> Object {
     let mut supports: Vec<Support> = Vec::new();
-    let mut fresh = searches.chunks;
-    fresh.retain(|(index, chunk)| find(known, *index, chunk).is_none());
+    let mut fresh = Vec::with_capacity(searches.chunks.len());
+    for chunk in searches.chunks {
+        if missing(known, &mut fresh, &chunk) {
+            fresh.push(chunk);
+        }
+    }
     for cited in cited {
         let Some(Link { chunk, support }) = write_link(cited) else {
             continue;
         };
-        if find(known, chunk.0, &chunk.1).is_none() && !fresh.contains(&chunk) {
+        if missing(known, &mut fresh, &chunk) {
             if support.is_none() {
                 fresh.push(chunk);
                 continue;
@@ -323,11 +327,47 @@ pub(super) fn write(
     metadata
 }
 
+/// Only translated web chunks (no native index) identify a source by URI. Native positions
+/// can distinguish otherwise identical chunks, and each support must keep its original index.
+fn same_uri(left: &Value, right: &Value) -> bool {
+    left.pointer("/web/uri")
+        .is_some_and(|uri| Some(uri) == right.pointer("/web/uri"))
+}
+
+fn missing(
+    known: &[Value],
+    fresh: &mut [(Option<usize>, Value)],
+    chunk: &(Option<usize>, Value),
+) -> bool {
+    if find(known, chunk.0, &chunk.1).is_some() {
+        return false;
+    }
+    if chunk.0.is_some() {
+        return !fresh.contains(chunk);
+    }
+    let Some((_, held)) = fresh
+        .iter_mut()
+        .find(|(index, value)| index.is_none() && same_uri(value, &chunk.1))
+    else {
+        return true;
+    };
+    if held.pointer("/web/title").is_none()
+        && let Some(title) = chunk.1.pointer("/web/title")
+    {
+        held["web"]["title"] = title.clone();
+    }
+    false
+}
+
 /// The number of a chunk that the client has.
 fn find(known: &[Value], index: Option<usize>, chunk: &Value) -> Option<usize> {
     let same = |index: &usize| known.get(*index) == Some(chunk);
     let named = index.filter(same);
-    named.or_else(|| known.iter().position(|known| known == chunk))
+    named.or_else(|| {
+        known
+            .iter()
+            .position(|known| known == chunk || (index.is_none() && same_uri(known, chunk)))
+    })
 }
 
 /// One chunk and its support. `None` for a native link that lost its range, for example because a

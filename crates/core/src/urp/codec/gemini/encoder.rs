@@ -172,6 +172,8 @@ pub struct StreamEncoder {
     bytes: usize,
     /// The sources that the client has.
     chunks: Vec<Value>,
+    /// A later citation can supply the title of a translated source. Text goes out immediately.
+    untitled: Vec<(Option<usize>, Value)>,
     /// Totals that wait for the last frame.
     usage: Option<Usage>,
     /// The client knows how the answer ended.
@@ -188,6 +190,7 @@ impl StreamEncoder {
             parts: 0,
             bytes: 0,
             chunks: Vec::new(),
+            untitled: Vec::new(),
             usage: None,
             finished: false,
         }
@@ -300,6 +303,11 @@ impl StreamEncoder {
             return Ok(());
         };
         if batch.searches.take(&mut node.kind) {
+            let missing = |(index, chunk): &mut (Option<usize>, Value)| {
+                index.is_none() && chunk.pointer("/web/title").is_none()
+            };
+            self.untitled
+                .extend(batch.searches.chunks.extract_if(.., missing));
             return Ok(());
         }
         let native = node.layout(ORIGIN).is_some();
@@ -392,6 +400,7 @@ impl StreamEncoder {
                     self.start(index, entry.node.clone(), batch);
                     self.end(index, entry.node, batch).map_err(refused)?;
                 }
+                batch.searches.chunks.append(&mut self.untitled);
                 batch.end = Some(end);
             }
             EventKind::Error { error } => return Err(error),

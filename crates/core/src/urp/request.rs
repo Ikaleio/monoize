@@ -513,6 +513,9 @@ pub struct ClientSearch {
 /// Where a search tool looks, and how much it brings back.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SearchOptions {
+    /// The maximum number of searches this tool may run in a turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_uses: Option<u64>,
     /// False permits only cached results, never a live request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_web_access: Option<bool>,

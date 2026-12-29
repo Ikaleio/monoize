@@ -2,8 +2,8 @@
 
 use super::request::Refused;
 use crate::urp::{
-    AllowedMode, BuiltinTool, ChatDialect, ConfigUpdate, Kind, Losses, Owner, Protocol, Request,
-    Target, Tool, ToolChange, ToolChoice, ToolEntry, ToolRef, ToolSpec,
+    BuiltinTool, ChatDialect, ConfigUpdate, Kind, Losses, Owner, Protocol, Request, Target, Tool,
+    ToolChange, ToolChoice, ToolEntry, ToolRef, ToolSpec,
 };
 use serde::{Deserialize, Serialize};
 
@@ -191,10 +191,47 @@ pub(crate) fn is_search(tool: &Tool) -> bool {
     )
 }
 
-fn needs_search(request: &Request) -> bool {
+#[derive(Default)]
+struct Searches<'a> {
+    declarations: Vec<&'a Tool>,
+    other_tools: bool,
+}
+
+impl<'a> Searches<'a> {
+    fn visit(&mut self, tool: &'a Tool) {
+        match &tool.spec {
+            ToolSpec::Namespace { tools } => tools.iter().for_each(|tool| self.visit(tool)),
+            _ if is_search(tool) => self.declarations.push(tool),
+            _ => self.other_tools = true,
+        }
+    }
+
+    fn of(request: &'a Request) -> Self {
+        let mut found = Self::default();
+        request.tools.iter().for_each(|tool| found.visit(tool));
+        for node in request.input.iter() {
+            let Kind::ConfigUpdate(update) = &node.kind else {
+                continue;
+            };
+            let Some(ToolChange::Replace { tools } | ToolChange::Edit { add: tools, .. }) =
+                &update.tools
+            else {
+                continue;
+            };
+            for entry in tools {
+                if let ToolEntry::Define(tool) = entry {
+                    found.visit(tool);
+                }
+            }
+        }
+        found
+    }
+}
+
+fn needs_search(request: &Request, searches: &Searches<'_>) -> bool {
     // An auxiliary search request often uses auto. Without any other tool, a plain answer
     // could then be mistaken for an actual lookup.
-    if request.tools.iter().all(is_search) {
+    if !searches.other_tools {
         return true;
     }
     let names_search = |reference: &ToolRef| {
@@ -208,10 +245,9 @@ fn needs_search(request: &Request) -> bool {
     };
     match &request.tool_choice {
         Some(ToolChoice::Tool { tool }) => names_search(tool),
-        Some(ToolChoice::Allowed {
-            mode: AllowedMode::Required,
-            tools,
-        }) => tools.iter().all(names_search),
+        Some(ToolChoice::Allowed { tools, .. }) => {
+            !tools.is_empty() && tools.iter().all(names_search)
+        }
         _ => false,
     }
 }
@@ -230,6 +266,14 @@ fn can_search(tool: &Tool, target: Target, model: &str, rules: &ProtocolToolRule
     };
     if !rules.let_through(tool, &BuiltinTool::WebSearch, *origin, target.protocol) {
         return false;
+    }
+    if target.protocol == Protocol::ChatCompletion && *origin == target.protocol {
+        let name = tool
+            .native
+            .as_ref()
+            .and_then(|native| native.layout(*origin))
+            .and_then(|layout| layout.token("type", |_| true));
+        return name.is_none_or(|name| target.dialect.runs(name));
     }
     if target.protocol == *origin || target.protocol == Protocol::Responses {
         return true;
@@ -257,31 +301,37 @@ fn unavailable() -> Refused {
 
 /// Decide once, not on the last attempt: otherwise even a cache-only tool on a request that
 /// never uses it would reverse channel priority and break affinity.
-pub(crate) fn admit_search<'a>(
+pub(crate) fn admit_search<C>(
     request: &mut Request,
-    mut candidates: impl Iterator<Item = Option<(Target, &'a str, &'a ProtocolToolRules)>>,
+    candidates: &mut Vec<C>,
+    counting: bool,
+    route: impl Fn(&C) -> Option<(Target, &str, &ProtocolToolRules)>,
 ) -> Result<(), Refused> {
-    if !request.tools.iter().any(is_search) {
+    let searches = Searches::of(request);
+    if searches.declarations.is_empty() {
         return Ok(());
     }
     // A remote gateway makes its own choice of channel.
-    if candidates.any(|candidate| {
-        candidate.is_none_or(|(target, model, rules)| {
-            request
-                .tools
+    let capable = |candidate: &C| {
+        route(candidate).is_none_or(|(target, model, rules)| {
+            searches
+                .declarations
                 .iter()
                 .all(|tool| can_search(tool, target, model, rules))
         })
-    }) {
+    };
+    if candidates.iter().any(capable) {
+        // An incompatible channel must not consume the provider's dispatch budget.
+        candidates.retain(capable);
         return Ok(());
     }
-    if needs_search(request) {
+    if !counting && needs_search(request, &searches) {
         return Err(unavailable());
     }
-    request.tools.retain(|tool| !is_search(tool));
+    retain(request, |tool, _| !is_search(tool));
     let mut losses = Losses::default();
     cleanup(request, &[BuiltinTool::WebSearch], &mut losses);
-    tracing::warn!(model = %request.model, ?losses, "no channel supports the requested web search; omitted optional tool");
+    tracing::warn!(model = %request.model, ?losses, counting, "no channel supports the requested web search; omitted tool");
     Ok(())
 }
 
@@ -294,12 +344,29 @@ pub(super) fn filter(
 ) -> Result<(), Refused> {
     let mut filter = Filter {
         target,
-        model: &request.model,
         unavailable: false,
         rules,
         gone: Vec::new(),
     };
-    filter.tools(&mut request.tools);
+    retain(request, |tool, model| filter.keeps(tool, model));
+    if filter.unavailable {
+        return Err(unavailable());
+    }
+    cleanup(request, &filter.gone, losses);
+    Ok(())
+}
+
+fn retain(request: &mut Request, mut keep: impl FnMut(&Tool, &str) -> bool) {
+    fn member(tool: &mut Tool, keep: &mut impl FnMut(&Tool) -> bool) -> bool {
+        let ToolSpec::Namespace { tools } = &mut tool.spec else {
+            return keep(tool);
+        };
+        let was_empty = tools.is_empty();
+        tools.retain_mut(|member_tool| member(member_tool, keep));
+        was_empty || !tools.is_empty()
+    }
+    let mut keep = |tool: &Tool| keep(tool, &request.model);
+    request.tools.retain_mut(|tool| member(tool, &mut keep));
     let nodes = request.input.nodes.iter_mut();
     for node in nodes.filter(|node| matches!(node.kind, Kind::ConfigUpdate(_))) {
         let Kind::ConfigUpdate(update) = &mut node.kind else {
@@ -313,15 +380,10 @@ pub(super) fn filter(
             continue;
         };
         tools.retain_mut(|entry| match entry {
-            ToolEntry::Define(tool) => filter.keeps(tool),
+            ToolEntry::Define(tool) => member(tool, &mut keep),
             ToolEntry::Enable(_) => true,
         });
     }
-    if filter.unavailable {
-        return Err(unavailable());
-    }
-    cleanup(request, &filter.gone, losses);
-    Ok(())
 }
 
 fn cleanup(request: &mut Request, gone: &[BuiltinTool], losses: &mut Losses) {
@@ -343,7 +405,11 @@ fn cleanup(request: &mut Request, gone: &[BuiltinTool], losses: &mut Losses) {
         Some(ToolChoice::Tool { tool }) if dangles(&tool) => Some(ToolChoice::Auto),
         Some(ToolChoice::Allowed { mode, mut tools }) => {
             tools.retain(|tool| !dangles(tool));
-            (!tools.is_empty()).then_some(ToolChoice::Allowed { mode, tools })
+            Some(if tools.is_empty() {
+                ToolChoice::None
+            } else {
+                ToolChoice::Allowed { mode, tools }
+            })
         }
         choice => choice,
     };
@@ -351,23 +417,13 @@ fn cleanup(request: &mut Request, gone: &[BuiltinTool], losses: &mut Losses) {
 
 struct Filter<'a> {
     target: Target,
-    model: &'a str,
     unavailable: bool,
     rules: &'a ProtocolToolRules,
     gone: Vec<BuiltinTool>,
 }
 
 impl Filter<'_> {
-    fn tools(&mut self, tools: &mut Vec<Tool>) {
-        tools.retain_mut(|tool| self.keeps(tool));
-    }
-
-    fn keeps(&mut self, tool: &mut Tool) -> bool {
-        if let ToolSpec::Namespace { tools } = &mut tool.spec {
-            let was_empty = tools.is_empty();
-            self.tools(tools);
-            return was_empty || !tools.is_empty();
-        }
+    fn keeps(&mut self, tool: &Tool, model: &str) -> bool {
         let ToolSpec::Builtin {
             tool: kind, origin, ..
         } = &tool.spec
@@ -375,7 +431,7 @@ impl Filter<'_> {
             return true;
         };
         if *kind == BuiltinTool::WebSearch {
-            self.unavailable |= !can_search(tool, self.target, self.model, self.rules);
+            self.unavailable |= !can_search(tool, self.target, model, self.rules);
             return true;
         }
         let keeps = self

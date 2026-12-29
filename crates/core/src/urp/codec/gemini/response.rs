@@ -210,8 +210,10 @@ fn read_candidate(candidate: &mut Reader) -> Transcript {
             text.logprobs = scores;
         }
     }
-    if let Some(node) = search {
-        transcript.nodes.insert(0, node.into());
+    if let Some(mut node) = search {
+        let at = super::search::position(transcript.iter());
+        node.msg = transcript.nodes.first().and_then(|part| part.msg);
+        transcript.nodes.insert(at, node.into());
     }
     transcript
 }

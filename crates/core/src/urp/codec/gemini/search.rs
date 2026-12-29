@@ -21,6 +21,13 @@ pub(super) fn read(metadata: &mut Reader) -> Option<WebSearch> {
     })
 }
 
+/// A candidate's search precedes its answer, not the thoughts that led to it.
+pub(super) fn position<'a>(nodes: impl Iterator<Item = &'a Node>) -> usize {
+    nodes
+        .take_while(|node| matches!(node.kind, Kind::Reasoning(_)))
+        .count()
+}
+
 pub(super) fn node(search: WebSearch) -> Node {
     Node::new(
         Role::Assistant,

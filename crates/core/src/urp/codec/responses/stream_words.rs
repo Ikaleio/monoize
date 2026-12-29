@@ -136,6 +136,9 @@ impl StreamEncoder {
         let Some(track) = self.nodes.get(&index) else {
             return;
         };
+        if track.is_done || self.items[track.item].done {
+            return;
+        }
         let held = match &track.node.kind {
             Kind::Text(text) => text.citations.len(),
             _ => 0,

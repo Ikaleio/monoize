@@ -12,6 +12,18 @@ pub enum ChatDialect {
 }
 
 impl ChatDialect {
+    /// Whether the dialect runs a native provider tool of this name.
+    pub(crate) fn runs(self, name: &str) -> bool {
+        let vendor = name.split([':', '_']).next();
+        match self {
+            Self::Generic => true,
+            Self::DeepSeek => vendor == Some("deepseek"),
+            Self::Vercel => vendor == Some("vercel"),
+            Self::OpenRouter => !matches!(vendor, Some("deepseek" | "vercel")),
+            Self::OpenAi => false,
+        }
+    }
+
     #[allow(
         clippy::should_implement_trait,
         reason = "Unknown channel dialects are optional, not parse errors"

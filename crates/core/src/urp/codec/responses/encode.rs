@@ -265,7 +265,7 @@ pub(super) fn write(
     if !metadata.is_empty() {
         object.put("metadata", metadata);
     }
-    let sources = !native && tools.iter().any(crate::urp::compat::is_search);
+    let sources = !native && super::search::controls(&tools, &extra, &mut object, losses);
     let tools = tools::write_all(tools, losses)?;
     let any = !tools.is_empty();
     if any {

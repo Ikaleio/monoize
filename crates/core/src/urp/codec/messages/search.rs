@@ -106,7 +106,7 @@ pub(super) fn fill_titles(nodes: &mut [Node]) {
         match &mut node.kind {
             Kind::Text(text) => following = Some(&text.citations),
             Kind::BuiltinCall(call) => {
-                if let (Some(search), Some(citations)) = (&mut call.search, following.take()) {
+                if let (Some(search), Some(citations)) = (&mut call.search, following) {
                     enrich(search, citations.iter());
                 }
             }
@@ -117,7 +117,7 @@ pub(super) fn fill_titles(nodes: &mut [Node]) {
 
 /// Wait at most for the adjacent text, only for an incomplete result list. Everything else
 /// continues streaming immediately, including searches that already have titles.
-pub(super) fn awaiting_titles(call: &mut Track, next: Option<&Track>) -> bool {
+pub(super) fn awaiting_titles(call: &mut Track, rest: &[Track]) -> bool {
     let Some(node) = call.head.as_mut() else {
         return false;
     };
@@ -132,7 +132,9 @@ pub(super) fn awaiting_titles(call: &mut Track, next: Option<&Track>) -> bool {
     if complete || !search.results.is_empty() || search.status != Some(ToolStatus::Completed) {
         return false;
     }
-    let Some(next) = next else { return true };
+    let Some(next) = rest.iter().find(|track| track.shape != Shape::BuiltinCall) else {
+        return true;
+    };
     if next.shape != Shape::Text {
         return false;
     }
@@ -165,7 +167,8 @@ pub(super) fn blocks(node: Node) -> Option<[Value; 2]> {
         .id
         .or(call_id)
         .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string());
-    let id = format!("srvtoolu_{id}");
+    // Empty or failed results carry no encrypted documents to distinguish them on replay.
+    let id = format!("srvtoolu_ws_{}", id.strip_prefix("ws_").unwrap_or(&id));
     let content = match search.status {
         Some(ToolStatus::Failed | ToolStatus::Incomplete | ToolStatus::Running) => {
             json!({"type":"web_search_tool_result_error", "error_code":"unavailable"})
@@ -191,13 +194,19 @@ pub(super) fn retain_signed(nodes: &mut Vec<Node>, losses: &mut Losses) {
             let Kind::BuiltinResult(result) = &node.kind else {
                 return None;
             };
+            let synthetic = result.sources.is_empty()
+                && result
+                    .call_id
+                    .as_deref()
+                    .is_some_and(|id| id.starts_with("srvtoolu_ws_"));
             if result.tool == BuiltinTool::WebSearch
-                && result.sources.iter().any(|source| {
-                    source
-                        .encrypted
-                        .as_ref()
-                        .is_none_or(|sealed| sealed.origin != ORIGIN)
-                })
+                && (synthetic
+                    || result.sources.iter().any(|source| {
+                        source
+                            .encrypted
+                            .as_ref()
+                            .is_none_or(|sealed| sealed.origin != ORIGIN)
+                    }))
             {
                 result.call_id.clone()
             } else {
