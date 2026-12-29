@@ -136,10 +136,12 @@ impl Call {
     }
 
     pub(super) fn codec_client(&self, attempt: &MonoizeAttempt) -> Client<'_> {
+        let wire = self.client_options(attempt);
         Client {
             envelopes: self.auth.reasoning_envelope_enabled,
             on_socket: self.turn.is_some(),
-            reasoning_content: self.client_options(attempt).reasoning_copy(),
+            reasoning_content: wire.reasoning_copy(),
+            responses_search_links: wire.responses_search_links,
             ..Client::new(&self.controls, &self.shown_model)
         }
     }

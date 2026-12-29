@@ -63,6 +63,9 @@ pub struct DownstreamWireFlatOptions {
     pub chat_think_xml_tag: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub responses_content_to_summary: Option<bool>,
+    /// Append cited links for Responses clients that do not display URL annotations.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub responses_search_links: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub assistant_images_to_markdown: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -79,6 +82,7 @@ pub struct ResolvedDownstreamWire {
     pub chat_reasoning_wire: DownstreamChatReasoningWire,
     pub chat_think_xml_tag: String,
     pub responses_content_to_summary: bool,
+    pub responses_search_links: bool,
     pub assistant_images_to_markdown: bool,
     pub extract_markdown_images: bool,
     pub assistant_image_markdown_template: Option<String>,
@@ -92,6 +96,7 @@ impl Default for ResolvedDownstreamWire {
             chat_reasoning_wire: DownstreamChatReasoningWire::Standard,
             chat_think_xml_tag: "think".to_owned(),
             responses_content_to_summary: false,
+            responses_search_links: false,
             assistant_images_to_markdown: false,
             extract_markdown_images: false,
             assistant_image_markdown_template: None,
@@ -108,6 +113,7 @@ impl DownstreamWireFlatOptions {
             chat_reasoning_wire,
             chat_think_xml_tag,
             responses_content_to_summary,
+            responses_search_links,
             assistant_images_to_markdown,
             extract_markdown_images,
             assistant_image_markdown_template,
@@ -128,6 +134,7 @@ impl DownstreamWireFlatOptions {
             &mut self.responses_content_to_summary,
             responses_content_to_summary,
         );
+        set(&mut self.responses_search_links, responses_search_links);
         set(
             &mut self.assistant_images_to_markdown,
             assistant_images_to_markdown,
@@ -188,6 +195,7 @@ impl DownstreamWireOptions {
                 .chat_think_xml_tag
                 .unwrap_or(default.chat_think_xml_tag),
             responses_content_to_summary: merged.responses_content_to_summary == Some(true),
+            responses_search_links: merged.responses_search_links == Some(true),
             assistant_images_to_markdown: merged.assistant_images_to_markdown == Some(true),
             extract_markdown_images: merged.extract_markdown_images == Some(true),
             assistant_image_markdown_template: merged.assistant_image_markdown_template,

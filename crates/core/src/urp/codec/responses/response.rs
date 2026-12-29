@@ -129,6 +129,7 @@ fn finish_reason(name: &str) -> FinishReason {
 /// What an answer has to know about the client that gets it.
 #[derive(Debug)]
 pub(super) struct Recipient {
+    pub search_links: bool,
     /// The model name that the client asked for.
     model: String,
     /// What the client continued, and whether it wanted to continue this answer. The gateway may
@@ -142,6 +143,7 @@ impl Recipient {
         let history = &client.request.history;
         Self {
             model: client.model.to_owned(),
+            search_links: client.responses_search_links,
             previous_id: history.previous_id.clone(),
             store: history.store,
         }
@@ -155,7 +157,7 @@ pub fn encode_response(
 ) -> Result<Value, Unsupported> {
     let Response {
         mut head,
-        output,
+        mut output,
         end,
     } = response;
     let layout = head
@@ -163,6 +165,12 @@ pub fn encode_response(
         .take()
         .and_then(|native| native.into_layout(ORIGIN));
     let model = std::mem::take(&mut head.model);
+    if client.responses_search_links
+        && layout.is_none()
+        && let Some(links) = super::links::block(output.iter())
+    {
+        output.nodes.push(links.into());
+    }
     let text = layout
         .as_ref()
         .is_some_and(|layout| layout.is_typed("output_text"))

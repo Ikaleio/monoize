@@ -16,9 +16,15 @@ impl StreamEncoder {
     pub(super) fn finish(
         &mut self,
         messages: Vec<Message>,
-        output: Vec<StreamedNode>,
+        mut output: Vec<StreamedNode>,
         mut end: End,
     ) -> Result<(), Unsupported> {
+        if self.recipient.search_links
+            && self.whole.is_none()
+            && let Some(node) = super::links::block(output.iter().map(|entry| &entry.node))
+        {
+            output.push(StreamedNode { index: None, node });
+        }
         let status = item_status(&end.status);
         let mut placed = Vec::with_capacity(output.len());
         let mut fresh = self.next_node;

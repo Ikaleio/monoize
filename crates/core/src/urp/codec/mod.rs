@@ -72,6 +72,8 @@ pub struct Client<'a> {
     /// Whether a Chat answer repeats its reasoning in `reasoning_content`. No other protocol reads
     /// it.
     pub reasoning_content: ReasoningCopy,
+    /// Whether to show citations of a translated search as Markdown links in Responses.
+    pub responses_search_links: bool,
     /// Whether state of another protocol goes to the client in an envelope that names its issuer. A
     /// key can turn that off, and then gets the bare state.
     pub envelopes: bool,
@@ -87,6 +89,7 @@ impl<'a> Client<'a> {
             model,
             request_id: None,
             reasoning_content: ReasoningCopy::No,
+            responses_search_links: false,
             envelopes: true,
             on_socket: false,
         }
