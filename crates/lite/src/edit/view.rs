@@ -23,6 +23,8 @@ pub(crate) struct View {
     pub profiles: Vec<Profile>,
     pub providers: Vec<MonoizeProvider>,
     pub settings: Settings,
+    pub keys: Arc<crate::auth::keys::Keys>,
+    pub secrets: Arc<crate::secrets::Secrets>,
     pub access: Option<Arc<Access>>,
     pub gateway: Option<monoize_core::gateway::Gateway>,
     pub proxy: Option<String>,
@@ -39,6 +41,7 @@ impl View {
     }
 
     pub fn versions(&mut self, previous: &Self) {
+        self.keys.inherit_usage(&previous.keys);
         let next = previous
             .providers
             .iter()
@@ -157,6 +160,8 @@ impl Prepared {
                 profiles: Vec::new(),
                 providers: Vec::new(),
                 settings: Settings::default(),
+                keys: Arc::default(),
+                secrets: Arc::default(),
                 access: None,
                 gateway: None,
                 proxy: None,
@@ -206,6 +211,8 @@ impl Prepared {
             }
         }
         view.settings = Settings::new(&snapshot.runtime_config, allowlist);
+        view.keys = snapshot.inbound.keys.clone();
+        view.secrets = snapshot.secrets.clone();
         self.snapshot = Some(snapshot);
         // Only the selected routes need a usable environment. Project the
         // literal input for editing, including unselected providers.

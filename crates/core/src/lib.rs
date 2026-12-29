@@ -1,5 +1,6 @@
 //! Protocol conversion, routing and serving shared by gateway hosts.
 
+pub mod api_keys;
 pub mod auth;
 pub mod balance_compat;
 pub mod bounded_response;

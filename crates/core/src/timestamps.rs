@@ -1,4 +1,12 @@
-use jiff::{Timestamp, tz::Offset};
+use jiff::{SignedDuration, Timestamp, tz::Offset};
+
+/// Interpret expiry days as 24-hour periods, independent of civil time changes.
+pub fn expires_after_days(at: Timestamp, days: i64) -> Result<Timestamp, String> {
+    days.checked_mul(86_400)
+        .and_then(|s| at.checked_add(SignedDuration::from_secs(s)).ok())
+        .ok_or_else(|| "expiry timestamp out of range".to_owned())
+}
+
 /// Parse an RFC 3339 instant. Jiff's general Temporal parser also accepts
 /// compact dates, missing seconds and trailing timezone annotations.
 pub fn parse(value: &str) -> Result<Timestamp, String> {

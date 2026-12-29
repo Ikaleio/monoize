@@ -37,10 +37,10 @@ impl Control {
         &self,
         change: impl FnOnce(&mut DocumentMut, &View) -> Result<(), Error> + Send + 'static,
     ) -> Result<Arc<View>, Error> {
-        self.save_providers(move |doc, v| change(doc, v).map(|()| edit::Expected::Other))
+        self.save_checked(move |doc, v| change(doc, v).map(|()| edit::Expected::Other))
             .await
     }
-    pub async fn save_providers(
+    pub async fn save_checked(
         &self,
         change: impl FnOnce(&mut DocumentMut, &View) -> Result<edit::Expected, Error> + Send + 'static,
     ) -> Result<Arc<View>, Error> {

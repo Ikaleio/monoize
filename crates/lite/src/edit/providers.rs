@@ -26,6 +26,7 @@ fn checked<'a>(
 
 pub(crate) enum Expected {
     Other,
+    Keys(keys::Requested),
     Provider(Box<MonoizeProvider>),
     Removed(String),
     Order(Vec<String>),
@@ -41,6 +42,7 @@ impl Expected {
         let mut expected: Vec<_> = old.providers.iter().collect();
         match &self {
             Self::Other => return Ok(()),
+            Self::Keys(keys) => return keys.verify(&next.keys),
             Self::Provider(p) => {
                 if let Some(slot) = expected.iter_mut().find(|v| v.id == p.id) {
                     *slot = p;

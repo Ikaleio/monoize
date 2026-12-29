@@ -101,6 +101,9 @@ fn matches(query: &RequestLogsQuery) -> impl Fn(&RequestLogRow) -> bool + '_ {
             .as_deref()
             .map(str::trim)
             .is_none_or(|s| s.is_empty() || s == row.status)
+            && query.api_key_id.as_deref().map(str::trim).is_none_or(|id| {
+                id.is_empty() || row.api_key.as_ref().and_then(|k| k.id.as_deref()) == Some(id)
+            })
             && query
                 .channel_id
                 .as_deref()

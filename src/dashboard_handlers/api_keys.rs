@@ -1,77 +1,22 @@
 use crate::app::AppState;
 use crate::dashboard_handlers::session_helpers::{get_current_user, require_admin};
 use crate::users::currency::{format_nano_to_usd, parse_nano_usd};
-use crate::users::{
-    ApiKey, ApiKeyGroupRoutingMode, BalanceMutationError, CreateApiKeyInput,
-    CreateApiKeyWithLimitError, UpdateApiKeyInput,
-};
+use crate::users::{ApiKey, BalanceMutationError, CreateApiKeyWithLimitError};
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
-use monoize_core::capture::{RequestCaptureMode, RequestCaptureRetention};
-use monoize_core::error::{AppError, AppResult};
-use monoize_core::exact_decimal::Multiplier;
-use monoize_core::media::MediaPolicy;
-use monoize_core::monoize_routing::ResponsesWsMode;
-use monoize_core::monoize_routing::redirects::ModelRedirectRule;
-use monoize_core::transforms::TransformRuleConfig;
-use monoize_core::urp::{
-    capabilities::ScopedCapabilityOverride, compat::wire::DownstreamWireOptions,
+pub use monoize_core::api_keys::{
+    ApiKeyCreatedResponse, ApiKeyResponse, BatchDeleteApiKeysRequest, CreateApiKeyRequest,
+    UpdateApiKeyRequest,
 };
-use serde::{Deserialize, Serialize};
+use monoize_core::error::{AppError, AppResult};
+use serde::Deserialize;
 use serde_json::json;
 
 pub(super) fn nano_balance_fields(nano_str: &str) -> Result<(String, String), String> {
     let nano = parse_nano_usd(nano_str)?;
     Ok((nano_str.to_string(), format_nano_to_usd(nano)))
-}
-
-pub type CreateApiKeyRequest = CreateApiKeyInput;
-
-#[derive(Debug, Serialize)]
-pub struct ApiKeyCreatedResponse {
-    pub id: String,
-    pub name: String,
-    pub key: String,
-    pub key_prefix: String,
-    pub created_at: String,
-    pub expires_at: Option<String>,
-    pub sub_account_enabled: bool,
-    pub sub_account_balance_nano_usd: String,
-    pub sub_account_balance_usd: String,
-    pub model_limits: Vec<String>,
-    pub ip_whitelist: Vec<String>,
-    pub group_routing_mode: ApiKeyGroupRoutingMode,
-    pub group_ids: Vec<String>,
-    pub max_multiplier: Option<Multiplier>,
-    pub transforms: Vec<TransformRuleConfig>,
-    #[serde(default)]
-    pub media_policy: MediaPolicy,
-    #[serde(default)]
-    pub downstream_wire: DownstreamWireOptions,
-    #[serde(default)]
-    pub capability_overrides: Vec<ScopedCapabilityOverride>,
-    pub model_redirects: Vec<ModelRedirectRule>,
-    pub reasoning_envelope_enabled: bool,
-    pub request_capture_mode: RequestCaptureMode,
-    pub request_capture_retention: RequestCaptureRetention,
-    pub responses_ws_mode: ResponsesWsMode,
-}
-
-#[derive(Debug, Serialize)]
-pub struct ApiKeyResponse {
-    #[serde(flatten)]
-    pub key_data: ApiKeyCreatedResponse,
-    pub last_used_at: Option<String>,
-    pub enabled: bool,
-}
-
-pub type UpdateApiKeyRequest = UpdateApiKeyInput;
-
-#[derive(Debug, Deserialize)]
-pub struct BatchDeleteApiKeysRequest {
-    pub ids: Vec<String>,
 }
 
 fn api_key_created_response(k: ApiKey, key: String) -> Result<ApiKeyCreatedResponse, String> {
@@ -111,6 +56,7 @@ fn api_key_response(k: ApiKey) -> Result<ApiKeyResponse, String> {
         key_data: api_key_created_response(k, key)?,
         last_used_at,
         enabled,
+        key_env: None,
     })
 }
 
@@ -178,14 +124,7 @@ pub async fn create_api_key(
 ) -> AppResult<impl IntoResponse> {
     let user = get_current_user(&headers, &state).await?;
 
-    if input.expires_in_days.is_some_and(|days| days < 1) {
-        return Err(AppError::new(
-            StatusCode::BAD_REQUEST,
-            "invalid_request",
-            "expires_in_days must be an integer >= 1",
-        )
-        .with_param("expires_in_days"));
-    }
+    input.validate_expiry()?;
 
     let db = state.full_db();
     let user_store = &db.user_store;
@@ -291,16 +230,7 @@ pub async fn batch_delete_api_keys(
 ) -> AppResult<impl IntoResponse> {
     let user = get_current_user(&headers, &state).await?;
 
-    if body.ids.len() > crate::users::UserStore::api_key_batch_delete_max_ids() {
-        return Err(AppError::new(
-            StatusCode::BAD_REQUEST,
-            "invalid_request",
-            format!(
-                "batch delete accepts at most {} ids",
-                crate::users::UserStore::api_key_batch_delete_max_ids()
-            ),
-        ));
-    }
+    body.validate()?;
 
     let user_store = &state.full_db().user_store;
 

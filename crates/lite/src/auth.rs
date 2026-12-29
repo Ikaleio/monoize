@@ -1,16 +1,11 @@
-use super::config::{credential, expand_env};
-use super::profiles::{deserialize_redirects, prepare_policy};
+pub(crate) mod keys;
+use super::config::expand_env;
+use keys::{KeyConfig, Keys};
 use monoize_core::auth::AuthResult;
 use monoize_core::error::{AppError, AppResult};
 use monoize_core::handlers::gemini::{QueryKey, strip_query_key};
-use monoize_core::media::MediaPolicy;
-use monoize_core::monoize_routing::MonoizeProvider;
-use monoize_core::monoize_routing::ResponsesWsMode;
-use monoize_core::monoize_routing::redirects::{ModelRedirectRule, compile_model_redirects};
-use monoize_core::transforms::TransformRuleConfig;
-use monoize_core::urp::{
-    capabilities::ScopedCapabilityOverride, compat::wire::DownstreamWireOptions,
-};
+use monoize_core::monoize_routing::{MonoizeProvider, ResponsesWsMode};
+use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{OriginalUri, Request};
@@ -31,25 +26,9 @@ pub(super) struct LiteInboundConfig {
     reasoning_envelope: Option<bool>,
     responses_ws_mode: ResponsesWsMode,
     api_keys: Vec<String>,
-    keys: Vec<LiteInboundKeyConfig>,
+    keys: Vec<KeyConfig>,
+    require_key: Option<bool>,
     gate: Option<LiteGateConfig>,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct LiteInboundKeyConfig {
-    key: Option<String>,
-    key_env: Option<String>,
-    name: Option<String>,
-    #[serde(deserialize_with = "deserialize_redirects")]
-    redirects: Vec<ModelRedirectRule>,
-    allowed_models: Vec<String>,
-    ip_whitelist: Vec<String>,
-    media_policy: MediaPolicy,
-    downstream_wire: DownstreamWireOptions,
-    transforms: Vec<TransformRuleConfig>,
-    reasoning_envelope: Option<bool>,
-    responses_ws_mode: Option<ResponsesWsMode>,
 }
 
 #[derive(Deserialize)]
@@ -72,7 +51,7 @@ pub struct CompiledLiteInbound {
     pub(super) client_key: Result<Option<String>, String>,
     path_prefix: Option<String>,
     gate: Option<Gate>,
-    keys: Vec<AuthResult>,
+    pub(crate) keys: Arc<Keys>,
     local: AuthResult,
     forward_client_key: bool,
     require_client_key: bool,
@@ -80,7 +59,7 @@ pub struct CompiledLiteInbound {
 
 impl LiteInboundConfig {
     pub fn compile(
-        self,
+        mut self,
         bind: IpAddr,
         providers: &[MonoizeProvider],
     ) -> Result<CompiledLiteInbound, String> {
@@ -97,15 +76,19 @@ impl LiteInboundConfig {
         if !providers.is_empty() && !forward_client_key && !has_fixed_channel {
             return Err("at least one channel must have positive weight".into());
         }
-        if forward_client_key && (!self.api_keys.is_empty() || !self.keys.is_empty()) {
+        let has_keys = !self.api_keys.is_empty() || !self.keys.is_empty();
+        if self.require_key == Some(false) && !bind.is_loopback() && has_keys {
+            return Err("inbound.require_key may only be disabled on a loopback listener".into());
+        }
+        if forward_client_key && (has_keys || self.require_key == Some(true)) {
             return Err(
                 "forward_client_key upstreams cannot be combined with inbound.api_keys or inbound.keys; use [inbound.gate] instead"
                     .into(),
             );
         }
         if self.gate.is_none()
-            && self.api_keys.is_empty()
-            && self.keys.is_empty()
+            && !has_keys
+            && self.require_key != Some(true)
             && has_fixed_channel
             && !bind.is_loopback()
             && !self.allow_public_no_auth
@@ -116,37 +99,23 @@ impl LiteInboundConfig {
             );
         }
         let mut secrets = Vec::new();
-        let gate = self.gate.map(|g| g.compile(&mut secrets)).transpose()?;
+        let gate = self
+            .gate
+            .take()
+            .map(|g| g.compile(&mut secrets))
+            .transpose()?;
         let first_key = secrets.len();
-        let path_prefix = self.path_prefix.map(normalize_prefix).transpose()?;
+        let path_prefix = self.path_prefix.take().map(normalize_prefix).transpose()?;
         let stealth = self
             .stealth
             .unwrap_or(gate.is_some() || path_prefix.is_some());
         let reasoning = self.reasoning_envelope.unwrap_or(true);
-        let local =
-            LiteInboundKeyConfig::default().compile(None, reasoning, self.responses_ws_mode)?;
-        let shorthand = self.api_keys.into_iter().map(|key| LiteInboundKeyConfig {
-            key: Some(key),
-            ..Default::default()
-        });
-        let mut keys = Vec::with_capacity(self.keys.len() + shorthand.len());
-        for mut config in shorthand.chain(self.keys) {
-            let key = credential(config.key.take(), config.key_env.take())?
-                .filter(|key| !key.trim().is_empty())
-                .ok_or("each inbound key requires a non-empty key or key_env")?;
-            let id = digest("monoize-lite-key:", &key);
-            if keys
-                .iter()
-                .any(|auth: &AuthResult| auth.api_key_id.as_ref() == Some(&id))
-            {
-                return Err("duplicate inbound key".into());
-            }
-            keys.push(config.compile(Some(id), reasoning, self.responses_ws_mode)?);
-            secrets.push(key);
-        }
+        let local = KeyConfig::default().compile(None, reasoning, self.responses_ws_mode)?;
+        let keys = Arc::new(Keys::compile(self, &mut secrets)?);
         let first = secrets.get(first_key);
         let client_key = match &gate {
             _ if !has_fixed_channel => Err("This upstream requires the client's own API key. Configure a fixed upstream key first.".into()),
+            _ if keys.required() && first.is_none() => Err("Create an API key before connecting a client.".into()),
             Some(g) if !g.allow_key_prefix => Err("The gateway requires a separate authentication header. Enable inbound.gate.allow_key_prefix to connect a client.".into()),
             Some(_) => Ok(Some(format!("{}:{}", secrets[0], first.map_or("monoize", String::as_str)))),
             None => Ok(first.cloned()),
@@ -161,70 +130,6 @@ impl LiteInboundConfig {
             local,
             forward_client_key,
             require_client_key: !has_fixed_channel,
-        })
-    }
-}
-
-impl LiteInboundKeyConfig {
-    fn compile(
-        mut self,
-        id: Option<String>,
-        reasoning: bool,
-        ws_mode: ResponsesWsMode,
-    ) -> Result<AuthResult, String> {
-        for entry in &self.ip_whitelist {
-            if entry.parse::<IpAddr>().is_err() && entry.parse::<ipnet::IpNet>().is_err() {
-                return Err(format!("invalid ip_whitelist entry '{entry}'"));
-            }
-        }
-        let mut disallowed_caps: Vec<ScopedCapabilityOverride> = Vec::new();
-        prepare_policy(
-            &mut self.transforms,
-            &mut self.media_policy,
-            &mut self.downstream_wire,
-            &mut disallowed_caps,
-        )?;
-        if !disallowed_caps.is_empty() {
-            return Err("upstream capability transforms are not allowed on inbound keys".into());
-        }
-        let has_input_media = self.media_policy.compress_input.is_some()
-            || self.media_policy.resolve_input_urls.is_some()
-            || self
-                .media_policy
-                .model_overrides
-                .iter()
-                .any(|o| o.compress_input.is_some() || o.resolve_input_urls.is_some());
-        if has_input_media {
-            return Err(
-                "input media policies (compress_input, resolve_input_urls) are not allowed on inbound keys"
-                    .into(),
-            );
-        }
-        Ok(AuthResult {
-            tenant_id: id
-                .as_ref()
-                .map_or_else(|| "lite:local".into(), |id| format!("lite:key:{id}")),
-            api_key_id: id,
-            api_key_name: self.name,
-            user_id: None,
-            username: None,
-            internal_source: None,
-            client_session_ids: Vec::new(),
-            max_multiplier: None,
-            effective_groups: None,
-            model_limits: self.allowed_models,
-            plan_model_limits: Vec::new(),
-            ip_whitelist: self.ip_whitelist,
-            sub_account_enabled: false,
-            model_redirects: compile_model_redirects(&self.redirects)?,
-            transforms: self.transforms,
-            media_policy: self.media_policy,
-            downstream_wire: self.downstream_wire,
-            reasoning_envelope_enabled: self.reasoning_envelope.unwrap_or(reasoning),
-            responses_ws_mode: self.responses_ws_mode.unwrap_or(ws_mode),
-            request_capture_mode: Default::default(),
-            request_capture_retention: Default::default(),
-            passthrough_api_key: None,
         })
     }
 }
@@ -322,6 +227,14 @@ fn gate_digest(bytes: &[u8]) -> [u8; 32] {
     Sha256::new()
         .chain_update(b"monoize-lite-gate:")
         .chain_update(bytes)
+        .finalize()
+        .into()
+}
+
+fn key_digest(key: &str) -> [u8; 32] {
+    Sha256::new()
+        .chain_update(b"monoize-lite-key:")
+        .chain_update(key)
         .finalize()
         .into()
 }
@@ -451,9 +364,32 @@ fn browser_allowed(request: &Request) -> bool {
     true
 }
 
+fn caller_key<'a>(
+    headers: &'a HeaderMap,
+    gemini_key: Option<&'a str>,
+) -> AppResult<Option<&'a str>> {
+    if let Some(value) = headers.get(AUTHORIZATION) {
+        return value
+            .to_str()
+            .ok()
+            .and_then(bearer)
+            .filter(|key| !key.is_empty())
+            .map(Some)
+            .ok_or_else(|| {
+                AppError::new(StatusCode::UNAUTHORIZED, "unauthorized", "invalid auth")
+            });
+    }
+    Ok(["x-api-key", "x-goog-api-key"]
+        .into_iter()
+        .filter_map(|name| headers.get(name)?.to_str().ok())
+        .chain(gemini_key)
+        .map(str::trim)
+        .find(|key| !key.is_empty()))
+}
+
 impl CompiledLiteInbound {
     pub(super) fn client_auth(&self) -> &AuthResult {
-        self.keys.first().unwrap_or(&self.local)
+        self.keys.rows.first().map_or(&self.local, |k| &k.auth)
     }
 
     pub fn path_prefix(&self) -> Option<&str> {
@@ -470,8 +406,8 @@ impl CompiledLiteInbound {
             };
             badges.push(mode);
         }
-        if !self.keys.is_empty() {
-            badges.push(format!("keys:{}", self.keys.len()));
+        if !self.keys.rows.is_empty() || self.keys.required() {
+            badges.push(format!("keys:{}", self.keys.rows.len()));
         } else if self.forward_client_key {
             badges.push(String::from("passthrough"));
         } else if self.gate.is_none() {
@@ -484,7 +420,7 @@ impl CompiledLiteInbound {
     }
 
     pub(super) fn check_ingress(&self, request: &mut Request) -> Result<(), Box<Response>> {
-        if self.gate.is_none() && self.keys.is_empty() && !browser_allowed(request) {
+        if self.gate.is_none() && !self.keys.required() && !browser_allowed(request) {
             let status = if self.stealth {
                 StatusCode::NOT_FOUND
             } else {
@@ -532,46 +468,30 @@ impl CompiledLiteInbound {
         headers: &HeaderMap,
         gemini_key: Option<&str>,
     ) -> AppResult<AuthResult> {
-        let invalid = || AppError::new(StatusCode::UNAUTHORIZED, "unauthorized", "invalid API key");
-        let key = if let Some(value) = headers.get(AUTHORIZATION) {
-            Some(
-                value
-                    .to_str()
-                    .ok()
-                    .and_then(bearer)
-                    .filter(|key| !key.is_empty())
-                    .ok_or_else(invalid)?,
-            )
-        } else {
-            ["x-api-key", "x-goog-api-key"]
-                .into_iter()
-                .filter_map(|name| headers.get(name)?.to_str().ok())
-                .map(str::trim)
-                .find(|key| !key.is_empty())
-                .or_else(|| gemini_key.map(str::trim).filter(|key| !key.is_empty()))
-        };
-        let mut auth = if !self.keys.is_empty() {
-            let id = digest("monoize-lite-key:", key.ok_or_else(invalid)?);
-            let mut matched = None;
-            for entry in &self.keys {
-                let expected = entry.api_key_id.as_deref().expect("compiled key ID");
-                if matches_secret(id.as_bytes(), expected.as_bytes()) {
-                    matched = Some(entry);
-                }
+        let unauthorized =
+            |message| AppError::new(StatusCode::UNAUTHORIZED, "unauthorized", message);
+        let key = caller_key(headers, gemini_key)?;
+        if let Some(raw) = key {
+            // Open gateways without keys accept dummy tokens required by some SDKs.
+            if !self.keys.rows.is_empty() || self.keys.required() {
+                return self
+                    .keys
+                    .lookup
+                    .get(&key_digest(raw))
+                    .and_then(|&i| self.keys.rows[i].authenticate())
+                    .ok_or_else(|| unauthorized("invalid token"));
             }
-            matched.ok_or_else(invalid)?.clone()
-        } else {
-            if self.require_client_key && key.is_none() {
-                return Err(AppError::new(
-                    StatusCode::UNAUTHORIZED,
-                    "missing_upstream_api_key",
-                    "missing upstream API key",
-                ));
-            }
-            self.local.clone()
-        };
+        } else if self.keys.required() {
+            return Err(unauthorized("missing auth"));
+        } else if self.require_client_key {
+            return Err(AppError::new(
+                StatusCode::UNAUTHORIZED,
+                "missing_upstream_api_key",
+                "missing upstream API key",
+            ));
+        }
+        let mut auth = self.local.clone();
         if self.forward_client_key
-            && self.keys.is_empty()
             && let Some(raw) = key
         {
             let id = digest("monoize-lite-pt:", raw);

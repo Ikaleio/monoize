@@ -1,4 +1,5 @@
 mod channels;
+pub(crate) mod keys;
 mod providers;
 mod requested;
 mod settings;

@@ -11,6 +11,7 @@ use argon2::{
     password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString, rand_core::OsRng},
 };
 use jiff::Timestamp;
+use monoize_core::api_keys::{canonicalize_ip_whitelist, validate_api_key_policies};
 use monoize_core::capture::{RequestCaptureMode, RequestCaptureRetention};
 use monoize_core::exact_decimal::Multiplier;
 use monoize_core::media::MediaPolicy;
@@ -26,7 +27,6 @@ use sea_orm::{ConnectionTrait, DatabaseTransaction, QueryResult, TransactionTrai
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::IpAddr;
 use std::sync::Arc;
 
 const MAX_FORWARDING_API_KEY_BYTES: usize = 512;
@@ -96,25 +96,6 @@ fn session_cleanup_interval() -> std::time::Duration {
     )
 }
 
-fn canonicalize_ip_whitelist(entries: &[String]) -> Result<Vec<String>, String> {
-    let mut canonical = BTreeSet::new();
-    for entry in entries {
-        let value = entry.trim();
-        if value.is_empty() {
-            return Err("ip_whitelist entries must not be empty".to_string());
-        }
-        let normalized = if let Ok(ip) = value.parse::<IpAddr>() {
-            ip.to_string()
-        } else if let Ok(network) = value.parse::<ipnet::IpNet>() {
-            network.to_string()
-        } else {
-            return Err(format!("invalid ip_whitelist entry: {value}"));
-        };
-        canonical.insert(normalized);
-    }
-    Ok(canonical.into_iter().collect())
-}
-
 const ALLOWED_API_KEY_REQUEST_TRANSFORMS: &[&str] = &[
     "prompt_inject_system",
     "image_enable_openai_generation_tool",
@@ -136,21 +117,6 @@ pub(crate) fn sanitize_api_key_policies(
 ) {
     media.clear_input();
     caps.clear();
-}
-
-fn validate_api_key_policies(
-    media: Option<&MediaPolicy>,
-    caps: &[ScopedCapabilityOverride],
-) -> Result<(), String> {
-    if !caps.is_empty() {
-        return Err("upstream capability overrides are not allowed on API keys".into());
-    }
-    if media.is_some_and(MediaPolicy::has_input_rules) {
-        return Err(
-            "input media policies are only configurable on global settings or providers".into(),
-        );
-    }
-    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -285,12 +251,6 @@ fn decode_request_capture_retention(row: &QueryResult) -> Result<RequestCaptureR
         Some(value) => Err(format!(
             "invalid persisted request_capture_retention: unsupported value {value:?}"
         )),
-    }
-}
-
-impl UserStore {
-    pub fn api_key_batch_delete_max_ids() -> usize {
-        api_key_batch_delete_max_ids()
     }
 }
 

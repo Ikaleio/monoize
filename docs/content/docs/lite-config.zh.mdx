@@ -202,7 +202,8 @@ forwarding = { allowed = ["provider"], blocked = ["metadata"] }
 
 | 字段 | 类型 | 默认值 | 作用 |
 | --- | --- | --- | --- |
-| `api_keys` | 字符串数组 | `[]` | 入口密钥 |
+| `api_keys` | 字符串数组 | `[]` | 不需要单独设置时用这个简写 |
+| `require_key` | 布尔 | 有密钥时为 `true` | 每次请求都要带有效的密钥 |
 | `keys` | 表数组 | `[]` | 带单独设置的入口密钥，字段见后面的表 |
 | `gate` | 表 | — | 门禁，字段见后面的表 |
 | `path_prefix` | 字符串 | — | 所有接口前面加的路径 |
@@ -211,13 +212,22 @@ forwarding = { allowed = ["provider"], blocked = ["metadata"] }
 | `reasoning_envelope` | 布尔 | `true` | 给加密推理附上来源模型，换了模型时丢掉对不上的部分 |
 | `responses_ws_mode` | 字符串 | `"auto"` | `force_named` 只走 `named_streams = "preserve"` 的线路，影响 WebSocket 请求 |
 
+只监听本机时，设成 `require_key = false` 可以让客户端不带密钥访问。只要配置了密钥，客户端带来的密钥就必须有效，也要遵守这把密钥的限制。没有配置任何密钥时，Lite 接受客户端要求填写的占位密钥。设为 `true` 却没有任何密钥时，所有客户端都无法访问。
+
+原本本机免密访问时，从控制台添加第一把密钥会自动写入 `require_key = false`。手动往文件里加第一把密钥则默认开始鉴权，除非你自己写了 `false`。
+
+简写的密钥在控制台里没有名字，修改后会转成 `[[inbound.keys]]`。从环境变量读取的密钥只显示变量名，不显示密钥值。最后使用时间只记在内存里。
+
 `[[inbound.keys]]`：
 
 | 字段 | 类型 | 默认值 | 作用 |
 | --- | --- | --- | --- |
 | `key` | 字符串 | — | 密钥，和 `key_env` 必须写一个 |
 | `key_env` | 字符串 | — | 存放密钥的环境变量名 |
-| `name` | 字符串 | — | 备注名 |
+| `name` | 字符串 | — | 请求日志里显示的名字 |
+| `enabled` | 布尔 | `true` | 设为 `false` 暂停使用这把密钥，不用删除 |
+| `created_at` | 字符串 | — | 控制台写入的创建时间，格式为 RFC 3339 |
+| `expires_at` | 字符串 | 不过期 | 密钥有效的最后时刻，例如 `"2030-01-01T00:00:00Z"` |
 | `allowed_models` | 字符串数组 | 不限 | 能用的模型，按改名后的名字比较，不支持通配符 |
 | `ip_whitelist` | 字符串数组 | 不限 | 允许的 IP 或网段 |
 | `redirects` | 表或表数组 | `[]` | 改名规则，先于全局规则，写法见 [redirects](#redirects) |

@@ -202,7 +202,8 @@ forwarding = { allowed = ["provider"], blocked = ["metadata"] }
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
-| `api_keys` | array of strings | `[]` | Inbound keys |
+| `api_keys` | array of strings | `[]` | Short form for keys without settings |
+| `require_key` | boolean | `true` if any keys are configured | Require a valid key on each request |
 | `keys` | array of tables | `[]` | Inbound keys with their own settings, fields listed below |
 | `gate` | table | — | Gate in front of the API, fields listed below |
 | `path_prefix` | string | — | Path added in front of every endpoint |
@@ -211,13 +212,22 @@ forwarding = { allowed = ["provider"], blocked = ["metadata"] }
 | `reasoning_envelope` | boolean | `true` | Label encrypted reasoning with the model it came from, and drop what doesn't match after a model change |
 | `responses_ws_mode` | string | `"auto"` | Route choice for WebSocket requests. `force_named` uses only routes with `named_streams = "preserve"` |
 
+On a loopback address, set `require_key = false` to let clients connect without a key. If any keys are configured, a client that sends one must send a valid key and its limits apply. With no keys, Lite accepts placeholder tokens from clients that require one. With `require_key = true` and no keys, no client can connect.
+
+The console writes `require_key = false` when you add the first key to an open local gateway. Adding the first key by hand makes it required unless you set `false` yourself.
+
+The console lists short keys without a name. Changing one moves it to `[[inbound.keys]]`. For keys read from the environment, the console shows the variable name instead of the secret. The last use time lives in memory only.
+
 `[[inbound.keys]]`:
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
 | `key` | string | — | The key itself. Set either this or `key_env` |
 | `key_env` | string | — | Environment variable that holds the key |
-| `name` | string | — | Label for your own reference |
+| `name` | string | — | Label shown in request logs |
+| `enabled` | boolean | `true` | Set to `false` to stop accepting this key without deleting it |
+| `created_at` | string | — | Creation time in RFC 3339, written by the console |
+| `expires_at` | string | no expiry | Last instant the key is valid, e.g. `"2030-01-01T00:00:00Z"` |
 | `allowed_models` | array of strings | no limit | Models the key can use, compared after renaming. No wildcards |
 | `ip_whitelist` | array of strings | no limit | IPs or CIDR ranges allowed to use the key |
 | `redirects` | table or array of tables | `[]` | Rename rules applied before the global ones, see [redirects](#redirects) for the syntax |

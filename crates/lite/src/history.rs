@@ -83,6 +83,10 @@ impl History {
             let mut row = RequestLogRow {
                 id: pending.id.clone(),
                 request_id: pending.request_id.clone(),
+                api_key: pending.api_key.as_ref().map(|key| RequestLogApiKey {
+                    id: key.id.clone(),
+                    name: key.name.clone(),
+                }),
                 model: pending.model.clone(),
                 is_stream: pending.is_stream,
                 created_at: pending.created_at.clone(),
@@ -195,6 +199,14 @@ fn base(
         is_stream: context.is_stream,
         request_ip: context.request_ip.map(str::to_owned),
         request_kind: auth.internal_source.map(str::to_owned),
+        api_key: auth
+            .api_key_id
+            .as_ref()
+            .filter(|_| auth.passthrough_api_key.is_none())
+            .map(|id| RequestLogApiKey {
+                id: Some(id.clone()),
+                name: auth.api_key_name.clone(),
+            }),
         reasoning_effort: context.reasoning_effort.map(str::to_owned),
         session_ids: auth.client_session_ids.clone(),
         ..Default::default()

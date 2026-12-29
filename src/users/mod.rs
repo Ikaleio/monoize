@@ -147,37 +147,7 @@ pub struct Session {
     pub expires_at: Timestamp,
 }
 
-/// Routing group selection mode for an API key.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ApiKeyGroupRoutingMode {
-    /// Route across all permitted groups in global `sort_order`.
-    #[default]
-    Auto,
-    /// Route across all permitted groups from lowest `billing_ratio` to highest.
-    LowestPrice,
-    /// Route only across `group_ids` intersected with current user permissions.
-    Custom,
-}
-
-impl ApiKeyGroupRoutingMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Auto => "auto",
-            Self::LowestPrice => "lowest_price",
-            Self::Custom => "custom",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        match value.trim() {
-            "auto" => Some(Self::Auto),
-            "lowest_price" => Some(Self::LowestPrice),
-            "custom" => Some(Self::Custom),
-            _ => None,
-        }
-    }
-}
+pub use monoize_core::api_keys::{ApiKeyGroupRoutingMode, CreateApiKeyInput, UpdateApiKeyInput};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApiKey {
@@ -225,45 +195,6 @@ pub struct ApiKey {
     pub model_redirects: Vec<ModelRedirectRule>,
     #[serde(skip)]
     pub(crate) compiled_model_redirects: Vec<CompiledModelRedirectRule>,
-    #[serde(default = "default_true")]
-    pub reasoning_envelope_enabled: bool,
-    #[serde(default)]
-    pub request_capture_mode: RequestCaptureMode,
-    #[serde(default)]
-    pub request_capture_retention: RequestCaptureRetention,
-    #[serde(default)]
-    pub responses_ws_mode: ResponsesWsMode,
-}
-
-/// Input for creating a new API key with extended fields
-#[derive(Debug, Clone, Deserialize)]
-pub struct CreateApiKeyInput {
-    pub name: String,
-    pub expires_in_days: Option<i64>,
-    #[serde(default)]
-    pub sub_account_enabled: bool,
-    #[serde(default)]
-    pub sub_account_balance_nano_usd: Option<String>,
-    #[serde(default)]
-    pub model_limits: Vec<String>,
-    #[serde(default)]
-    pub ip_whitelist: Vec<String>,
-    #[serde(default)]
-    pub group_routing_mode: ApiKeyGroupRoutingMode,
-    #[serde(default)]
-    pub group_ids: Vec<String>,
-    #[serde(default)]
-    pub max_multiplier: Option<Multiplier>,
-    #[serde(default)]
-    pub transforms: Vec<TransformRuleConfig>,
-    #[serde(default)]
-    pub media_policy: MediaPolicy,
-    #[serde(default)]
-    pub downstream_wire: DownstreamWireOptions,
-    #[serde(default)]
-    pub capability_overrides: Vec<ScopedCapabilityOverride>,
-    #[serde(default)]
-    pub model_redirects: Vec<ModelRedirectRule>,
     #[serde(default = "default_true")]
     pub reasoning_envelope_enabled: bool,
     #[serde(default)]
@@ -392,44 +323,6 @@ pub fn resolve_effective_groups(
                 .collect()
         }
     }
-}
-
-/// Input for updating an existing API key
-#[derive(Debug, Clone, Deserialize)]
-pub struct UpdateApiKeyInput {
-    pub name: Option<String>,
-    pub enabled: Option<bool>,
-    pub sub_account_enabled: Option<bool>,
-    pub sub_account_balance_nano_usd: Option<String>,
-    /// Compare-and-set guard for `sub_account_balance_nano_usd`.
-    pub expected_sub_account_balance_nano_usd: Option<String>,
-    pub model_limits: Option<Vec<String>>,
-    pub ip_whitelist: Option<Vec<String>>,
-    pub group_routing_mode: Option<ApiKeyGroupRoutingMode>,
-    pub group_ids: Option<Vec<String>>,
-    #[serde(
-        default,
-        deserialize_with = "monoize_core::monoize_routing::deserialize_nullable_override"
-    )]
-    pub max_multiplier: Option<Option<Multiplier>>,
-    pub transforms: Option<Vec<TransformRuleConfig>>,
-    #[serde(default)]
-    pub media_policy: Option<MediaPolicy>,
-    #[serde(default)]
-    pub downstream_wire: Option<DownstreamWireOptions>,
-    #[serde(default)]
-    pub capability_overrides: Option<Vec<ScopedCapabilityOverride>>,
-    pub model_redirects: Option<Vec<ModelRedirectRule>>,
-    pub reasoning_envelope_enabled: Option<bool>,
-    pub request_capture_mode: Option<RequestCaptureMode>,
-    pub request_capture_retention: Option<RequestCaptureRetention>,
-    pub responses_ws_mode: Option<ResponsesWsMode>,
-    /// `Some(None)` clears the expiry; `Some(Some(rfc3339))` sets it.
-    #[serde(
-        default,
-        deserialize_with = "monoize_core::monoize_routing::deserialize_nullable_override"
-    )]
-    pub expires_at: Option<Option<String>>,
 }
 
 #[derive(Clone)]

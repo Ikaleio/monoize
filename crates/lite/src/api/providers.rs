@@ -124,7 +124,7 @@ async fn create(
     let id = uuid::Uuid::new_v4().simple().to_string();
     let key = id.clone();
     let view = c
-        .save_providers(move |doc, _| edit::create(doc, &key, body))
+        .save_checked(move |doc, _| edit::create(doc, &key, body))
         .await
         .map_err(write_error)?;
     Ok((StatusCode::CREATED, reply(view, &id).await?))
@@ -150,7 +150,7 @@ async fn update(
     validation::validate_update_provider_input(&body).map_err(invalid)?;
     let key = id.clone();
     let view = c
-        .save_providers(move |doc, v| edit::update(doc, v, &key, body))
+        .save_checked(move |doc, v| edit::update(doc, v, &key, body))
         .await
         .map_err(write_error)?;
     reply(view, &id).await
@@ -163,7 +163,7 @@ async fn enable(
 ) -> AppResult<Json<MonoizeProvider>> {
     let key = id.clone();
     let view = c
-        .save_providers(move |doc, v| {
+        .save_checked(move |doc, v| {
             edit::enable(
                 doc,
                 v,
@@ -179,7 +179,7 @@ async fn enable(
 }
 
 async fn remove(State(c): State<Control>, Path(id): Path<String>) -> AppResult<Json<Value>> {
-    c.save_providers(move |doc, v| {
+    c.save_checked(move |doc, v| {
         v.provider(&id)?;
         edit::remove_upstream(doc, &id)
     })
@@ -193,7 +193,7 @@ async fn reorder(
     Json(input): Json<ReorderProvidersInput>,
 ) -> AppResult<Json<Value>> {
     let view = c
-        .save_providers(move |doc, v| edit::reorder(doc, v, input))
+        .save_checked(move |doc, v| edit::reorder(doc, v, input))
         .await
         .map_err(write_error)?;
     let updated_at = view

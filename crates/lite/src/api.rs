@@ -1,3 +1,4 @@
+mod keys;
 mod providers;
 use super::{
     clients,
@@ -49,6 +50,7 @@ struct ConnectClient {
 pub(super) fn routes() -> Router<Control> {
     Router::new()
         .merge(providers::routes())
+        .merge(keys::routes())
         .merge(super::history::routes())
         .route("/service", get(service).patch(listen))
         .route("/service/profile", put(select))

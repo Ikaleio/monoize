@@ -38,7 +38,7 @@ pub struct CompiledLiteSnapshot {
     pub capability_rules: Vec<ModelCapabilityRule>,
     pub model_aliases: Vec<ModelAliasRule>,
     pub inbound: CompiledLiteInbound,
-    pub(crate) secrets: Secrets,
+    pub(crate) secrets: std::sync::Arc<Secrets>,
 }
 
 #[derive(Default, Deserialize)]
@@ -288,7 +288,7 @@ impl LiteConfig {
                     .map_err(|e| format!("upstream '{}': {e}", provider.id))?;
             }
         }
-        let inbound = self.inbound.compile(address.ip(), &providers)?;
+        let mut inbound = self.inbound.compile(address.ip(), &providers)?;
         let metrics_path = self.metrics_path.unwrap_or_else(|| "/metrics".into());
         monoize_core::runtime_settings::validate_metrics_path(&metrics_path)?;
         let mut policy = self.policy;
@@ -322,6 +322,9 @@ impl LiteConfig {
             secrets.add(secret);
         }
         secrets.finish();
+        std::sync::Arc::get_mut(&mut inbound.keys)
+            .unwrap()
+            .redact_names(&secrets);
         let model_list = super::ModelListUpstream::compile(
             &providers,
             &runtime_config,
@@ -342,7 +345,7 @@ impl LiteConfig {
             capability_rules: policy.capability_rules.unwrap_or_default(),
             model_aliases: policy.model_aliases.unwrap_or_default(),
             inbound,
-            secrets,
+            secrets: std::sync::Arc::new(secrets),
         })
     }
 }
