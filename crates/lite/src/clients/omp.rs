@@ -12,7 +12,22 @@ pub(super) const CLIENT: Client = Client {
     desktop: None,
     ide: None,
     modes: &[ClientMode::Launch, ClientMode::Beside, ClientMode::Default],
-    options: &["model", "thinking"],
+    options: &[
+        "model",
+        "thinking",
+        "role_smol",
+        "role_slow",
+        "role_tiny",
+        "role_vision",
+        "role_plan",
+        "role_commit",
+        "role_memory",
+        "role_task",
+        "role_advisor",
+        "role_widget",
+        "role_web",
+        "role_judge",
+    ],
     configure,
 };
 

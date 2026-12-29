@@ -323,7 +323,8 @@ pub(super) fn change(view: &View, kind: ClientKind, action: Action) -> Result<Va
     if matches!(action, Action::Refresh) && key.is_none() {
         return Ok(Value::Null);
     }
-    let roles = roles::Rules::plan(kind, prior, key, &mut settings)?;
+    let explicit = matches!(action, Action::Set(..) | Action::Preview(..));
+    let roles = roles::Rules::plan(kind, prior, key, &mut settings, explicit)?;
     let catalog = Catalog::load(view, key, Some(&settings), Some(&roles))?;
     catalog.validate(client, &settings)?;
     let (model, profile) = client.start(&catalog, &settings, &action)?;
