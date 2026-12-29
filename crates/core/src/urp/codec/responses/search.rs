@@ -149,6 +149,7 @@ fn merge(call: &mut BuiltinCall, result: &mut BuiltinResult) {
 pub(super) fn join(nodes: &mut [Shared<Node>]) {
     for index in 0..nodes.len() {
         if !matches!(&nodes[index].kind, Kind::BuiltinResult(result) if result.tool == BuiltinTool::WebSearch)
+            || nodes[index].layout(ORIGIN).is_some()
         {
             continue;
         }

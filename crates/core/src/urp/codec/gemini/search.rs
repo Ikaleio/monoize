@@ -75,8 +75,14 @@ impl Searches {
         self.queries.is_empty() && self.chunks.is_empty()
     }
 
-    pub fn take(&mut self, kind: &mut Kind) -> bool {
-        let sources = match kind {
+    pub fn take(&mut self, node: &mut Node) -> bool {
+        // A native toolResponse is a signed part, not a source list for groundingMetadata.
+        if matches!(node.kind, Kind::BuiltinCall(_) | Kind::BuiltinResult(_))
+            && node.layout(ORIGIN).is_some()
+        {
+            return false;
+        }
+        let sources = match &mut node.kind {
             Kind::BuiltinCall(call) if call.search.is_some() => {
                 let Some(mut search) = call.search.take() else {
                     return false;

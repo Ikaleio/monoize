@@ -302,7 +302,7 @@ impl StreamEncoder {
         let Some(sent) = self.nodes.get_mut(&index) else {
             return Ok(());
         };
-        if batch.searches.take(&mut node.kind) {
+        if batch.searches.take(&mut node) {
             let missing = |(index, chunk): &mut (Option<usize>, Value)| {
                 index.is_none() && chunk.pointer("/web/title").is_none()
             };

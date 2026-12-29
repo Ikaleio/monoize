@@ -453,7 +453,7 @@ fn write_answer(
         issuer: client.issuer(client.model),
     };
     for (index, mut node) in (0..).zip(nodes.into_iter().map(Shared::into_inner)) {
-        if searches.take(&mut node.kind) {
+        if searches.take(&mut node) {
             continue;
         }
         let length = match &mut node.kind {

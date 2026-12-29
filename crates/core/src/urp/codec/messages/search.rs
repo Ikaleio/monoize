@@ -153,6 +153,8 @@ pub(super) fn awaiting_titles(call: &mut Track, rest: &[Track]) -> bool {
     false
 }
 
+const TRANSLATED_PREFIX: &str = "srvtoolu_ws_";
+
 /// Client-facing blocks only. No other provider can issue an encrypted search document.
 pub(super) fn blocks(node: Node) -> Option<[Value; 2]> {
     let Kind::BuiltinCall(BuiltinCall {
@@ -168,7 +170,10 @@ pub(super) fn blocks(node: Node) -> Option<[Value; 2]> {
         .or(call_id)
         .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string());
     // Empty or failed results carry no encrypted documents to distinguish them on replay.
-    let id = format!("srvtoolu_ws_{}", id.strip_prefix("ws_").unwrap_or(&id));
+    let id = format!(
+        "{TRANSLATED_PREFIX}{}",
+        id.strip_prefix("ws_").unwrap_or(&id)
+    );
     let content = match search.status {
         Some(ToolStatus::Failed | ToolStatus::Incomplete | ToolStatus::Running) => {
             json!({"type":"web_search_tool_result_error", "error_code":"unavailable"})
@@ -194,21 +199,15 @@ pub(super) fn retain_signed(nodes: &mut Vec<Node>, losses: &mut Losses) {
             let Kind::BuiltinResult(result) = &node.kind else {
                 return None;
             };
-            let synthetic = result.sources.is_empty()
-                && result
-                    .call_id
-                    .as_deref()
-                    .is_some_and(|id| id.starts_with("srvtoolu_ws_"));
+            let id = result.call_id.as_ref()?;
             if result.tool == BuiltinTool::WebSearch
-                && (synthetic
-                    || result.sources.iter().any(|source| {
-                        source
-                            .encrypted
-                            .as_ref()
-                            .is_none_or(|sealed| sealed.origin != ORIGIN)
-                    }))
+                && id.starts_with(TRANSLATED_PREFIX)
+                && result
+                    .sources
+                    .iter()
+                    .all(|source| source.encrypted.is_none())
             {
-                result.call_id.clone()
+                Some(id.clone())
             } else {
                 None
             }
