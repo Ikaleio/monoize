@@ -2,14 +2,12 @@
 
 use crate::urp::{Effort, reasoning::ReasoningBudgetTiers};
 
-/// Prefer the next lower supported level. If thinking cannot be turned off, ask for
-/// the cheapest level instead of silently falling back to a model's (often high) default.
+/// Only positive efforts have a nearest level. Disabling thinking is a separate switch.
 pub(super) fn supported(requested: Effort, levels: &[Effort]) -> Effort {
-    if levels.is_empty() || levels.contains(&requested) {
+    if requested == Effort::None || levels.is_empty() || levels.contains(&requested) {
         return requested;
     }
-    const ORDER: [Effort; 7] = [
-        Effort::None,
+    const ORDER: [Effort; 6] = [
         Effort::Minimal,
         Effort::Low,
         Effort::Medium,
@@ -24,7 +22,7 @@ pub(super) fn supported(requested: Effort, levels: &[Effort]) -> Effort {
         .iter()
         .rev()
         .chain(&ORDER[index + 1..])
-        .find(|level| levels.contains(level) && (index == 0 || **level != Effort::None))
+        .find(|level| levels.contains(level))
         .cloned()
         .unwrap_or(requested)
 }

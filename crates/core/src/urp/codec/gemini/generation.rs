@@ -412,7 +412,9 @@ fn thinking_for(
     upstream: &Upstream<'_>,
     losses: &mut Losses,
 ) -> Result<Object, Unsupported> {
-    let disabled = reasoning.is_disabled();
+    let disabled = reasoning.is_disabled()
+        || reasoning.effort == Some(Effort::None)
+        || reasoning.budget_tokens == Some(0);
     let ReasoningConfig {
         effort,
         mode,
@@ -441,15 +443,17 @@ fn thinking_for(
     let asks = dynamic || effort.is_some() || budget_tokens.is_some();
     let tiers = caps.effort_budgets.as_ref().unwrap_or(upstream.budgets);
     let levels = &caps.supported_efforts;
-    if disabled && caps.reasoning_style == ReasoningStyle::Budget {
-        let lowest = if caps.budget_can_disable {
-            0
-        } else {
-            caps.budget_min.unwrap_or(0)
-        };
-        thinking.put("thinkingBudget", lowest);
-    } else if disabled && caps.disabled_thinking_wire != DisabledThinkingWire::Omit {
-        thinking.put("thinkingBudget", 0);
+    if disabled {
+        if caps.disabled_thinking_wire != DisabledThinkingWire::Omit {
+            let mandatory =
+                caps.reasoning_style == ReasoningStyle::Budget && !caps.budget_can_disable;
+            let budget = if mandatory {
+                caps.budget_min.unwrap_or(0)
+            } else {
+                0
+            };
+            thinking.put("thinkingBudget", budget);
+        }
     } else if caps.reasoning_style == ReasoningStyle::Budget {
         let budget = budget_tokens.or_else(|| budget_of(effort.as_ref()?, tiers));
         let budget = budget.map(|budget| {
@@ -457,15 +461,19 @@ fn thinking_for(
             Value::from(budget.min(caps.budget_max.unwrap_or(budget)))
         });
         thinking.put_some("thinkingBudget", budget.or(dynamic.then(|| (-1).into())));
-    } else {
-        let requested = if disabled {
-            Some(Effort::None)
-        } else {
-            effort.or_else(|| budget_tokens.map(|n| effort_for(n, tiers)))
-        };
+    } else if caps.has_effort_rule() && !levels.is_empty() {
+        let requested = effort.or_else(|| budget_tokens.map(|n| effort_for(n, tiers)));
         if let Some(requested) = requested {
             thinking.put("thinkingLevel", level(&supported(requested, levels)));
         }
+    } else if let Some(effort) = &effort {
+        thinking.put("thinkingLevel", level(effort));
+        if budget_tokens.is_some() {
+            losses.add(Owner::Request, None, "reasoning.budget_tokens");
+        }
+    } else {
+        let budget = budget_tokens.map(Value::from);
+        thinking.put_some("thinkingBudget", budget.or(dynamic.then(|| (-1).into())));
     }
     // More computation does not ask for visible thoughts.
     if returned.is_some() || summary.is_some() || display.is_some() || (asks && !disabled) {

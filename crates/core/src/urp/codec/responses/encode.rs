@@ -7,7 +7,7 @@ use crate::urp::{
     CachePlacement, Compact, Effort, Kind, Layout, LogprobConfig, Losses, Modality, Node, Owner,
     Protocol, ReasoningConfig, ReasoningMode, Request, ResponseFormat, Role, ServerHistory,
     Service, Tier, Unsupported,
-    capabilities::ReasoningStyle,
+    capabilities::{DisabledThinkingWire, ReasoningStyle},
     codec::effort::{effort_for, supported},
     codec::openai::{write_prompt_cache, write_reasoning_config, write_tier},
     codec::value::{Object, Put},
@@ -154,15 +154,22 @@ fn translate_reasoning(request: &mut Request, upstream: &Upstream<'_>, losses: &
     );
     let disabled = config.is_disabled();
     if disabled {
-        config.effort = Some(Effort::None);
+        config.effort =
+            (caps.disabled_thinking_wire != DisabledThinkingWire::Omit).then_some(Effort::None);
     } else if config.effort.is_none() {
         let tiers = caps.effort_budgets.as_ref().unwrap_or(upstream.budgets);
         config.effort = config.budget_tokens.map(|budget| effort_for(budget, tiers));
-        if switched && config.effort.is_none() && caps.supported_efforts.contains(&Effort::None) {
+        if switched
+            && config.effort.is_none()
+            && caps.has_effort_rule()
+            && caps.supported_efforts.contains(&Effort::None)
+        {
             config.effort = Some(Effort::Medium);
         }
     }
-    if let Some(effort) = config.effort.take() {
+    if caps.has_effort_rule()
+        && let Some(effort) = config.effort.take()
+    {
         config.effort = Some(supported(effort, &caps.supported_efforts));
     }
     let hidden = config.returned == Some(false) || config.display.as_deref() == Some("omitted");
