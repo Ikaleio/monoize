@@ -50,6 +50,7 @@ struct Desktop {
     profiles: Vec<Profile>,
     status: &'static str,
     settings: bool,
+    check_engine: bool,
     error: Option<Failure>,
 }
 
@@ -71,6 +72,7 @@ impl Desktop {
             profiles: Vec::new(),
             status: "connecting",
             settings: false,
+            check_engine: true,
             error,
         })
     }
@@ -133,6 +135,17 @@ impl Desktop {
         let previous = self.status;
         match update {
             Update::Status(service) => {
+                // A reinstall closes the subscription; its replacement must not
+                // trigger another install if the service still reports the old version.
+                if std::mem::take(&mut self.check_engine) {
+                    let version = service.version.clone();
+                    let proxy = self.proxy.clone();
+                    tokio::spawn(async move {
+                        if let Err(error) = commands::update(version).await {
+                            _ = proxy.send_event(Action::Error(error));
+                        }
+                    });
+                }
                 self.service = Some(service);
                 self.status = "online";
             }
@@ -182,6 +195,9 @@ impl Desktop {
                 self.notifications()?;
             }
             Message::Shell { id, shell } => {
+                if matches!(shell, Shell::Install) {
+                    self.check_engine = false;
+                }
                 let proxy = self.proxy.clone();
                 tokio::spawn(async move {
                     let result = commands::run(shell).await;

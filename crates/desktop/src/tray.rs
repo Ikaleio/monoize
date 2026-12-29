@@ -157,8 +157,8 @@ impl Labels {
             Some(s) if s.restart_required => self.restart,
             Some(_) => self.running,
         };
-        let status = match state.and_then(|s| s.serving.as_deref()) {
-            Some(url) => format!("{status} · {url}"),
+        let status = match state {
+            Some(s) => format!("{status} · {}", s.serving.as_deref().unwrap_or(&s.listen)),
             None => status.to_owned(),
         };
         let menu = Menu::with_items(&[

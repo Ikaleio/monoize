@@ -1,7 +1,7 @@
 use crate::{preferences::Preferences, service};
 use monoize_control::ClientKind;
 use serde::{Deserialize, Serialize};
-use std::{env, path::PathBuf, process::Command};
+use std::{env, process::Command};
 
 #[derive(Deserialize)]
 #[serde(
@@ -70,51 +70,51 @@ pub async fn run(command: Shell) -> Result<Option<Preferences>, Failure> {
     }
 }
 
-fn executable() -> Option<PathBuf> {
-    let mut dirs = Vec::new();
-    if let Ok(exe) = env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        dirs.push(dir.to_owned());
-    }
-    if let Some(home) = env::home_dir() {
-        for bin in [".local/bin", ".cargo/bin", ".bun/bin", "bin"] {
-            dirs.push(home.join(bin));
-        }
-    }
-    #[cfg(unix)]
-    dirs.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].map(PathBuf::from));
-    #[cfg(windows)]
-    if let Some(data) = env::var_os("APPDATA") {
-        dirs.push(PathBuf::from(data).join("npm"));
-    }
-    if let Some(path) = env::var_os("PATH") {
-        dirs.extend(env::split_paths(&path).filter(|dir| dir.is_absolute()));
-    }
-    let name = format!("monoize{}", env::consts::EXE_SUFFIX);
-    dirs.into_iter()
-        .map(|dir| dir.join(&name))
-        .find(|path| path.is_file())
-}
-
-fn install() -> Result<(), Failure> {
-    let exe = executable().ok_or(Failure {
-        code: "missing_command",
-        message: "Install monoize or put it beside this app.".into(),
-    })?;
-    let output = Command::new(exe)
-        .args(["lite", "install"])
+fn engine(argument: &str) -> Result<String, Failure> {
+    let path = env::current_exe()
+        .map_err(Failure::other)?
+        .with_file_name(format!("monoize-lite{}", env::consts::EXE_SUFFIX));
+    let output = Command::new(&path)
+        .arg(argument)
         .output()
-        .map_err(Failure::other)?;
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                Failure {
+                    code: "missing_command",
+                    message: path.display().to_string(),
+                }
+            } else {
+                Failure::other(format!("{}: {error}", path.display()))
+            }
+        })?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
         return Err(Failure::other(format!(
-            "monoize lite install ({}): {} {}",
+            "{} {argument} ({}): {} {}",
+            path.display(),
             output.status,
-            stderr.trim(),
+            String::from_utf8_lossy(&output.stderr).trim(),
             stdout.trim()
         )));
     }
-    Ok(())
+    Ok(stdout.trim().to_owned())
+}
+
+fn install() -> Result<(), Failure> {
+    engine("install").map(|_| ())
+}
+
+pub async fn update(running: String) -> Result<(), Failure> {
+    tokio::task::spawn_blocking(move || {
+        let bundled = engine("--version")?;
+        if bundled.is_empty() {
+            return Err(Failure::other("monoize-lite --version returned no version"));
+        }
+        if running != bundled {
+            install()?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(Failure::other)?
 }
