@@ -39,6 +39,12 @@ impl StreamEncoder {
                     fresh
                 }
             };
+            // A paused search can have no result yet. End the item without reporting success.
+            if super::search::separate(&node)
+                && let Some(track) = self.nodes.get_mut(&index)
+            {
+                track.is_done = true;
+            }
             placed.push((index, node));
         }
         self.settle(status)?;

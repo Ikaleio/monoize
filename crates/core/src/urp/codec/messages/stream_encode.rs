@@ -145,11 +145,12 @@ impl StreamEncoder {
             | EventKind::Usage { .. }
             | EventKind::MessageStart { .. }
             | EventKind::MessageDone { .. } => {}
-            EventKind::NodeAmend { citations, .. } => {
-                if self
-                    .open
-                    .as_ref()
-                    .is_some_and(|open| open.track.shape == Shape::Text)
+            EventKind::NodeAmend {
+                index, citations, ..
+            } => {
+                if let Some(open) = &self.open
+                    && open.track.shape == Shape::Text
+                    && open.track.index == Some(index)
                 {
                     for citation in citations.into_iter().filter_map(citations::write) {
                         self.delta_frame("citations_delta", "citation", citation);

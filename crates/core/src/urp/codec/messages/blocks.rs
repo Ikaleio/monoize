@@ -118,17 +118,24 @@ fn kind(name: &str, owner: &Role, reader: &mut Reader) -> Option<Kind> {
             caller: caller(reader),
             detached: false,
         }),
-        "server_tool_use" if assistant && has("name") => Kind::BuiltinCall(BuiltinCall {
-            search: super::search::read_input(reader),
-            tool: builtin_tool(&reader.take_spelled("name", token)?),
-            executor: Executor::Provider,
-            call_id: reader.take("id", filled),
-            name: None,
-            server: None,
-            arguments: reader.take("input", arguments),
-            is_error: false,
-            caller: caller(reader),
-        }),
+        "server_tool_use" if assistant && has("name") => {
+            let tool = builtin_tool(&reader.take_spelled("name", token)?);
+            Kind::BuiltinCall(BuiltinCall {
+                search: if tool == BuiltinTool::WebSearch {
+                    super::search::read_input(reader)
+                } else {
+                    None
+                },
+                tool,
+                executor: Executor::Provider,
+                call_id: reader.take("id", filled),
+                name: None,
+                server: None,
+                arguments: reader.take("input", arguments),
+                is_error: false,
+                caller: caller(reader),
+            })
+        }
         "mcp_tool_use" if assistant && has("name") => Kind::BuiltinCall(BuiltinCall {
             tool: builtin_tool("mcp"),
             search: None,

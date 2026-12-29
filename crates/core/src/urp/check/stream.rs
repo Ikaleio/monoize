@@ -200,6 +200,7 @@ impl StreamCheck {
         let complete = words(node);
         let agrees = progress.words.iter().all(|(key, sent)| {
             sent.is_empty()
+                || (*key == Words::Arguments && search_arguments(node, sent))
                 || complete
                     .get(key)
                     .is_some_and(|text| text.starts_with(sent.as_str()))
@@ -250,6 +251,24 @@ impl StreamCheck {
         let output = Transcript::new(messages.iter().cloned(), nodes);
         self.report.output(&output);
     }
+}
+
+/// A completed hosted search promotes its query out of the streamed JSON arguments.
+fn search_arguments(node: &Node, sent: &str) -> bool {
+    let Kind::BuiltinCall(call) = &node.kind else {
+        return false;
+    };
+    let Some(crate::urp::SearchAction::Search {
+        query: Some(query), ..
+    }) = call
+        .search
+        .as_ref()
+        .and_then(|search| search.action.as_ref())
+    else {
+        return false;
+    };
+    crate::urp::codec::search::split_query(sent)
+        .is_some_and(|(words, rest)| words == *query && rest == call.arguments)
 }
 
 fn is_image_call(kind: &Kind) -> bool {

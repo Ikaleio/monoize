@@ -318,7 +318,7 @@ fn own_entry(
 pub(super) fn server_call(call: BuiltinCall, id: Option<String>, layout: Layout) -> Value {
     let BuiltinCall {
         tool,
-        search: _,
+        search,
         // Only the provider runs these, and it reports nothing else about them.
         executor: _,
         call_id,
@@ -333,7 +333,18 @@ pub(super) fn server_call(call: BuiltinCall, id: Option<String>, layout: Layout)
     let name = layout.token("tool_name", |name| builtin_tool(name) == tool);
     object.put("tool_name", name.unwrap_or(tool.as_str()));
     object.put_some("tool_call_id", call_id);
-    object.put_some("arguments", arguments);
+    if let Some(crate::urp::SearchAction::Search { query, .. }) =
+        search.and_then(|search| search.action)
+    {
+        let mut input = Map::new();
+        input.put_some("query", query);
+        if let Some(extra) = arguments.and_then(|text| serde_json::from_str::<Object>(&text).ok()) {
+            input.extend(extra);
+        }
+        object.put("arguments", Value::Object(input).to_string());
+    } else {
+        object.put_some("arguments", arguments);
+    }
     object.put_some("id", id);
     Value::Object(layout.fill(object))
 }

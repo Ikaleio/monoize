@@ -2,9 +2,29 @@
 
 use super::value::{Object, Put, exactly, filled, is_filled, sealed, string, strings};
 use crate::urp::{
-    Location, Native, Protocol, Reader, SearchOptions, SearchSource, Slot, Spelling, WebSearch,
+    Location, Native, Protocol, Reader, SearchAction, SearchOptions, SearchSource, Slot, Spelling,
+    ToolStatus, WebSearch,
 };
 use serde_json::{Map, Value};
+
+pub(super) fn query(query: String, status: ToolStatus) -> Box<WebSearch> {
+    Box::new(WebSearch {
+        action: Some(SearchAction::Search {
+            query: Some(query),
+            queries: Vec::new(),
+        }),
+        status: Some(status),
+        ..WebSearch::default()
+    })
+}
+
+/// Once all fragments are in, the query belongs to the typed action, not the JSON arguments.
+pub(in crate::urp) fn split_query(text: &str) -> Option<(String, Option<String>)> {
+    let mut input: Object = serde_json::from_str(text).ok()?;
+    let query = string(input.shift_remove("query")?).ok()?;
+    let rest = (!input.is_empty()).then(|| Value::Object(input).to_string());
+    Some((query, rest))
+}
 
 /// Protocols with a single list of sources prefer the title of a detailed result.
 pub(super) fn results(search: &mut WebSearch) -> Vec<SearchSource> {
@@ -62,7 +82,9 @@ pub(super) fn write_sources(sources: Vec<SearchSource>, target: Protocol) -> Vec
                 object.put_some("encrypted_content", sealed.map(|state| state.value));
             }
             object.put("url", source.url);
-            object.put_some("title", source.title);
+            if target == Protocol::Messages || layout.is_some() {
+                object.put_some("title", source.title);
+            }
             Value::Object(layout.unwrap_or_default().fill(object))
         })
         .collect()

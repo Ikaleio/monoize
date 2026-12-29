@@ -31,7 +31,7 @@ mod openai;
 pub mod responses;
 mod schema;
 pub(super) mod seal;
-mod search;
+pub(super) mod search;
 pub mod stream;
 mod usage;
 mod value;

@@ -1,33 +1,25 @@
 //! Search inputs are an object in a complete message, but JSON fragments on the wire.
 
-use super::{ORIGIN, builtin_tool, track::Track};
+use super::{ORIGIN, track::Track};
 use crate::urp::{
     BuiltinCall, BuiltinTool, Citation, CitationSource, Delta, Kind, Losses, Node, Owner, Reader,
     SearchAction, SearchSource, Shape, ToolStatus, ToolUsage, Usage, WebSearch,
-    codec::{search::write_sources, value::string},
+    codec::{
+        search::{query, split_query, write_sources},
+        value::string,
+    },
 };
 use serde_json::{Value, json};
 
-fn action(query: String) -> Box<WebSearch> {
-    Box::new(WebSearch {
-        action: Some(SearchAction::Search {
-            query: Some(query),
-            queries: Vec::new(),
-        }),
-        status: Some(ToolStatus::Running),
-        sources: Vec::new(),
-        results: Vec::new(),
-    })
-}
-
 pub(super) fn read_input(reader: &mut Reader) -> Option<Box<WebSearch>> {
-    if builtin_tool(reader.peek("name")?.as_str()?) != BuiltinTool::WebSearch
-        || !reader.peek("input")?.get("query")?.is_string()
-    {
+    if !reader.peek("input")?.get("query")?.is_string() {
         return None;
     }
     reader.object("input", |input| {
-        action(input.take("query", string).unwrap_or_default())
+        query(
+            input.take("query", string).unwrap_or_default(),
+            ToolStatus::Running,
+        )
     })
 }
 
@@ -38,15 +30,13 @@ pub(super) fn complete(node: &Node) -> Option<Node> {
     if call.tool != BuiltinTool::WebSearch {
         return None;
     }
-    let mut input: serde_json::Map<String, Value> =
-        serde_json::from_str(call.arguments.as_deref()?).ok()?;
-    let query = string(input.shift_remove("query")?).ok()?;
+    let (words, rest) = split_query(call.arguments.as_deref()?)?;
     let mut node = node.clone();
     let Kind::BuiltinCall(call) = &mut node.kind else {
         return None;
     };
-    call.arguments = (!input.is_empty()).then(|| Value::Object(input).to_string());
-    call.search = Some(action(query));
+    call.arguments = rest;
+    call.search = Some(query(words, ToolStatus::Running));
     Some(node)
 }
 

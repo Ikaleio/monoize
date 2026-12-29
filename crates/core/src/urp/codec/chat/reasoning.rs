@@ -187,14 +187,27 @@ fn detail_kind(reader: &mut Reader) -> Option<Kind> {
         }
         "reasoning.server_tool_call" => {
             let tool = reader.take_spelled("tool_name", token)?;
+            let tool = builtin_tool(&tool);
+            let mut arguments = reader.take("arguments", string);
+            let mut search = None;
+            if tool == crate::urp::BuiltinTool::WebSearch
+                && let Some(text) = arguments.as_deref()
+                && let Some((words, rest)) = crate::urp::codec::search::split_query(text)
+            {
+                arguments = rest;
+                search = Some(crate::urp::codec::search::query(
+                    words,
+                    crate::urp::ToolStatus::Completed,
+                ));
+            }
             Kind::BuiltinCall(BuiltinCall {
-                tool: builtin_tool(&tool),
-                search: None,
+                tool,
+                search,
                 executor: Executor::Provider,
                 call_id: reader.take("tool_call_id", filled),
                 name: None,
                 server: None,
-                arguments: reader.take("arguments", string),
+                arguments,
                 is_error: false,
                 caller: None,
             })

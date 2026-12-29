@@ -109,6 +109,7 @@ pub(super) fn write(citation: Citation) -> Option<Value> {
             title,
             file_id,
         } => {
+            native.as_ref()?.layout(ORIGIN)?;
             let (kind, start, end) = location(unit);
             object.put("type", kind);
             object.put("document_index", index);
