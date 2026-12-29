@@ -59,11 +59,12 @@
 		"pick": "按使用顺序选择 Provider。",
 		"needProvider": "请至少选择一个 Provider。",
 		"needName": "请填写名称。",
-		"allHint": "按 Provider 页的顺序使用全部 Provider",
+		"allHint": "按配置文件中的顺序使用全部 Provider",
 		"fileOnly": "在配置文件中编辑 {{name}}",
 		"deleteTitle": "删除方案",
 		"deleteHint": "将从配置文件中删除 {{name}}，其中的 Provider 不受影响。",
-		"activeOrder": "正在使用方案 {{name}}，它有自己的顺序。"
+		"activeOrder": "正在使用方案「{{name}}」，这里调整的是它的顺序。",
+		"skipped": "方案「{{name}}」不使用此 Provider"
 	},
 	"clients": {
 		"name": "客户端",

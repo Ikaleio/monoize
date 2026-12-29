@@ -3,6 +3,7 @@ import useSWR, { mutate } from "swr";
 import useSWRSubscription from "swr/subscription";
 import { api } from "./api";
 import { connectEventStream } from "./event-stream";
+import { SWR_KEYS } from "./swr";
 
 export type Health =
   | { status: "running" | "needs_upstream" }
@@ -63,6 +64,13 @@ export const useProfiles = () =>
 export const useClients = () =>
   useSWR(CLIENTS, () => api.request<Client[]>("/clients"));
 
+/** The profile in use. Null when every provider is used, in the order of the file. */
+export function useActiveProfile(): Profile | null {
+  const name = useService().data?.active_profile;
+  const { data: profiles } = useProfiles();
+  return profiles?.find((profile) => profile.name === name) ?? null;
+}
+
 /** Keeps the service and the profiles current while `enabled`. */
 export function useServiceEvents(enabled: boolean) {
   useSWRSubscription(
@@ -72,12 +80,19 @@ export function useServiceEvents(enabled: boolean) {
         void mutate(SERVICE);
         void mutate(PROFILES);
       };
+      let active: string | null | undefined;
+      const receive = (service: Service) => {
+        void mutate(SERVICE, service, false);
+        // The active profile decides the order of the providers. The tray can switch it too.
+        if (active !== undefined && active !== service.active_profile)
+          void mutate(SWR_KEYS.PROVIDERS);
+        active = service.active_profile;
+      };
       return connectEventStream("/api/dashboard/service/stream", {
         onOpen: () => {},
         onConnected: () => {},
         onBlock: ({ event, data }) => {
-          if (event === "service")
-            void mutate(SERVICE, JSON.parse(data), false);
+          if (event === "service") receive(JSON.parse(data));
           else if (event === "profiles")
             void mutate(PROFILES, JSON.parse(data), false);
         },

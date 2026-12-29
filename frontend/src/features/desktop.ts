@@ -11,6 +11,7 @@ export const usage: boolean = false;
 export const announcements: boolean = false;
 export const playground: boolean = false;
 export const marketplace: boolean = false;
+export const clientIps: boolean = false;
 export const capture: boolean = false;
 export const capabilityRules: boolean = false;
 export const customTransforms: boolean = false;

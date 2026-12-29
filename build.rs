@@ -42,6 +42,9 @@ fn main() {
     println!("cargo:rerun-if-changed=frontend/tsconfig.app.json");
     println!("cargo:rerun-if-changed=frontend/tsconfig.node.json");
     println!("cargo:rerun-if-changed=frontend/vite.config.ts");
+    println!("cargo:rerun-if-changed=frontend/vite.desktop.ts");
+    println!("cargo:rerun-if-changed=frontend/vite.features.ts");
+    println!("cargo:rerun-if-changed=frontend/vite.texts.ts");
     println!("cargo:rerun-if-changed=frontend/tailwind.config.cjs");
     println!("cargo:rerun-if-changed=frontend/postcss.config.js");
     println!("cargo:rerun-if-changed=frontend/components.json");

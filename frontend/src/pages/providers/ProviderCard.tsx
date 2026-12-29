@@ -38,7 +38,10 @@ type ProviderCardProps = {
   expanded: boolean;
   onExpand: (id: string) => void;
   index: number;
+  /** How many providers have an order. They come first, and only they can move. */
   total: number;
+  /** The active profile, when it does not use this provider. */
+  skippedBy?: string;
   onEdit: (provider: Provider) => void;
   onDelete: (provider: Provider) => void;
   onMove?: (from: number, to: number) => void;
@@ -117,14 +120,14 @@ function ProviderRowActions({
         <>
           <RowAction
             label={t("groups.moveUpItem", { name: provider.name })}
-            disabled={index === 0}
+            disabled={index === 0 || index >= total}
             onClick={() => onMove(index, index - 1)}
           >
             <ArrowUp />
           </RowAction>
           <RowAction
             label={t("groups.moveDownItem", { name: provider.name })}
-            disabled={index === total - 1}
+            disabled={index >= total - 1}
             onClick={() => onMove(index, index + 1)}
           >
             <ArrowDown />
@@ -201,11 +204,14 @@ function ProviderRowMainButton({
   contentId,
   meta,
   retryLabel,
+  quiet,
   onExpand,
 }: {
   provider: Provider;
   channels: MonoizeChannel[];
   expanded: boolean;
+  /** No request goes to this provider. */
+  quiet: boolean;
   contentId: string;
   meta: ReturnType<typeof summarizeProviderMeta>;
   retryLabel: string;
@@ -241,7 +247,7 @@ function ProviderRowMainButton({
             // py-1 -my-1 expands the overflow:hidden clip box so descenders and CJK strokes are not clipped.
             className={cn(
               "truncate rounded-sm py-1 -my-1 text-left font-typed text-sm font-semibold tracking-tight hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [text-box:trim-both_cap_alphabetic]",
-              !provider.enabled && "text-muted-foreground",
+              quiet && "text-muted-foreground",
             )}
           >
             {provider.name}
@@ -312,12 +318,14 @@ function ProviderRowMainButton({
 function ProviderPositionCell({
   provider,
   index,
+  skippedBy,
   canDrag,
   onDragStart,
   onDragEnd,
 }: {
   provider: Provider;
   index: number;
+  skippedBy?: string;
   canDrag: boolean;
   onDragStart: (providerId: string) => void;
   onDragEnd: () => void;
@@ -350,9 +358,27 @@ function ProviderPositionCell({
       ) : (
         <span className="inline-block w-5" aria-hidden="true" />
       )}
-      <span className="font-mono text-xs tabular-nums text-muted-foreground">
-        {index + 1}
-      </span>
+      {skippedBy === undefined ? (
+        <span className="font-mono text-xs tabular-nums text-muted-foreground">
+          {index + 1}
+        </span>
+      ) : (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <span
+              tabIndex={0}
+              role="img"
+              aria-label={t("profiles.skipped", { name: skippedBy })}
+              className="rounded-sm text-xs text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              —
+            </span>
+          </TooltipTrigger>
+          <TooltipContent>
+            {t("profiles.skipped", { name: skippedBy })}
+          </TooltipContent>
+        </Tooltip>
+      )}
     </div>
   );
 }
@@ -451,6 +477,17 @@ function ProviderExpandedDrawer(
   );
 }
 
+function useWholeNumbers() {
+  const { i18n } = useTranslation();
+  return useMemo(
+    () =>
+      new Intl.NumberFormat(i18n.resolvedLanguage ?? i18n.language, {
+        maximumFractionDigits: 0,
+      }),
+    [i18n.resolvedLanguage, i18n.language],
+  );
+}
+
 export function ProviderCard(props: ProviderCardProps) {
   const {
     provider,
@@ -459,26 +496,23 @@ export function ProviderCard(props: ProviderCardProps) {
     onExpand,
     index,
     total,
+    skippedBy,
     onEdit,
     onDelete,
     onMove,
     onToggle,
-    canDrag,
     dragging,
     onDragStart,
     onDrop,
     onDragEnd,
   } = props;
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const compact = useMediaQuery("(max-width: 639px)");
   const contentId = useId();
-  const numberFormatter = useMemo(
-    () =>
-      new Intl.NumberFormat(i18n.resolvedLanguage ?? i18n.language, {
-        maximumFractionDigits: 0,
-      }),
-    [i18n.resolvedLanguage, i18n.language],
-  );
+  const numberFormatter = useWholeNumbers();
+  const skipped = skippedBy !== undefined;
+  const quiet = !provider.enabled || skipped;
+  const canDrag = props.canDrag && !skipped;
   const meta = useMemo(
     () => summarizeProviderMeta(provider, channels),
     [provider, channels],
@@ -500,7 +534,7 @@ export function ProviderCard(props: ProviderCardProps) {
         className={cn(
           "border-b bg-card transition-colors last:border-b-0",
           dragging && "opacity-50",
-          !provider.enabled && "bg-muted/15",
+          quiet && "bg-muted/15",
         )}
         onDragOver={(event) => {
           if (canDrag) event.preventDefault();
@@ -515,6 +549,7 @@ export function ProviderCard(props: ProviderCardProps) {
           <ProviderPositionCell
             provider={provider}
             index={index}
+            skippedBy={skippedBy}
             canDrag={canDrag}
             onDragStart={onDragStart}
             onDragEnd={onDragEnd}
@@ -527,6 +562,7 @@ export function ProviderCard(props: ProviderCardProps) {
               contentId={contentId}
               meta={meta}
               retryLabel={retryLabel}
+              quiet={quiet}
               onExpand={onExpand}
             />
           </div>

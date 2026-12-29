@@ -86,9 +86,11 @@ function RequestLogsTableHeader({ isAdmin, t }: Pick<RequestLogsTableProps, 'isA
 					{t('requestLogs.cost')}
 				</th>
 			)}
-			<th className='text-left font-medium text-muted-foreground pl-2 pr-2 py-1.5 whitespace-nowrap'>
-				{t('requestLogs.requestIp')}
-			</th>
+			{features.clientIps && (
+				<th className='text-left font-medium text-muted-foreground pl-2 pr-2 py-1.5 whitespace-nowrap'>
+					{t('requestLogs.requestIp')}
+				</th>
+			)}
 		</tr>
 	)
 }

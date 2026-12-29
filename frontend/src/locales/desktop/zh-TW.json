@@ -59,11 +59,12 @@
 		"pick": "依使用順序選取 Provider。",
 		"needProvider": "請至少選取一個 Provider。",
 		"needName": "請輸入名稱。",
-		"allHint": "依 Provider 頁的順序使用所有 Provider",
+		"allHint": "依設定檔中的順序使用所有 Provider",
 		"fileOnly": "在設定檔中編輯 {{name}}",
 		"deleteTitle": "刪除組合",
 		"deleteHint": "將從設定檔中刪除 {{name}}，其中的 Provider 不受影響。",
-		"activeOrder": "正在使用組合 {{name}}，它有自己的順序。"
+		"activeOrder": "正在使用組合「{{name}}」，這裡調整的是它的順序。",
+		"skipped": "組合「{{name}}」不使用此 Provider"
 	},
 	"clients": {
 		"name": "用戶端",

@@ -59,11 +59,12 @@
 		"pick": "Select Providers in the order you want to use them.",
 		"needProvider": "Choose at least one Provider.",
 		"needName": "Enter a name.",
-		"allHint": "Every Provider, in the order of the Providers page",
+		"allHint": "Every Provider, in the order of the config file",
 		"fileOnly": "Edit {{name}} in the config file",
 		"deleteTitle": "Delete profile",
 		"deleteHint": "{{name}} is removed from the config file. Its Providers stay.",
-		"activeOrder": "The profile {{name}} is in use and has its own order."
+		"activeOrder": "The profile {{name}} is in use. Reordering here changes its order.",
+		"skipped": "{{name}} does not use this Provider"
 	},
 	"clients": {
 		"name": "Client",

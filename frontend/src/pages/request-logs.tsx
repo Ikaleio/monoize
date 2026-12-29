@@ -741,7 +741,7 @@ export function RequestLogsPage() {
 								className={cn(isValidating && 'animate-spin')}
 							/>
 						</Button>
-						<Button
+						{features.clientIps && <Button
 							type='button'
 							variant='outline'
 							size='icon'
@@ -754,7 +754,7 @@ export function RequestLogsPage() {
 							{showIp ?
 								<Eye data-icon='inline-start' />
 							: <EyeOff data-icon='inline-start' />}
-						</Button>
+						</Button>}
 					</div>
 					<Button
 						type='button'

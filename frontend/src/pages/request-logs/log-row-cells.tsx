@@ -1,6 +1,12 @@
 import * as features from "@/features";
 import { logStatus } from "./utils";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { CopyButton } from "@/components/ui/copy-button";
 import { Info, Search, TriangleAlert, Zap } from "lucide-react";
 import {
@@ -11,6 +17,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { CellTooltip } from "./cell-tooltip";
 import { ChannelDetails } from "./channel-details";
+import { RequestIpCell } from "./request-ip";
 import { RetryAttemptList } from "./retry-attempt-list";
 import { useRollingCount } from "./rolling-count";
 import { TimingBadges } from "./timing-badges";
@@ -726,7 +733,9 @@ export function LogRowCells({
             <span className={labelClass}>
               {t("requestLogs.billingUsageCacheWrite")}
             </span>
-            <span className="cursor-default">{formatTokenCount(inputCacheCreation)}</span>
+            <span className="cursor-default">
+              {formatTokenCount(inputCacheCreation)}
+            </span>
           </td>
         </>
       )}
@@ -917,7 +926,9 @@ export function LogRowCells({
                 {billingMode && (
                   <div className="flex items-center justify-between gap-3">
                     <span>{t("requestLogs.billingMode")}</span>
-                    <span className="font-mono">{t(MODE_LABELS[billingMode] ?? billingMode)}</span>
+                    <span className="font-mono">
+                      {t(MODE_LABELS[billingMode] ?? billingMode)}
+                    </span>
                   </div>
                 )}
                 {pricingModelKey && (
@@ -1128,23 +1139,8 @@ export function LogRowCells({
         </td>
       )}
 
-      {(!compact || log.request_ip) && (
-        <td className="whitespace-nowrap font-mono text-muted-foreground text-[11px] align-middle max-md:flex max-md:gap-2 md:px-2 md:py-1">
-          {compact && (
-            <span className="block font-sans text-xs text-muted-foreground">
-              {t("requestLogs.requestIp")}
-            </span>
-          )}
-          <span
-            className={cn(
-              "inline-block align-bottom transition-[filter] duration-150",
-              !showIp && "blur-[3px]",
-            )}
-            title={showIp ? log.request_ip || "-" : undefined}
-          >
-            {log.request_ip || "-"}
-          </span>
-        </td>
+      {features.clientIps && (!compact || log.request_ip) && (
+        <RequestIpCell ip={log.request_ip} compact={!!compact} shown={showIp} />
       )}
     </>
   );
@@ -1298,7 +1294,9 @@ function TokenCount({
 }) {
   if (!unavailable && rows.length <= 1) {
     return (
-      <span className={cn("inline-flex cursor-default", triggerClassName)}>{trigger}</span>
+      <span className={cn("inline-flex cursor-default", triggerClassName)}>
+        {trigger}
+      </span>
     );
   }
   return (

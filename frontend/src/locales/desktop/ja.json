@@ -59,11 +59,12 @@
 		"pick": "使用したい順に Provider を選択してください。",
 		"needProvider": "Provider を 1 つ以上選択してください。",
 		"needName": "名前を入力してください。",
-		"allHint": "Provider ページの順にすべて使用します",
+		"allHint": "設定ファイルの順にすべて使用します",
 		"fileOnly": "{{name}} を設定ファイルで編集",
 		"deleteTitle": "プロファイルを削除",
 		"deleteHint": "{{name}} を設定ファイルから削除します。含まれる Provider はそのまま残ります。",
-		"activeOrder": "使用中のプロファイル {{name}} には独自の順序があります。"
+		"activeOrder": "プロファイル「{{name}}」を使用中です。ここでの並べ替えは、その順序に反映されます。",
+		"skipped": "プロファイル「{{name}}」はこの Provider を使用しません"
 	},
 	"clients": {
 		"name": "クライアント",

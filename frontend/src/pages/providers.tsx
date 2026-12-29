@@ -7,6 +7,7 @@ import {
   type Dispatch,
   type SetStateAction,
 } from "react";
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router-dom";
 import { Plus, SearchX, Server } from "lucide-react";
@@ -27,7 +28,6 @@ import { PageHeader } from "@/components/ui/page-header";
 import { TablePageSkeleton } from "@/components/ui/page-skeleton";
 import { QueryError } from "@/components/ui/query-error";
 import { useMediaQuery } from "@/hooks/use-media-query";
-import { ProviderOrderHint } from "@/components/service/provider-order-hint";
 import type {
   ModelMetadataRecord,
   ModelPriceRecord,
@@ -37,6 +37,7 @@ import type {
   TransformRegistryItem,
 } from "@/lib/api";
 import { toastApiError } from "@/lib/api-error";
+import { useActiveProfile, type Profile } from "@/lib/service";
 import { DashboardScrollParentContext } from "@/lib/dashboard-scroll";
 import {
   deleteProviderOptimistic,
@@ -69,11 +70,6 @@ interface FocusRequest {
   providerId: string;
   channelId: string | null;
   index: number;
-}
-
-function OrderHint() {
-  const { t } = useTranslation();
-  return features.profiles ? <ProviderOrderHint /> : t("providers.description");
 }
 
 function providerNeedsAttention(provider: Provider): boolean {
@@ -315,12 +311,35 @@ function ProvidersDialogs({
 export function ProvidersPage() {
   return (
     <ChannelTestProvider>
-      <ProvidersPageContent />
+      {features.profiles ? (
+        <ActiveProfileProviders />
+      ) : (
+        <ProvidersPageContent profile={null} />
+      )}
     </ChannelTestProvider>
   );
 }
 
-function useProvidersPageData() {
+const orderHint = (profile: Profile | null, t: TFunction) =>
+  profile
+    ? t("profiles.activeOrder", { name: profile.name })
+    : t("providers.description");
+
+/** Only the providers that the active profile uses have an order. */
+function usedProviders(providers: Provider[], profile: Profile | null) {
+  /** The name of the profile, when it does not use the provider. */
+  const skippedBy = (id: string) =>
+    profile?.providers.includes(id) ? undefined : profile?.name;
+  const used = providers.filter(({ id }) => skippedBy(id) === undefined);
+  return { skippedBy, usedCount: used.length };
+}
+
+/** The list in the order of the active profile, whose members come first. */
+function ActiveProfileProviders() {
+  return <ProvidersPageContent profile={useActiveProfile()} />;
+}
+
+function useProvidersPageData(profile: Profile | null) {
   const {
     data: providersData,
     error: providersError,
@@ -354,6 +373,7 @@ function useProvidersPageData() {
     [providers],
   );
   return {
+    ...usedProviders(providers, profile),
     providersData,
     providers,
     providersError,
@@ -372,10 +392,10 @@ function useProvidersPageData() {
   };
 }
 
-function ProvidersPageContent() {
+function ProvidersPageContent({ profile }: { profile: Profile | null }) {
   const { t } = useTranslation();
-  const data = useProvidersPageData();
-  const { providers } = data;
+  const data = useProvidersPageData(profile);
+  const { providers, usedCount } = data;
   const [search, setSearch] = useState("");
   const [groupFilter, setGroupFilter] = useState(ALL_GROUPS_VALUE);
   const [statusFilter, setStatusFilter] =
@@ -389,13 +409,11 @@ function ProvidersPageContent() {
   const list = useRef<VirtuosoHandle>(null);
   const [expanded, setExpanded] = useState(() => new Set<string>());
   const canDrag =
-    useMediaQuery("(pointer: fine)") && providers.length > 1 && !isFiltered;
+    useMediaQuery("(pointer: fine)") && usedCount > 1 && !isFiltered;
   const [createOpen, setCreateOpen] = useState(false);
   const [editProvider, setEditProvider] = useState<Provider | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Provider | null>(null);
-  const [draggingProviderId, setDraggingProviderId] = useState<string | null>(
-    null,
-  );
+  const [draggingId, setDraggingId] = useState<string | null>(null);
 
   const searchResults = useMemo(
     () => searchProviders(data.directory, query),
@@ -444,9 +462,9 @@ function ProvidersPageContent() {
         : new Set(filteredRows.map((row) => row.provider.id)),
     );
   const handleDrop = (targetProviderId: string) => {
-    const from = providers.findIndex((p) => p.id === draggingProviderId);
+    const from = providers.findIndex((p) => p.id === draggingId);
     const to = providers.findIndex((p) => p.id === targetProviderId);
-    setDraggingProviderId(null);
+    setDraggingId(null);
     if (from >= 0 && to >= 0) actions.moveProvider(from, to);
   };
 
@@ -467,7 +485,7 @@ function ProvidersPageContent() {
       >
         <PageHeader
           title={t("providers.title")}
-          description={<OrderHint />}
+          description={orderHint(profile, t)}
           actions={
             data.providersError && !data.providersData ? undefined : (
               <AnimatedButton>
@@ -550,17 +568,18 @@ function ProvidersPageContent() {
                       expanded={expanded.has(row.provider.id)}
                       onExpand={toggleExpanded}
                       index={row.index}
-                      total={providers.length}
+                      total={usedCount}
+                      skippedBy={data.skippedBy(row.provider.id)}
                       onEdit={setEditProvider}
                       onDelete={setDeleteTarget}
                       onMove={isFiltered ? undefined : actions.moveProvider}
                       onToggle={actions.handleToggle}
                       onToggleChannel={actions.handleToggleChannel}
                       canDrag={canDrag}
-                      dragging={draggingProviderId === row.provider.id}
-                      onDragStart={setDraggingProviderId}
+                      dragging={draggingId === row.provider.id}
+                      onDragStart={setDraggingId}
                       onDrop={handleDrop}
-                      onDragEnd={() => setDraggingProviderId(null)}
+                      onDragEnd={() => setDraggingId(null)}
                       modelMetadataById={data.metadataById}
                       globalProbeModel={
                         data.settings?.monoize_active_probe_model

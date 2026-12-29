@@ -18,6 +18,8 @@ export const usage: boolean = true;
 export const announcements: boolean = true;
 export const playground: boolean = true;
 export const marketplace: boolean = true;
+/** The address each request came from, as a column of the log. */
+export const clientIps: boolean = true;
 /** Recordings of whole requests. */
 export const capture: boolean = true;
 /** The pages that edit capability rules and custom transforms. The provider dialog has its own part. */
