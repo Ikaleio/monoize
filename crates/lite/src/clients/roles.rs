@@ -116,27 +116,12 @@ const AGY: &[Role] = &[
         gemini!("(?:(?:flash(?:-lite)?|pro|neon)-)?image"),
     ),
 ];
-const OMP: &[Role] = &[
-    setting("role_smol", "Fast tasks"),
-    setting("role_slow", "Complex tasks"),
-    setting("role_tiny", "Titles and step summaries"),
-    setting("role_vision", "Image input"),
-    setting("role_plan", "Planning"),
-    setting("role_commit", "Commit messages"),
-    setting("role_memory", "Memory"),
-    setting("role_task", "Delegated tasks"),
-    setting("role_advisor", "Second opinion"),
-    setting("role_widget", "Widgets"),
-    setting("role_web", "Web search"),
-    setting("role_judge", "Judging"),
-];
 
 pub(super) fn table(kind: ClientKind) -> &'static [Role] {
     match kind {
         ClientKind::ClaudeCode => CLAUDE,
         ClientKind::Codex => CODEX,
         ClientKind::Agy => AGY,
-        ClientKind::Omp => OMP,
         _ => &[],
     }
 }
@@ -216,28 +201,27 @@ impl Rules {
         prior: Option<&Record>,
         key: Option<&Key>,
         settings: &mut ClientSettings,
+        explicit: bool,
     ) -> Result<Self, Error> {
-        let detached = Ownership::changes(prior, key);
-        for id in &detached {
-            settings.options.remove(id);
-        }
-        let roles = table(kind);
-        let mut selected = Vec::new();
-        for conditional in [true, false] {
-            for role in roles {
-                if matches!(role.route, Route::Work(_)) != conditional {
-                    continue;
-                }
-                if let Some(rule) = role.rule(settings) {
-                    selected.push((role, rule));
-                }
+        let mut detached = Ownership::changes(prior, key);
+        if !explicit {
+            for id in &detached {
+                settings.options.remove(id);
             }
         }
+        let roles = table(kind);
+        let selected: Vec<_> = roles
+            .iter()
+            .filter_map(|role| Some((role, role.rule(settings)?)))
+            .collect();
         let previous = prior.and_then(|r| r.key.as_ref()).map(|lease| &lease.roles);
-        let redirects = merge(key, previous, &detached, &selected);
+        let redirects = merge(key, previous, &detached, &selected, explicit)?;
         let compiled = compile_model_redirects(&redirects).map_err(invalid)?;
         let mut owned = Vec::with_capacity(selected.len());
-        for (role, rule) in selected {
+        for (rule, pattern) in redirects.iter().zip(&compiled) {
+            let Some((role, _)) = selected.iter().find(|(_, chosen)| chosen == rule) else {
+                continue;
+            };
             if key.is_some_and(|k| !k.auth.allows_model(&rule.replace)) {
                 return Err(invalid(format!(
                     "This client's API key does not allow {} for {}.",
@@ -245,13 +229,10 @@ impl Rules {
                 )));
             }
             if rule.request_kind.is_none() {
-                let i = redirects
-                    .iter()
-                    .position(|r| r == &rule)
-                    .expect("merged rule");
-                check_conflict(roles, settings, &compiled[i], role, &rule.replace)?;
+                check_conflict(roles, settings, pattern, role, &rule.replace)?;
             }
-            owned.push((role.id.to_owned(), rule));
+            detached.remove(role.id);
+            owned.push((role.id.to_owned(), rule.clone()));
         }
         Ok(Self {
             ownership: Ownership { owned, detached },
@@ -291,27 +272,59 @@ fn merge(
     previous: Option<&Ownership>,
     detached: &BTreeSet<String>,
     selected: &[(&Role, ModelRedirectRule)],
-) -> Vec<ModelRedirectRule> {
+    explicit: bool,
+) -> Result<Vec<ModelRedirectRule>, Error> {
     let previous = previous.map_or(&[][..], |p| p.owned.as_slice());
-    // A launch or an unset must not change the priority of an edited rule. Only
-    // a new choice needs the generated rules placed after the user's rules.
-    let rebuild = key.is_none()
-        || selected.iter().any(|(role, rule)| {
-            !previous
-                .iter()
-                .any(|(id, old)| role.id == id && rule == old)
-        });
-    let mut result = key.map(|k| k.config.redirects.clone()).unwrap_or_default();
-    result.retain(|rule| {
-        let managed = previous
+    let current = key.map_or(&[][..], |k| k.config.redirects.as_slice());
+    let mut result = Vec::with_capacity(current.len().max(selected.len()));
+    let mut end = None;
+    let mut first_family = None;
+    // Keep the user's rules on the same side of every existing role, including
+    // fallbacks after our last rule. A replacement reuses its own slot.
+    for (index, rule) in current.iter().enumerate() {
+        if let Some((id, _)) = previous
             .iter()
-            .any(|(id, old)| !detached.contains(id) && old == rule);
-        !managed || (!rebuild && selected.iter().any(|(_, keep)| rule == keep))
-    });
-    if rebuild {
-        result.extend(selected.iter().map(|(_, rule)| rule.clone()));
+            .find(|(id, old)| !detached.contains(id) && old == rule)
+        {
+            if let Some((_, new)) = selected.iter().find(|(role, _)| role.id == id) {
+                if new.request_kind.is_none() {
+                    first_family.get_or_insert(result.len());
+                }
+                result.push(new.clone());
+            }
+            end = Some(result.len());
+        } else if explicit
+            && let Some((role, _)) = selected.iter().find(|(_, new)| {
+                new.pattern == rule.pattern && new.request_kind == rule.request_kind
+            })
+        {
+            let number = index + 1;
+            return Err(edit::error(
+                ErrorCode::RoleRuleConflict(role.id, number),
+                format!(
+                    "{} is already set by rule {number} on the API Keys page. Edit or remove it there first.",
+                    role.name
+                ),
+            ));
+        } else {
+            result.push(rule.clone());
+        }
     }
-    result
+    let mut end = end.unwrap_or(result.len());
+    let mut work = first_family.unwrap_or(end);
+    for (_, rule) in selected {
+        if result.contains(rule) {
+            continue;
+        }
+        if rule.request_kind.is_some() {
+            result.insert(work, rule.clone());
+            work += 1;
+        } else {
+            result.insert(end, rule.clone());
+        }
+        end += 1;
+    }
+    Ok(result)
 }
 
 fn check_conflict(
