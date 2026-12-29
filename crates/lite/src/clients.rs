@@ -96,6 +96,15 @@ impl Plan<'_> {
     }
 
     fn add(&mut self, target: Target, patch: Value) -> Result<(), Error> {
+        if matches!(self.action, Action::Launch)
+            && self.settings.mode != ClientMode::Launch
+            && let Some(old) = self.previous().iter().find(|e| e.path == target.file.path)
+            && target.file.source.as_ref() != Some(&old.written)
+            && !target.file.path.starts_with(files::private("")?)
+        {
+            self.changes.keep(old.clone());
+            return Ok(());
+        }
         self.changes.add(target, patch, &self.token, None)
     }
 
@@ -190,7 +199,7 @@ impl Client {
         if matches!(action, Action::Refresh) {
             return Ok(PathBuf::new());
         }
-        if mode == ClientMode::Default
+        if mode != ClientMode::Launch
             && !matches!(action, Action::Launch)
             && detect::apps(self.bin, self.desktop, self.ide)
                 .iter()
@@ -200,6 +209,14 @@ impl Client {
             return Ok(PathBuf::new());
         }
         detect::require(self.bin)
+    }
+}
+
+pub(super) fn discover_versions() {
+    for client in CLIENTS {
+        if let Some(path) = detect::program(client.bin) {
+            detect::version(&path, true);
+        }
     }
 }
 

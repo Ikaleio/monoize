@@ -215,6 +215,10 @@ pub(super) struct Changes {
 }
 
 impl Changes {
+    pub fn keep(&mut self, entry: Entry) {
+        self.files.push(entry);
+    }
+
     pub fn add(
         &mut self,
         target: Target,

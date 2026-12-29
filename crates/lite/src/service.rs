@@ -93,6 +93,7 @@ pub fn run_service<F: Future<Output = ()>>(
         control::Listener::bind().map_err(|e| format!("Could not start Lite control: {e}"))?
     };
     let (stop, stopping) = oneshot::channel();
+    control_rt.spawn_blocking(clients::discover_versions);
     let task = control_rt.spawn(control::serve(listener, control));
     let thread = std::thread::Builder::new()
         .name("lite-control".into())

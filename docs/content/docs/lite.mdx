@@ -146,6 +146,8 @@ Undo works without the service or the client. It restores the original files, pr
 
 With a ChatGPT login, Codex uses `openai` to keep sessions together. Its base URL includes the client's Lite key. **Codex can show it in the model picker and store it in local logs.** If Lite listens beyond loopback, that key also grants network access. Without a login, Codex uses a separate provider. Its sessions need that provider to resume, even after you sign in later. Reconnect to use the new login. Claude Code can require a copy of a session after an account change. If a saved model is no longer available after undo, select a working model explicitly before resuming.
 
+For Codex, **Add to model list** also adds a provider to the shared settings for the desktop app and IDE. If the provider picker is available, select Monoize, restart, and choose a model in a new session. These sessions are listed separately. After undo, add the provider again to continue them. This does not route ordinary ChatGPT chats through Lite.
+
 ## Read the log
 
 The terminal shows one line for each finished request:

@@ -8,13 +8,13 @@ pub(super) const CLIENT: Client = Client {
     bin: "codex",
     desktop: Some("Codex"),
     ide: Some("openai.chatgpt-"),
-    modes: &[ClientMode::Launch, ClientMode::Default],
+    modes: &[ClientMode::Launch, ClientMode::Beside, ClientMode::Default],
     options: &["model", "web_search", "reasoning"],
     configure,
 };
 
-fn provider(plan: &Plan<'_>, id: &str) -> Result<Value, Error> {
-    if plan.signed_in {
+fn provider(plan: &Plan<'_>, id: &str, builtin: bool) -> Result<Value, Error> {
+    if builtin {
         let mut url =
             reqwest::Url::parse(plan.base).map_err(|_| invalid("Check the gateway URL."))?;
         url.path_segments_mut()
@@ -30,12 +30,47 @@ fn provider(plan: &Plan<'_>, id: &str) -> Result<Value, Error> {
     if plan.profile.native_compaction == Some(true) {
         entry["capabilities"] = json!({"remote_compaction":"v2"});
     }
-    if plan.profile.image_generation == Some(true)
-        || plan.catalog.images.iter().any(|name| name == "gpt-image-2")
+    if plan.option("role_image").is_some()
+        || plan
+            .catalog
+            .image_targets()
+            .any(|name| name == "gpt-image-2")
     {
         entry["http_headers"] = json!({"x-openai-actor-authorization":"monoize"});
     }
     Ok(json!({"model_provider":id,"model_providers":{(id):entry}}))
+}
+
+fn beside(plan: &mut Plan<'_>, id: &str) -> Result<Value, Error> {
+    let mut patch = provider(plan, id, false)?;
+    patch.as_object_mut().unwrap().remove("model_provider");
+    let entry = &mut patch["model_providers"][id];
+    entry["wire_api"] = "responses".into();
+    entry["requires_openai_auth"] = false.into();
+    #[cfg(unix)]
+    {
+        let key = files::private("codex.key")?;
+        plan.add(plan.target(&key, Format::Private)?, json!(plan.token))?;
+        entry
+            .as_object_mut()
+            .unwrap()
+            .remove("experimental_bearer_token");
+        entry["auth"] = json!({"command":"/bin/cat","args":[key]});
+    }
+    Ok(patch)
+}
+
+// The desktop provider picker changes only the pointer. Removing its target
+// without the pointer would leave every Codex app unable to start.
+pub(super) fn restore_selection(before: &Value, last: &Value, now: &Value, patch: &mut Value) {
+    if let Some(id) = now["model_provider"].as_str()
+        && last["model_providers"].get(id).is_some()
+        && before["model_providers"].get(id).is_none()
+    {
+        for field in ["model_provider", "model"] {
+            patch[field] = before[field].clone();
+        }
+    }
 }
 
 fn configure(plan: &mut Plan<'_>) -> Result<(), Error> {
@@ -49,7 +84,12 @@ fn configure(plan: &mut Plan<'_>) -> Result<(), Error> {
     let path = home.join(format!("{id}.config.toml"));
     let profile = plan.target(&path, Format::Toml)?;
     plan.sign_in(&["login", "status"]);
-    let mut patch = provider(plan, &id)?;
+    let shared = plan.settings.mode == ClientMode::Beside;
+    let mut patch = if shared && !plan.signed_in {
+        json!({"model_provider":id})
+    } else {
+        provider(plan, &id, plan.signed_in)?
+    };
     if let Some(path) = bundled::catalog(plan)? {
         patch["model_catalog_json"] = json!(path);
     }
@@ -68,6 +108,14 @@ fn configure(plan: &mut Plan<'_>) -> Result<(), Error> {
     }
     if plan.default_mode() {
         plan.add(user, patch.clone())?;
+    } else if shared {
+        if user.data.get("model_catalog_json").is_some() {
+            return Err(invalid(
+                "The existing Codex model_catalog_json overrides provider catalogs. Use Launch instead.",
+            ));
+        }
+        let entry = beside(plan, &id)?;
+        plan.add(user, entry)?;
     }
     patch["features"] = json!({"unbounded_connection_retries":false});
     // /model writes the choice into our profile, not into the user's global file.

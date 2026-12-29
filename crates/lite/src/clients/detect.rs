@@ -138,6 +138,75 @@ pub(super) fn signed_in(program: &Path, args: &[&str]) -> bool {
     output(program, args).is_some()
 }
 
+#[cfg(target_os = "macos")]
+fn app_version(name: &str) -> Option<String> {
+    let (names, id): (&[&str], &str) = match name {
+        "Codex" => (&["ChatGPT", "Codex"], "com.openai.codex"),
+        "Antigravity" => (&["Antigravity"], "com.google.antigravity"),
+        "Antigravity IDE" => (&["Antigravity IDE"], "com.google.antigravity-ide"),
+        _ => return None,
+    };
+    let dirs = [
+        env::home_dir()?.join("Applications"),
+        PathBuf::from("/Applications"),
+    ];
+    for root in dirs {
+        for app in names {
+            let path = root.join(format!("{app}.app/Contents/Info.plist"));
+            if !path.is_file() {
+                continue;
+            }
+            let Some(plist) = output(
+                "/usr/bin/plutil",
+                &["-convert", "json", "-o", "-", path.to_str()?],
+            ) else {
+                continue;
+            };
+            if let Ok(doc) = serde_json::from_str::<serde_json::Value>(&plist)
+                && doc["CFBundleIdentifier"] == id
+            {
+                return doc["CFBundleShortVersionString"].as_str().map(String::from);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn app_version(name: &str) -> Option<String> {
+    if name == "Codex" {
+        return output(
+            "powershell.exe",
+            &[
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "(Get-AppxPackage -Name OpenAI.Codex).Version",
+            ],
+        )
+        .filter(|s| !s.is_empty());
+    }
+    let path = PathBuf::from(env::var_os("LOCALAPPDATA")?)
+        .join(format!("Programs/{name}/resources/app/package.json"));
+    manifest_version(&path)
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn app_version(name: &str) -> Option<String> {
+    let bin = match name {
+        "Antigravity" => "antigravity-app",
+        "Antigravity IDE" => "antigravity-ide",
+        _ => return None,
+    };
+    program(bin)?;
+    output("dpkg-query", &["-W", "-f=${Version}", bin])
+}
+
+fn manifest_version(path: &Path) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_reader(fs::File::open(path).ok()?).ok()?;
+    value["version"].as_str().map(String::from)
+}
+
 pub(super) fn apps(
     bin: &str,
     desktop: Option<&str>,
@@ -151,19 +220,11 @@ pub(super) fn apps(
         version: path.and_then(|p| version(&p, false)),
     }];
     if let Some(name) = desktop {
-        let installed = Path::new("/Applications")
-            .join(format!("{name}.app"))
-            .is_dir()
-            || env::home_dir().is_some_and(|h| h.join(format!("Applications/{name}.app")).is_dir())
-            || env::var_os("LOCALAPPDATA").is_some_and(|p| {
-                PathBuf::from(p)
-                    .join(format!("Programs/{name}/{name}.exe"))
-                    .is_file()
-            });
+        let version = app_version(name);
         apps.push(ClientApp {
             kind: ClientAppKind::Desktop,
-            installed,
-            version: None,
+            installed: version.is_some(),
+            version,
         });
     }
     if let (Some(prefix), Some(home)) = (extension, env::home_dir()) {
@@ -175,14 +236,19 @@ pub(super) fn apps(
                     .flatten()
                     .flatten()
             })
-            .filter_map(|entry| {
+            .filter(|entry| {
                 entry
                     .file_name()
-                    .to_str()?
-                    .strip_prefix(prefix)
-                    .map(|v| v.split('-').next().unwrap().to_owned())
+                    .to_str()
+                    .is_some_and(|s| s.starts_with(prefix))
             })
-            .max();
+            .filter_map(|entry| manifest_version(&entry.path().join("package.json")))
+            .max()
+            .or_else(|| {
+                (bin == "agy")
+                    .then(|| app_version("Antigravity IDE"))
+                    .flatten()
+            });
         apps.push(ClientApp {
             kind: ClientAppKind::Ide,
             installed: version.is_some(),

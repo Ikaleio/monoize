@@ -172,6 +172,12 @@ fn set_toml(table: &mut dyn TableLike, patch: &Value) -> Result<(), Error> {
             crate::edit::set_field(table, key, value);
         } else if let Some(value) = next.as_bool() {
             crate::edit::set_field(table, key, value);
+        } else if let Some(args) = next.as_array() {
+            let mut values = toml_edit::Array::new();
+            for arg in args {
+                values.push(arg.as_str().ok_or_else(malformed)?);
+            }
+            crate::edit::set_field(table, key, values);
         } else {
             return Err(malformed());
         }
@@ -223,6 +229,9 @@ pub(super) fn restore(
         if let Some(old) = restored(&before[key], value, &now[key]) {
             patch[key] = old;
         }
+    }
+    if format == Format::Toml {
+        super::codex::restore_selection(&before, &last, &now, &mut patch);
     }
     let source = format.apply(current, &patch)?;
     let empty = source.trim().is_empty()
