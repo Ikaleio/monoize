@@ -335,6 +335,9 @@ impl Call {
                 .decode(attempt, body, self.mask)
                 .map(|response| (Meter::of(&response), Some(response))),
             Reply::Events(mut reader) => match reader.collect().await {
+                _ if reader.meter().is_cut && !reader.has_answer() => {
+                    Err(errors::client_gone().into())
+                }
                 _ if reader.meter().is_cut => Ok((reader.into_meter(), None)),
                 Ok(Ok(response)) => Ok((reader.into_meter(), Some(response))),
                 Ok(Err(error)) => Err(errors::reported_failure(

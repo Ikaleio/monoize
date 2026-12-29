@@ -106,7 +106,8 @@ impl Call {
         });
         let idle_ms = attempt.runtime().stream_idle_timeout_ms.max(1);
         // From here on as with an HTTP response.
-        let reply = stream.reply(idle_ms).await.map_err(|error| Failure {
+        let reply = self.while_wanted(stream.reply(idle_ms)).await?;
+        let reply = reply.map_err(|error| Failure {
             is_final: may_run(attempt, &error),
             ..broken_stream(error, FailureResponse::default())
         })?;
