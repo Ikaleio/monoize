@@ -12,7 +12,9 @@ use monoize_core::{
 #[derive(Default)]
 pub(super) struct Catalog {
     pub models: Vec<(String, ModelProfile)>,
+    /// Image-only entries for clients registering an OpenAI image runner.
     pub images: Vec<String>,
+    other_images: Vec<String>,
 }
 
 fn conversation(profile: &ModelProfile) -> bool {
@@ -55,15 +57,23 @@ impl Catalog {
             .block_on(model_profiles(gateway, auth.clone()))
             .map_err(|_| invalid("Cannot read the model catalog."))?;
         let mut images = Vec::new();
+        let mut other_images = Vec::new();
         models.retain(|(id, profile)| {
-            if profile.image_only {
-                images.push(id.clone());
+            if profile.image_generation.unwrap_or(profile.image_only) {
+                if image_runner(profile) {
+                    images.push(id.clone());
+                } else {
+                    other_images.push(id.clone());
+                }
             }
             conversation(profile)
         });
         if let Some(settings) = wanted {
             for (id, value) in &settings.options {
-                if !model_option(id) || models.iter().any(|(name, _)| name == value) {
+                if id == "role_image"
+                    || !model_option(id)
+                    || models.iter().any(|(name, _)| name == value)
+                {
                     continue;
                 }
                 let profile = rt
@@ -75,7 +85,15 @@ impl Catalog {
                 models.push((value.clone(), profile));
             }
         }
-        Ok(Self { models, images })
+        Ok(Self {
+            models,
+            images,
+            other_images,
+        })
+    }
+
+    pub fn image_targets(&self) -> impl Iterator<Item = &String> {
+        self.images.iter().chain(&self.other_images)
     }
 
     pub fn select<'a>(&'a self, settings: &ClientSettings) -> Option<&'a (String, ModelProfile)> {
@@ -124,6 +142,10 @@ impl Catalog {
             .filter_map(|id| {
                 let changed_by_user = changed.contains(id);
                 let choices = match id {
+                    "role_image" if self.images.is_empty() && self.other_images.is_empty() => {
+                        return None;
+                    }
+                    "role_image" => self.image_targets().cloned().collect(),
                     "web_search" => vec!["cached".into(), "live".into(), "disabled".into()],
                     "thinking" | "reasoning" => {
                         let levels = levels(selected?);
@@ -180,6 +202,7 @@ impl Catalog {
             return false;
         }
         match id {
+            "role_image" => self.image_targets().any(|name| name == value),
             "web_search" => matches!(value, "cached" | "live" | "disabled"),
             "thinking" | "reasoning" => self.select(settings).is_some_and(|(_, p)| {
                 p.reasoning_levels
@@ -193,6 +216,16 @@ impl Catalog {
                 .any(|(name, profile)| name == value && supports(id, profile)),
         }
     }
+}
+
+fn image_runner(profile: &ModelProfile) -> bool {
+    profile.image_only
+        && matches!(
+            profile.protocol,
+            Some(
+                ProviderType::OpenaiImage | ProviderType::OpenrouterImage | ProviderType::Responses
+            )
+        )
 }
 
 fn supports(id: &str, profile: &ModelProfile) -> bool {

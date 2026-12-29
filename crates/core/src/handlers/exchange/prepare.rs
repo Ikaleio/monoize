@@ -38,6 +38,7 @@ impl Call {
         record: Option<&mut dyn RequestRecord>,
     ) -> Result<Prepared, Failure> {
         attempt.upstream_model.clone_into(&mut request.model);
+        self.keep_image_intent(attempt, &mut request);
         self.isolate(attempt, &mut request);
         if self.client == DownstreamProtocol::Images
             && attempt.provider_type == ProviderType::Responses
@@ -94,6 +95,29 @@ impl Call {
             cached_prefix,
             tap,
         })
+    }
+
+    // Gemini can ask for an image by model name alone. After a redirect the name
+    // on the other protocol may no longer imply an image, including on a URP hop.
+    fn keep_image_intent(&self, attempt: &MonoizeAttempt, request: &mut Request) {
+        let Some(source) = self.auth.requested_model.as_deref() else {
+            return;
+        };
+        if attempt.provider_type == ProviderType::Gemini
+            || attempt.source_protocol(self.client) != DownstreamProtocol::Gemini
+            || request.image_generation.is_some()
+            || !request.output_modalities.is_empty()
+        {
+            return;
+        }
+        let original = attempt
+            .snapshot
+            .catalog
+            .resolve(Some(Protocol::Gemini), None, source, None);
+        if original.capabilities.image_output {
+            request.image_generation = Some(Default::default());
+            request.output_modalities = vec![urp::Modality::Text, urp::Modality::Image];
+        }
     }
 
     fn compaction_headers(&self, attempt: &mut MonoizeAttempt, request: &Request) {

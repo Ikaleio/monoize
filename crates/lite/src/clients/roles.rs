@@ -98,6 +98,11 @@ const CODEX: &[Role] = &[
     setting("role_subagent", "Subagents"),
     setting("role_review", "Code review"),
     work("role_title", "Conversation titles", RequestKind::Title),
+    family(
+        "role_image",
+        "Image generation",
+        r"(?i)(?:openai/)?gpt-image-\d+(?:\.\d+)*(?:-[a-z0-9]+)*",
+    ),
 ];
 const AGY: &[Role] = &[
     family("role_flash_lite", "Flash Lite", gemini!("flash-lite")),
@@ -105,6 +110,11 @@ const AGY: &[Role] = &[
     family("role_pro", "Pro", gemini!("pro")),
     family("role_neon", "Neon", gemini!("neon")),
     work("role_subagent", "Subagents", RequestKind::Subagent),
+    family(
+        "role_image",
+        "Image generation",
+        gemini!("(?:(?:flash(?:-lite)?|pro|neon)-)?image"),
+    ),
 ];
 const OMP: &[Role] = &[
     setting("role_smol", "Fast tasks"),
@@ -239,6 +249,12 @@ impl Rules {
         let mut owned = Vec::with_capacity(selected.len());
         for (i, role) in selected.into_iter().enumerate() {
             let rule = &redirects[manual + i];
+            if key.is_some_and(|k| !k.auth.allows_model(&rule.replace)) {
+                return Err(invalid(format!(
+                    "This client's API key does not allow {} for {}.",
+                    rule.replace, role.name
+                )));
+            }
             if rule.request_kind.is_none() {
                 check_conflict(roles, settings, &compiled[manual + i], role, &rule.replace)?;
             }
