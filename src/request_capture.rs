@@ -5,11 +5,7 @@
 //! texts that other captures have as well ([`shared`]). The database only knows whose capture it is
 //! and how long it lives ([`store`]).
 
-use crate::config::ProviderType;
-use crate::decision::DecisionFormat;
-use crate::handlers::DownstreamProtocol;
-use crate::transforms::Plan;
-use crate::urp::codec::images::{FormField, FormValue, decoded_len};
+use monoize_core::capture::AttemptInfo;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -21,59 +17,10 @@ mod store;
 mod view;
 mod writer;
 
-pub(crate) use queue::Reason;
-pub(crate) use record::{
-    AttemptRecorder, CallRecorder, CallSlot, Recorder, body_of, current_attempt, during, watching,
-};
 pub use store::{CaptureReady, CaptureRecord, RequestCaptureStore};
 pub use view::ReadError;
 
 const FORMAT_VERSION: u32 = 3;
-
-/// The protocol that the client speaks, also of the endpoints that do not go through URP.
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum CaptureDownstreamProtocol {
-    Urp,
-    Responses,
-    ChatCompletions,
-    AnthropicMessages,
-    Gemini,
-    ImageGenerations,
-    ImageEdits,
-    Embeddings,
-    Decision(DecisionFormat),
-}
-
-impl From<DownstreamProtocol> for CaptureDownstreamProtocol {
-    fn from(protocol: DownstreamProtocol) -> Self {
-        match protocol {
-            DownstreamProtocol::Urp => Self::Urp,
-            DownstreamProtocol::Responses => Self::Responses,
-            DownstreamProtocol::ChatCompletions => Self::ChatCompletions,
-            DownstreamProtocol::AnthropicMessages => Self::AnthropicMessages,
-            DownstreamProtocol::Gemini => Self::Gemini,
-            // The endpoint for edits names itself, because only its path tells it apart.
-            DownstreamProtocol::Images => Self::ImageGenerations,
-        }
-    }
-}
-
-impl CaptureDownstreamProtocol {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Urp => "urp",
-            Self::Responses => "responses",
-            Self::ChatCompletions => "chat_completions",
-            Self::AnthropicMessages => "anthropic_messages",
-            Self::Gemini => "gemini",
-            Self::ImageGenerations => "image_generations",
-            Self::ImageEdits => "image_edits",
-            Self::Embeddings => "embeddings",
-            Self::Decision(format) => format.as_str(),
-        }
-    }
-}
-
 /// The first line of a file. It has everything that the database needs, so that a file which a
 /// crash left behind can still be registered.
 #[derive(Serialize, Deserialize)]
@@ -114,56 +61,15 @@ struct Finished {
     is_abnormal: bool,
 }
 
-pub(crate) struct AttemptInfo {
-    /// Set by the recorder.
-    pub(crate) number: u32,
-    pub(crate) provider_id: String,
-    pub(crate) channel_id: String,
-    pub(crate) provider_type: ProviderType,
-    pub(crate) upstream_model: String,
-    pub(crate) transforms: Value,
-}
-
-impl AttemptInfo {
-    fn line(&self, at_ms: u64) -> Value {
-        json!({
-            "k": "attempt",
-            "t": at_ms,
-            "n": self.number,
-            "provider_id": self.provider_id,
-            "channel_id": self.channel_id,
-            "provider_type": self.provider_type.as_str(),
-            "upstream_model": self.upstream_model,
-            "transforms": self.transforms,
-        })
-    }
-}
-
-/// The rules that ran, but neither their settings nor their source.
-pub(crate) fn transform_chain(plan: &Plan) -> Value {
-    let rule =
-        |(scope, transform, phase)| json!({"scope": scope, "transform": transform, "phase": phase});
-    Value::Array(plan.rules().map(rule).collect())
-}
-
-/// A multipart form as JSON. It comes from the same fields as the body on the wire.
-pub(crate) fn form_as_json(fields: &[FormField]) -> Value {
-    let parts: Vec<Value> = fields
-        .iter()
-        .map(|FormField { name, value }| match value {
-            FormValue::Text(text) => json!({"name": name, "text": text}),
-            FormValue::File {
-                filename,
-                media_type,
-                data,
-            } => json!({
-                "name": name,
-                "filename": filename,
-                "part_content_type": media_type,
-                "byte_length": decoded_len(data).ok(),
-                "data_base64": data,
-            }),
-        })
-        .collect();
-    json!({"content_type": "multipart/form-data", "parts": parts})
+fn attempt_line(info: &AttemptInfo, at_ms: u64) -> Value {
+    json!({
+        "k": "attempt",
+        "t": at_ms,
+        "n": info.number,
+        "provider_id": info.provider_id,
+        "channel_id": info.channel_id,
+        "provider_type": info.provider_type.as_str(),
+        "upstream_model": info.upstream_model,
+        "transforms": info.transforms,
+    })
 }

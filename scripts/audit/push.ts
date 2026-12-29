@@ -153,6 +153,7 @@ async function audit(head: string, base: string | null) {
       check(tree, [
         Bun.which("mbx") ?? "cargo",
         "clippy",
+        "--workspace",
         "--frozen",
         "--all-targets",
         "--",

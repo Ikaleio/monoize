@@ -21,7 +21,7 @@ const PageHeader = React.forwardRef<HTMLDivElement, PageHeaderProps>(
       return createPortal(
         <div ref={ref} className="flex h-11 min-w-0 items-center gap-1" {...props}>
           <h1
-            className="line-clamp-2 min-w-0 break-words font-display text-xl font-semibold leading-5 tracking-tight max-[375px]:text-lg max-[359px]:text-base"
+            className="line-clamp-2 min-w-0 break-words font-display text-xl font-semibold tracking-tight max-[375px]:text-lg max-[359px]:text-base"
             title={typeof title === "string" ? title : undefined}
           >
             {title}
@@ -58,7 +58,7 @@ const PageHeader = React.forwardRef<HTMLDivElement, PageHeaderProps>(
         {...props}
       >
         <div className="min-w-0 flex-[1_1_16rem]">
-          <h1 className="truncate font-display text-2xl font-semibold tracking-tight text-balance">
+          <h1 className="truncate font-display text-2xl font-semibold leading-9 tracking-tight text-balance">
             {title}
           </h1>
           {description ? <p className="mt-1.5 text-sm text-muted-foreground">{description}</p> : null}

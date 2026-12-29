@@ -1,9 +1,15 @@
+use monoize_core::capture::{RequestCaptureMode, RequestCaptureRetention};
+use monoize_core::monoize_routing::{
+    ResponsesWsMode,
+    groups::canonicalize_group_ids,
+    redirects::{CompiledModelRedirectRule, ModelRedirectRule},
+};
+pub mod currency;
 mod groups;
 mod plans;
 mod request_log_types;
 mod request_logs;
-mod store;
-mod utils;
+pub(crate) mod store;
 
 pub use groups::{CreateGroupInput, Group, GroupStoreError, ReorderGroupsInput, UpdateGroupInput};
 pub use plans::{
@@ -18,11 +24,13 @@ pub use store::UpdateUserInput;
 pub(crate) use store::{allocation_from_ledger, allocation_from_meta, plan_charge_meta};
 
 use crate::db::DbPool;
-use crate::exact_decimal::Multiplier;
-use crate::media::MediaPolicy;
-use crate::transforms::TransformRuleConfig;
-use crate::urp::{capabilities::ScopedCapabilityOverride, compat::wire::DownstreamWireOptions};
 use jiff::Timestamp;
+use monoize_core::exact_decimal::Multiplier;
+use monoize_core::media::MediaPolicy;
+use monoize_core::transforms::TransformRuleConfig;
+use monoize_core::urp::{
+    capabilities::ScopedCapabilityOverride, compat::wire::DownstreamWireOptions,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -139,32 +147,6 @@ pub struct Session {
     pub expires_at: Timestamp,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ModelRedirectRule {
-    pub pattern: String,
-    pub replace: String,
-}
-
-#[derive(Debug, Clone)]
-pub struct CompiledModelRedirectRule {
-    regex: regex::Regex,
-    replace: String,
-}
-
-impl CompiledModelRedirectRule {
-    pub(crate) fn pattern(&self) -> &str {
-        self.regex.as_str()
-    }
-
-    pub(crate) fn is_match(&self, model: &str) -> bool {
-        self.regex.is_match(model)
-    }
-
-    pub(crate) fn replace(&self) -> &str {
-        &self.replace
-    }
-}
-
 /// Routing group selection mode for an API key.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -251,91 +233,6 @@ pub struct ApiKey {
     pub request_capture_retention: RequestCaptureRetention,
     #[serde(default)]
     pub responses_ws_mode: ResponsesWsMode,
-}
-
-/// Named-stream requirement for downstream Responses WebSocket connections made with a key.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ResponsesWsMode {
-    /// Route every turn normally; named turns follow each Channel's `named_streams` policy.
-    #[default]
-    Auto,
-    /// Route every turn only to Channels that preserve named streams.
-    ForceNamed,
-}
-
-impl ResponsesWsMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Auto => "auto",
-            Self::ForceNamed => "force_named",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "auto" => Some(Self::Auto),
-            "force_named" => Some(Self::ForceNamed),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "kebab-case")]
-pub enum RequestCaptureMode {
-    #[default]
-    Off,
-    On,
-}
-
-/// How long the captures of a key live. Normal ones live for at most an hour.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub enum RequestCaptureRetention {
-    #[serde(rename = "5m")]
-    FiveMinutes,
-    #[serde(rename = "1h")]
-    OneHour,
-    #[default]
-    #[serde(rename = "24h")]
-    OneDay,
-    #[serde(rename = "7d")]
-    SevenDays,
-}
-
-impl RequestCaptureRetention {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::FiveMinutes => "5m",
-            Self::OneHour => "1h",
-            Self::OneDay => "24h",
-            Self::SevenDays => "7d",
-        }
-    }
-
-    pub fn duration_seconds(self) -> u64 {
-        match self {
-            Self::FiveMinutes => 300,
-            Self::OneHour => 3_600,
-            Self::OneDay => 86_400,
-            Self::SevenDays => 604_800,
-        }
-    }
-}
-
-impl RequestCaptureMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Off => "off",
-            // The name from before there was only one way to be on. The previous version reads it
-            // too, so its binary still starts after a rollback.
-            Self::On => "capture-all",
-        }
-    }
-
-    pub fn is_on(self) -> bool {
-        self == Self::On
-    }
 }
 
 /// Input for creating a new API key with extended fields
@@ -428,59 +325,6 @@ fn default_true() -> bool {
     true
 }
 
-pub const MAX_MODEL_REDIRECT_PATTERN_BYTES: usize = 256;
-
-pub fn compile_model_redirects(
-    rules: &[ModelRedirectRule],
-) -> Result<Vec<CompiledModelRedirectRule>, String> {
-    if rules.len() > 32 {
-        return Err("too many model redirect rules (max 32)".to_string());
-    }
-
-    rules
-        .iter()
-        .map(|rule| {
-            if rule.pattern.trim().is_empty() {
-                return Err("model redirect pattern must not be empty".to_string());
-            }
-            if rule.replace.trim().is_empty() {
-                return Err("model redirect replace must not be empty".to_string());
-            }
-            if rule.pattern.len() > MAX_MODEL_REDIRECT_PATTERN_BYTES {
-                return Err(format!(
-                    "model redirect pattern exceeds {MAX_MODEL_REDIRECT_PATTERN_BYTES} bytes"
-                ));
-            }
-
-            let regex = regex::Regex::new(&format!("^(?:{})$", rule.pattern))
-                .map_err(|e| format!("invalid model redirect pattern: {e}"))?;
-            Ok(CompiledModelRedirectRule {
-                regex,
-                replace: rule.replace.clone(),
-            })
-        })
-        .collect()
-}
-
-pub fn validate_model_redirects(rules: &[ModelRedirectRule]) -> Result<(), String> {
-    compile_model_redirects(rules).map(|_| ())
-}
-
-/// GR-C1 canonicalization for group-id lists: trim each element, drop empties,
-/// deduplicate preserving first-occurrence order. Ids are opaque — never
-/// lowercased or sorted, because order is routing preference for API keys.
-pub fn canonicalize_group_ids(group_ids: &[String]) -> Vec<String> {
-    let mut canonical: Vec<String> = Vec::with_capacity(group_ids.len());
-    for id in group_ids {
-        let id = id.trim();
-        if id.is_empty() || canonical.iter().any(|existing| existing == id) {
-            continue;
-        }
-        canonical.push(id.to_string());
-    }
-    canonical
-}
-
 /// Returns every group a user can route through in global `sort_order`.
 /// Admins access every group; standard users receive public groups (when
 /// `include_public_groups` is true), explicitly granted private groups, and
@@ -550,35 +394,6 @@ pub fn resolve_effective_groups(
     }
 }
 
-/// R-GRP-1 eligibility: `None` means internal system traffic (all providers
-/// eligible); otherwise the provider's group-id set must intersect
-/// `effective_groups`.
-pub fn is_provider_group_eligible(
-    provider_group_ids: &[String],
-    effective_groups: &Option<Vec<String>>,
-) -> bool {
-    match effective_groups {
-        None => true,
-        Some(groups) => provider_group_ids.iter().any(|id| groups.contains(id)),
-    }
-}
-
-/// R-GRP-2 group-order priority: the index of the first effective group served
-/// by the provider. Callers must only rank group-eligible providers; a
-/// non-matching provider ranks last as a defensive fallback.
-pub fn provider_group_rank(
-    provider_group_ids: &[String],
-    effective_groups: &Option<Vec<String>>,
-) -> usize {
-    match effective_groups {
-        None => 0,
-        Some(groups) => groups
-            .iter()
-            .position(|id| provider_group_ids.contains(id))
-            .unwrap_or(usize::MAX),
-    }
-}
-
 /// Input for updating an existing API key
 #[derive(Debug, Clone, Deserialize)]
 pub struct UpdateApiKeyInput {
@@ -594,7 +409,7 @@ pub struct UpdateApiKeyInput {
     pub group_ids: Option<Vec<String>>,
     #[serde(
         default,
-        deserialize_with = "crate::monoize_routing::deserialize_nullable_override"
+        deserialize_with = "monoize_core::monoize_routing::deserialize_nullable_override"
     )]
     pub max_multiplier: Option<Option<Multiplier>>,
     pub transforms: Option<Vec<TransformRuleConfig>>,
@@ -612,7 +427,7 @@ pub struct UpdateApiKeyInput {
     /// `Some(None)` clears the expiry; `Some(Some(rfc3339))` sets it.
     #[serde(
         default,
-        deserialize_with = "crate::monoize_routing::deserialize_nullable_override"
+        deserialize_with = "monoize_core::monoize_routing::deserialize_nullable_override"
     )]
     pub expires_at: Option<Option<String>>,
 }
@@ -641,5 +456,3 @@ pub struct UserStore {
 }
 
 pub(crate) const RESERVED_INTERNAL_USER_PREFIX: &str = "_monoize_";
-
-pub use utils::{format_nano_to_usd, parse_nano_usd, parse_usd_to_nano};

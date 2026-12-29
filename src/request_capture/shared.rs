@@ -5,8 +5,8 @@
 //! has a directory of its own with hard links to its texts. So the file system counts the users. A
 //! deleted capture can never take a text away from another one, and a crash leaves no wrong count.
 
-use crate::payload;
 use memchr::{memchr, memchr2, memmem};
+use monoize_core::payload;
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::fs::{self, File};

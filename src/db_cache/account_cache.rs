@@ -147,7 +147,7 @@ impl<T: Clone> AccountCache<T> {
         }
         if let Some(victim) = clock.admit(
             key,
-            crate::runtime_settings::current().balance_cache_capacity,
+            monoize_core::runtime_settings::current().balance_cache_capacity,
         ) {
             self.entries.remove(&victim);
         }

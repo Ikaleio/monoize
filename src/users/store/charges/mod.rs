@@ -1,6 +1,6 @@
 mod commit;
 mod journal;
-mod queue;
+pub(crate) mod queue;
 
 pub(in crate::users) use queue::ChargeQueue;
 
@@ -228,7 +228,7 @@ impl UserStore {
         &self,
         user: Option<&str>,
         request: Option<&str>,
-    ) -> impl Send + use<> {
+    ) -> Option<Settlement> {
         user.zip(request)
             .map(|(user, id)| self.charges.begin(user, Some(id.trim())))
     }

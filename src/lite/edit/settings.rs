@@ -1,10 +1,10 @@
 use super::{DocumentMut, Error, Item, Table, View, field};
-use crate::{
+use monoize_core::{
     media::MediaPolicy,
+    monoize_routing::redirects::ModelRedirectRule,
     monoize_routing::{AffinityFailbackMode, MonoizeRuntimeConfig},
     transforms::TransformRuleConfig,
     urp::{capabilities::ScopedCapabilityOverride, compat::wire::DownstreamWireOptions},
-    users::ModelRedirectRule,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -59,6 +59,9 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub(in crate::lite) fn timeout(&self) -> u64 {
+        self.editable.monoize_request_timeout_ms.unwrap()
+    }
     pub(super) fn new(runtime: &MonoizeRuntimeConfig, allowlist: Vec<String>) -> Self {
         Self {
             editable: SettingsPatch {

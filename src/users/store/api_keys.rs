@@ -1,5 +1,6 @@
 use super::*;
-use crate::users::{ApiKeyGroupRoutingMode, ResponsesWsMode};
+use crate::users::ApiKeyGroupRoutingMode;
+use monoize_core::monoize_routing::ResponsesWsMode;
 
 const API_KEY_SELECT_COLUMNS: &str = "a.id, a.user_id, a.name, a.key_prefix, a.key, a.created_at, \
     a.expires_at, a.last_used_at, a.enabled, a.sub_account_enabled, a.sub_account_balance_nano, \
@@ -129,7 +130,8 @@ impl UserStore {
         &self,
         input: &mut CreateApiKeyInput,
         is_admin: bool,
-    ) -> Result<Vec<crate::users::CompiledModelRedirectRule>, String> {
+    ) -> Result<Vec<monoize_core::monoize_routing::redirects::CompiledModelRedirectRule>, String>
+    {
         validate_positive_max_multiplier(input.max_multiplier)?;
         lower_legacy_transform_rules(
             &mut input.transforms,
@@ -138,7 +140,7 @@ impl UserStore {
             &mut input.capability_overrides,
         )?;
         validate_api_key_policies(Some(&input.media_policy), &input.capability_overrides)?;
-        crate::legacy_transform_migration::validate_downstream_wire(&input.downstream_wire)?;
+        monoize_core::transforms::legacy::validate_downstream_wire(&input.downstream_wire)?;
         validate_api_key_transforms(&input.transforms, is_admin, &self.custom_transforms.get())?;
         let compiled = compile_model_redirects(&input.model_redirects)?;
         input.ip_whitelist = canonicalize_ip_whitelist(&input.ip_whitelist)?;

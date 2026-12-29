@@ -164,7 +164,7 @@ pub(super) struct Fence {
 
 // A one-shot fence spans the gap between downstream EOF and actual billing.
 // A waiter snapshots the high-water mark; subsequent turns cannot starve it.
-pub(super) struct Settlement {
+pub(crate) struct Settlement {
     pub(super) owner: Arc<ChargeQueue>,
     pub(super) user: String,
     pub(super) request: Option<String>,

@@ -1,17 +1,15 @@
-use super::{
-    config::{LiteConfig, LiteUpstreamConfig, ordered_pairs, read_config},
-    edit,
-};
-use crate::legacy_transform_migration::{
+use super::config::{LiteConfig, LiteUpstreamConfig, ordered_pairs, read_config};
+use super::edit;
+use monoize_core::media::MediaPolicy;
+use monoize_core::monoize_routing::redirects::ModelRedirectRule;
+use monoize_core::transforms::legacy::{
     lower_legacy_transform_rules, validate_capability_overrides, validate_downstream_wire,
 };
-use crate::media::MediaPolicy;
-use crate::transforms::{self, TransformRuleConfig};
-use crate::urp::{
+use monoize_core::transforms::{self, TransformRuleConfig};
+use monoize_core::urp::{
     capabilities::{ModelAliasRule, ModelCapabilityRule, ScopedCapabilityOverride},
     compat::wire::DownstreamWireOptions,
 };
-use crate::users::ModelRedirectRule;
 use serde::{Deserialize, Deserializer};
 use std::collections::HashMap;
 use std::io::Write;

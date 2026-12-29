@@ -1,12 +1,12 @@
 use crate::app::AppState;
 use crate::dashboard_handlers::session_helpers::{get_current_user, require_admin};
-use crate::error::{AppError, AppResult};
 use crate::users::{
     CreateGroupInput, Group, GroupStoreError, ReorderGroupsInput, UpdateGroupInput,
 };
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
+use monoize_core::error::{AppError, AppResult};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::sync::atomic::Ordering;
@@ -145,10 +145,13 @@ pub async fn delete_group(
     // GR-X6: provider group sets may have changed; force re-validation of
     // in-flight affinity bindings and cached routing decisions.
     {
-        let _health = state.channel_health.lock().unwrap();
+        let _health = state.gateway.channel_health.lock().unwrap();
         // DPT-RC4: GR-X3 rewrote `monoize_providers.group_ids`.
         state.monoize_store.invalidate_routing_catalog();
-        state.routing_config_revision.fetch_add(1, Ordering::AcqRel);
+        state
+            .gateway
+            .routing_config_revision
+            .fetch_add(1, Ordering::AcqRel);
     }
 
     Ok(Json(json!({ "success": true })))

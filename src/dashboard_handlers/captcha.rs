@@ -1,10 +1,10 @@
 use crate::app::AppState;
 use crate::captcha::{BuiltInCapError, BuiltInRedeemRequest};
-use crate::error::{AppError, AppResult};
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use monoize_core::error::{AppError, AppResult};
 
 pub async fn create_captcha_challenge(State(state): State<AppState>) -> AppResult<Response> {
     require_builtin_captcha(&state).await?;

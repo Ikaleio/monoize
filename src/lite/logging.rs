@@ -2,8 +2,8 @@ use super::cli::LogFormat;
 use super::term::{
     AMBER, BOLD_WHITE, CORAL, CYAN, EMERALD, GREEN, MAGENTA, SLATE, VIOLET, stdout_color, styled,
 };
-use crate::auth::{LiteRequestError, LiteRequestSummary};
-use crate::upstream_websocket::{DispatchInput, DispatchTransport};
+use super::{LiteRequestError, LiteRequestSummary};
+use monoize_core::upstream_websocket::{DispatchInput, DispatchTransport};
 use std::fmt;
 use std::io::{self, BufWriter, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -345,7 +345,7 @@ pub(super) fn log_error(error: LiteRequestError<'_>, mask: bool) {
     if !tracing::enabled!(target: REQUEST_TARGET, Level::WARN) {
         return;
     }
-    let masked = mask.then(|| crate::error_sanitize::mask_sensitive_text(error.message));
+    let masked = mask.then(|| monoize_core::error_sanitize::mask_sensitive_text(error.message));
     let error = LiteRequestError {
         message: masked.as_deref().unwrap_or(error.message),
         ..error

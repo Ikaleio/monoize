@@ -1,3 +1,4 @@
+use super::build_app;
 use super::{
     CompiledLiteSnapshot, FlushGuard, LiteCommand, LiteRunArgs, LiteRuntime, LogFormat,
     init_config, init_logging, list_profiles,
@@ -6,15 +7,14 @@ use super::{
     reload::Watcher,
     switch_active_profile, term,
 };
-use crate::app::{AppState, LiteStateInputs, RuntimeConfig, build_app, build_lite_state};
-use crate::error::AppError;
-use crate::image_transform_cache::ImageTransformCache;
-use crate::model_capability_store::ModelCapabilityStore;
-use crate::monoize_routing::MonoizeRoutingStore;
-use crate::node_config::NodeSettings;
-use crate::runtime_settings;
 use axum::Router;
 use axum::http::StatusCode;
+use monoize_core::client_ip::TrustedProxyConfig;
+use monoize_core::error::AppError;
+use monoize_core::gateway::{Gateway as CoreGateway, GatewayInputs, METRICS};
+use monoize_core::http_clients::HttpClients;
+use monoize_core::image_transform_cache::ImageTransformCache;
+use monoize_core::runtime_settings;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
 use tokio::sync::watch;
@@ -76,7 +76,7 @@ fn resolve_local_paths(
 }
 
 pub(super) struct Gateway {
-    state: AppState,
+    pub state: CoreGateway,
     lite: Arc<LiteRuntime>,
     routes_tx: watch::Sender<Router>,
     default_dir: OnceLock<tempfile::TempDir>,
@@ -87,30 +87,19 @@ impl Gateway {
         self.routes_tx.subscribe()
     }
 
-    pub(super) async fn models(&self) -> Vec<String> {
+    pub(super) fn models(&self) -> Vec<String> {
         let snapshot = self.lite.snapshot();
-        let index = self
-            .state
-            .monoize_store
-            .model_index()
-            .await
-            .expect("in-memory model index");
-        index
-            .visible(
-                snapshot.inbound.client_auth().clone(),
-                &snapshot.runtime_config.compiled_global_model_redirects,
-                &Default::default(),
-            )
-            .iter()
-            .map(|model| model.id.to_string())
-            .collect()
+        self.lite.routes.catalog().visible_names(
+            snapshot.inbound.client_auth().clone(),
+            &snapshot.runtime_config.compiled_global_model_redirects,
+        )
     }
 
     pub(super) fn stop(&self) {
         self.state
             .background_shutdown
             .store(true, Ordering::Release);
-        self.state.responses_pool.invalidate();
+        self.state.invalidate_responses_pool();
     }
 
     pub(super) fn cleanup(&self) {
@@ -129,14 +118,17 @@ impl Gateway {
         if old.options.resources().workers != next.options.resources().workers {
             tracing::warn!("Tokio worker changes require restarting monoize lite");
         }
-        state.apply_options(&old.options, &next.options).await?;
+        let proxies = TrustedProxyConfig::parse(&next.options.trusted_proxy_cidrs)?;
+        state
+            .update_resources(&old.options, &next.options, next.proxy_url.as_deref())
+            .await?;
         runtime_settings::publish(next.options.clone());
-        state
-            .monoize_store
-            .replace_in_memory(next.providers.clone(), next.advertise_models.clone());
-        state
-            .model_capability_store
-            .replace_in_memory(next.capability_rules.clone(), next.model_aliases.clone());
+        self.lite
+            .routes
+            .replace(next.providers.clone(), &next.advertise_models);
+        self.lite
+            .capabilities
+            .replace(next.capability_rules.clone(), next.model_aliases.clone());
         state.routing_config_revision.fetch_add(1, Ordering::AcqRel);
         let next_runtime = next.runtime_config.clone();
         let profile = next
@@ -145,10 +137,10 @@ impl Gateway {
             .unwrap_or_else(|| String::from("default"));
         let upstream_count = next.providers.len();
         self.lite.replace(Arc::new(next));
-        state
-            .apply_runtime_settings_update(next_runtime, true)
-            .await;
-        let _ = self.routes_tx.send_replace(build_app(state.clone()));
+        state.publish_runtime(next_runtime, true, || {}).await;
+        let _ = self
+            .routes_tx
+            .send_replace(build_app(state, self.lite.clone(), proxies));
         tracing::info!(
             profile = %profile,
             upstreams = upstream_count,
@@ -174,39 +166,34 @@ impl Gateway {
                 })?,
         );
 
-        let mut node = NodeSettings::primary_default();
-        node.upstream_proxy_url.clone_from(&snapshot.proxy_url);
-        let runtime = RuntimeConfig {
-            listen: snapshot.listen.clone(),
-            metrics_path: snapshot.metrics_path.clone(),
-            database_dsn: String::new(),
-            request_log_spool_dir: None,
-            node_id: String::new(),
-            node,
-        };
-        let monoize_store = MonoizeRoutingStore::in_memory(
-            snapshot.providers.clone(),
-            snapshot.advertise_models.clone(),
-        );
-        let model_capability_store = Arc::new(ModelCapabilityStore::in_memory(
-            snapshot.capability_rules.clone(),
-            snapshot.model_aliases.clone(),
-        ));
         let mut runtime_lite = LiteRuntime::new(Arc::clone(&snapshot));
         runtime_lite.history = history;
         let lite_runtime = Arc::new(runtime_lite);
-        let state = build_lite_state(LiteStateInputs {
-            runtime,
-            monoize_runtime: snapshot.runtime_config.clone(),
-            monoize_store,
-            model_capability_store,
+        let http_clients = HttpClients::new(snapshot.proxy_url.as_deref()).map_err(|error| {
+            AppError::new(StatusCode::BAD_REQUEST, "http_client_init_failed", error)
+        })?;
+        let state = CoreGateway::new(GatewayInputs {
+            host: lite_runtime.clone(),
+            routes: lite_runtime.routes.clone(),
+            capabilities: lite_runtime.capabilities.clone(),
+            runtime: Arc::new(tokio::sync::RwLock::new(Arc::new(
+                snapshot.runtime_config.clone(),
+            ))),
+            http_clients,
             image_transform_cache,
-            lite: lite_runtime.clone(),
+            capture: None,
+            active_probes: false,
+            metrics: METRICS.clone()?,
+            shutdown: Arc::default(),
+            tasks: Default::default(),
         })
-        .await?;
-
-        state.refresh_responses_ws_pool().await;
-        let (routes_tx, _) = watch::channel(build_app(state.clone()));
+        .await;
+        state.start().await;
+        let (routes_tx, _) = watch::channel(build_app(
+            &state,
+            lite_runtime.clone(),
+            TrustedProxyConfig::default(),
+        ));
         Ok(Self {
             state,
             lite: lite_runtime,
@@ -272,6 +259,6 @@ pub async fn run_foreground(
 /// Install logging and TLS once, before starting Lite's runtime.
 pub fn init_lite_process(args: &LiteRunArgs) -> Result<FlushGuard, String> {
     let guard = init_logging(args.log_format)?;
-    crate::upstream_websocket::ensure_rustls_crypto_provider();
+    monoize_core::upstream_websocket::ensure_rustls_crypto_provider();
     Ok(guard)
 }

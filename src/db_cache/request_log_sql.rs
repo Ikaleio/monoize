@@ -100,7 +100,7 @@ pub struct SpoolRequestLog {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub session_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub upstream_dispatch: Option<crate::upstream_websocket::UpstreamDispatch>,
+    pub upstream_dispatch: Option<monoize_core::upstream_websocket::UpstreamDispatch>,
     pub created_at: String,
     pub created_at_unix_ms: i64,
 }

@@ -206,7 +206,7 @@ pub(crate) struct HomeUsage {
 fn charge(row: &QueryResult) -> Result<i128, String> {
     col::<Option<String>>(row, "charge_nano_usd")?
         .as_deref()
-        .map(crate::users::parse_nano_usd)
+        .map(crate::users::currency::parse_nano_usd)
         .transpose()
         .map(|v| v.unwrap_or_default())
 }

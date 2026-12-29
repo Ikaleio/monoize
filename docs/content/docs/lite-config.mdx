@@ -37,6 +37,17 @@ Each `[[upstreams]]` entry is one upstream. Lite tries them in the order they ap
 | --- | --- | --- | --- |
 | `id` | string | required | Unique name of the upstream, shown in the logs |
 | `name` | string | same as `id` | Display name |
+| `enabled` | boolean | `true` | Allow requests to use this upstream |
+| `max_retries` | integer | `-1` | Extra tries across all its channels. `-1` lets Lite try every available channel |
+| `channel_max_retries` | integer | `0` | Extra tries on the same channel |
+| `channel_retry_interval_ms` | integer | `0` | Milliseconds to wait before retrying the same channel |
+| `circuit_breaker_enabled` | boolean | `true` | Temporarily skip a channel after repeated failures |
+| `per_model_circuit_break` | boolean | `false` | Skip only the model that failed on that channel |
+| `honor_rate_limit` | boolean | `false` | Wait after a rate limit response, including the time in `Retry-After` |
+| `active_probe_interval_seconds` | integer | `30` | Seconds between recovery checks |
+| `active_probe_success_threshold` | integer | `1` | Successful checks in a row before traffic resumes |
+| `active_probe_model` | string | automatic | Model to use for the check |
+| `active_probe_stream` | boolean | `true` | Use a streaming request for completion checks |
 | `request_timeout_ms` | integer | top-level value | Request timeout for this upstream |
 | `forwarding` | table | — | Extra fields that may be sent to the upstream, see [forwarding](#forwarding) |
 | `media_policy` | table | — | Image processing, input side only, see [media_policy](#media_policy) |
@@ -44,7 +55,9 @@ Each `[[upstreams]]` entry is one upstream. Lite tries them in the order they ap
 | `transforms` | array of tables | `[]` | Transform rules, see [transforms](#transforms) |
 | `channels` | array of tables | — | Separate routes, see [Channel](#channel) |
 
-Apart from `id` and `name`, every Channel field in the next section can also go directly in `[[upstreams]]`. That's the shortest form when the upstream has a single route.
+For one route, put the Channel fields directly in `[[upstreams]]`. Here `id`, `name`, and `enabled` refer to the whole upstream. To name or disable just one channel, or override `honor_rate_limit` or any `active_probe_*` setting for it, put those fields in `[[upstreams.channels]]`.
+
+By default Lite waits for the cooldown to end without sending extra requests. Setting an `active_probe_*` field makes Lite send recovery checks to a failing channel. These requests may count against your upstream quota.
 
 ## Channel
 
@@ -57,11 +70,14 @@ base_url = "https://api.openai.com"
 models = ["gpt-*"]
 
 [[upstreams.channels]]
+id = "primary"
 api_key_env = "OPENAI_KEY_1"
 weight = 3
 
 [[upstreams.channels]]
+id = "backup"
 api_key_env = "OPENAI_KEY_2"
+honor_rate_limit = true
 ```
 
 | Field | Type | Default | Description |
@@ -74,6 +90,16 @@ api_key_env = "OPENAI_KEY_2"
 | `api_key_env` | string | — | Environment variable that holds the key. Use this or `api_key`, not both |
 | `forward_client_key` | boolean | `false` | Pass the client's own key to the upstream. Can't be combined with the two fields above |
 | `models` | array or table | `["*"]` | Models on offer, see [Get started with Lite](./lite.mdx#listing-models) for the syntax |
+| `enabled` | boolean | `true` | Allow requests on this channel |
+| `passive_failure_count_threshold` | integer | `3` | Failures in the window before the channel is skipped |
+| `passive_window_seconds` | integer | `30` | Seconds of recent failures to count |
+| `passive_cooldown_seconds` | integer | `60` | Seconds to wait before trying the channel again without a check |
+| `passive_rate_limit_cooldown_seconds` | integer | `15` | Minimum wait in seconds when `honor_rate_limit` is on |
+| `session_affinity_auto` | boolean | automatic | Derive a session identifier for requests to this upstream |
+| `affinity_enabled` | boolean | `true` | Prefer the same channel for requests in one session |
+| `affinity_idle_ttl_seconds` | integer | `1800` | Forget the preferred channel after this many idle seconds |
+| `affinity_failback_mode` | string | `"sticky"` | `sticky` keeps the current channel. `prefer_higher_priority` switches back when a higher-priority route recovers |
+| `affinity_failback_delay_seconds` | integer | `300` | Wait this many seconds before switching back |
 | `weight` | integer | `1` | Share of traffic within the upstream. `0` takes the route out of use |
 | `proxy_url` | string | top-level value | Proxy for this route only |
 | `ip_version` | string | automatic | Connect to the upstream over `ipv4` or `ipv6` only. See [Using only IPv4 or IPv6](./add-upstream.mdx#using-only-ipv4-or-ipv6) |

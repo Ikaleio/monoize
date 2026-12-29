@@ -73,7 +73,7 @@ mod tests {
     use super::*;
     use crate::db::DbPool;
     use crate::migration::Migrator;
-    use crate::monoize_routing::MonoizeRoutingStore;
+    use crate::provider_store::MonoizeRoutingStore;
     use crate::settings::SettingsStore;
     use crate::users::UserStore;
     use sea_orm::ConnectionTrait;

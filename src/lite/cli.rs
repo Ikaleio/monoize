@@ -226,7 +226,7 @@ pub fn init_config(path: &Path, force: bool) -> Result<(), String> {
 
 pub enum RootCliOutcome {
     Exit,
-    Serve,
+    Serve { bare: bool },
     Lite(LiteRunArgs),
 }
 
@@ -270,8 +270,7 @@ pub fn dispatch_root_cli() -> Result<RootCliOutcome, String> {
     let mut args = std::env::args_os().skip(1);
     let Some(first_os) = args.next() else {
         if is_noninteractive_or_supervised_env() {
-            crate::app::mark_legacy_bare_startup();
-            return Ok(RootCliOutcome::Serve);
+            return Ok(RootCliOutcome::Serve { bare: true });
         }
         println!("{}", render_root_help(stdout_color()));
         return Ok(RootCliOutcome::Exit);
@@ -289,7 +288,7 @@ pub fn dispatch_root_cli() -> Result<RootCliOutcome, String> {
             Ok(RootCliOutcome::Exit)
         }
         "serve" => match args.next() {
-            None => Ok(RootCliOutcome::Serve),
+            None => Ok(RootCliOutcome::Serve { bare: false }),
             Some(flag)
                 if matches!(flag.to_str(), Some("--help" | "-h")) && args.next().is_none() =>
             {

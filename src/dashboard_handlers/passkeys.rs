@@ -1,13 +1,13 @@
 use super::auth::{self, lock_account};
 use super::session_helpers::{extract_session_token, get_current_user};
 use crate::app::AppState;
-use crate::error::{AppError, AppResult};
 use crate::users::UserStore;
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use monoize_core::error::{AppError, AppResult};
 use sea_orm::{ConnectionTrait, FromQueryResult};
 use serde::{Deserialize, Serialize};
 use serde_json::json;

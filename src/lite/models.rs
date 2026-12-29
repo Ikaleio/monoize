@@ -1,10 +1,10 @@
-use crate::config::ProviderType;
-use crate::error::{AppError, AppResult, append_forwarded_headers};
-use crate::monoize_routing::{MonoizeChannel, MonoizeProvider, MonoizeRuntimeConfig};
-use crate::{bounded_response, upstream};
 use axum::Json;
 use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
+use monoize_core::config::ProviderType;
+use monoize_core::error::{AppError, AppResult, append_forwarded_headers};
+use monoize_core::monoize_routing::{MonoizeChannel, MonoizeProvider, MonoizeRuntimeConfig};
+use monoize_core::{bounded_response, upstream};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
@@ -45,7 +45,8 @@ impl ModelListUpstream {
         {
             return Ok(None);
         }
-        let client = crate::node_config::discovery_client(&channel.egress().or_proxy(proxy))?;
+        let client =
+            monoize_core::http_clients::discovery_client(&channel.egress().or_proxy(proxy))?;
         Ok(Some(Arc::new(Self {
             channel: channel.clone(),
             client,
@@ -63,7 +64,7 @@ impl ModelListUpstream {
         headers: &HeaderMap,
         uri: &Uri,
     ) -> AppResult<Response> {
-        let request = crate::handlers::routing::model_list_request(
+        let request = monoize_core::handlers::routing::model_list_request(
             &self.client,
             &self.channel,
             key,
@@ -72,14 +73,14 @@ impl ModelListUpstream {
         )
         .map_err(|_| failed("invalid upstream model list request"))?;
         let response = if self.is_gemini() && uri.path().ends_with("/v1/models") {
-            match crate::gemini_models::fetch(request, self.timeout).await? {
-                crate::gemini_models::Catalog::Complete(headers, list) => {
+            match monoize_core::gemini_models::fetch(request, self.timeout).await? {
+                monoize_core::gemini_models::Catalog::Complete(headers, list) => {
                     return Ok(finish(
                         gemini_list(list)?,
                         upstream::forwarded_response_headers(&headers),
                     ));
                 }
-                crate::gemini_models::Catalog::Upstream(response) => response,
+                monoize_core::gemini_models::Catalog::Upstream(response) => response,
             }
         } else {
             request
@@ -105,7 +106,7 @@ impl ModelListUpstream {
     }
 }
 
-fn finish(mut result: Response, forwarded: crate::error::ForwardedHeaders) -> Response {
+fn finish(mut result: Response, forwarded: monoize_core::error::ForwardedHeaders) -> Response {
     append_forwarded_headers(&mut result, forwarded);
     result.headers_mut().insert(
         header::CACHE_CONTROL,

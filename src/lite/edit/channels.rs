@@ -1,5 +1,5 @@
 use super::*;
-use crate::monoize_routing::{
+use monoize_core::monoize_routing::{
     CreateMonoizeChannelInput as Input, MonoizeChannel, MonoizeModelEntry, MonoizeProviderType,
     channel_chat_dialect,
 };
@@ -230,7 +230,7 @@ impl ChannelEdit<'_> {
             "chat_dialect",
             &dialect,
             prev.map(|c| &c.chat_dialect),
-            &dialect.filter(|d| *d == crate::urp::ChatDialect::Generic),
+            &dialect.filter(|d| *d == monoize_core::urp::ChatDialect::Generic),
         )?;
         if let Some(options) = input
             .responses

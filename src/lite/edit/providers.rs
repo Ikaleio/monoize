@@ -1,8 +1,8 @@
 use super::{channels, *};
-use crate::monoize_routing::{
+use jiff::Timestamp;
+use monoize_core::monoize_routing::{
     CreateMonoizeProviderInput, MonoizeProvider, ReorderProvidersInput, UpdateMonoizeProviderInput,
 };
-use jiff::Timestamp;
 use toml_edit::ArrayOfTables;
 
 pub(in crate::lite) fn conflict() -> Error {

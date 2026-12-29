@@ -19,6 +19,8 @@ declare const Bun: {
 };
 
 const port = Number(process.env.PORT ?? 4010);
+// Consecutive tool calls can finish within the same millisecond.
+let nextResponseId = Date.now();
 const TEXT_USAGE = { input_tokens: 8, output_tokens: 16 };
 const RESPONSES_USAGE = { ...TEXT_USAGE, total_tokens: 24 };
 const CHAT_USAGE = {
@@ -131,7 +133,7 @@ function chatCompletion(
   finishReason = "stop",
 ) {
   return {
-    id: `chatcmpl_mock_${Date.now()}`,
+    id: `chatcmpl_mock_${nextResponseId++}`,
     object: "chat.completion",
     created: Math.floor(Date.now() / 1000),
     model,
@@ -315,12 +317,10 @@ function responsesEventFrame(
 }
 
 function warmupResponsesEvents(model: string): Record<string, unknown>[] {
-  const id = `resp_mock_${Date.now()}`;
-  const createdAt = Math.floor(Date.now() / 1000);
   const response = {
-    id,
+    id: `resp_mock_${nextResponseId++}`,
     object: "response",
-    created_at: createdAt,
+    created_at: Math.floor(Date.now() / 1000),
     model,
     status: "completed",
     output: [],
@@ -422,7 +422,7 @@ function responsesEvents(
   reasoning: boolean,
 ): MockEvent[] {
   const response = {
-    id: `resp_mock_${Date.now()}`,
+    id: `resp_mock_${nextResponseId++}`,
     object: "response",
     created_at: Math.floor(Date.now() / 1000),
     model,
@@ -495,7 +495,7 @@ function messagesStream(
     {
       type: "message_start",
       message: {
-        id: `msg_mock_${Date.now()}`,
+        id: `msg_mock_${nextResponseId++}`,
         type: "message",
         role: "assistant",
         model,
@@ -593,7 +593,7 @@ function systemOneResponse(body: unknown): Response {
 
 function responsesObject(model: string, text: string) {
   return {
-    id: `resp_mock_${Date.now()}`,
+    id: `resp_mock_${nextResponseId++}`,
     object: "response",
     created: Math.floor(Date.now() / 1000),
     model,
@@ -616,7 +616,7 @@ function chatStream(
 ): string[] {
   const text = `${collectChatText(messages)}${echoSuffix(body)}`;
   const base = {
-    id: `chatcmpl_mock_${Date.now()}`,
+    id: `chatcmpl_mock_${nextResponseId++}`,
     object: "chat.completion.chunk",
     created: Math.floor(Date.now() / 1000),
     model,
@@ -665,7 +665,7 @@ function messagesResponse(body: Record<string, unknown>): Response {
     );
   }
   return jsonResponse({
-    id: `msg_mock_${Date.now()}`,
+    id: `msg_mock_${nextResponseId++}`,
     type: "message",
     role: "assistant",
     model,

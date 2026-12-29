@@ -1,7 +1,6 @@
 use super::session_helpers::get_current_user;
 use crate::{
     app::AppState,
-    error::{AppError, AppResult},
     users::home::{Filter, UsageQuery},
 };
 use axum::{
@@ -14,6 +13,7 @@ use jiff::{
     SignedDuration, Timestamp,
     tz::{AmbiguousOffset, TimeZone},
 };
+use monoize_core::error::{AppError, AppResult};
 use serde::Deserialize;
 
 const DAY: i64 = 86_400_000;
@@ -122,7 +122,7 @@ impl Params {
             || self
                 .session
                 .as_ref()
-                .is_some_and(|id| crate::client_sessions::normalize(id).as_ref() != Some(id))
+                .is_some_and(|id| monoize_core::client_sessions::normalize(id).as_ref() != Some(id))
         {
             return Err(invalid());
         }

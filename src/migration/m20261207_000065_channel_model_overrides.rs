@@ -171,7 +171,8 @@ mod tests {
     use super::*;
     use crate::db::DbPool;
     use crate::migration::Migrator;
-    use crate::monoize_routing::{MonoizeProviderType, MonoizeRoutingStore};
+    use crate::provider_store::MonoizeRoutingStore;
+    use monoize_core::monoize_routing::MonoizeProviderType;
 
     #[tokio::test]
     async fn model_override_migration_preserves_precedence_and_dialect() {

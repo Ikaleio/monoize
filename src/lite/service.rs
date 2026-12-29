@@ -5,8 +5,8 @@ use super::{
     listener::{Listeners, Serve},
     reload::{Trigger, Watcher},
 };
-use crate::resources::Workers;
 use monoize_control::{ClientConnection, Error, ErrorCode};
+use monoize_core::resources::Workers;
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicBool},
@@ -85,7 +85,7 @@ pub fn run_service<F: Future<Output = ()>>(
         let rt = workers.build().map_err(|e| e.to_string())?;
         let shutdown = shutdown(Arc::new(AtomicBool::new(false)));
         let again = rt.block_on(async {
-            let mut manager = Manager {
+            let manager = Manager {
                 path: path.clone(),
                 workers,
                 listeners: Listeners::new(serve, Some(history.clone())),
@@ -150,7 +150,7 @@ impl Manager<'_> {
                         if restarting {continue;}
                         restarting=true;
                         self.listeners.retire();
-                        self.updates.send_modify(|view|{let view=Arc::make_mut(view);view.service.serving=None;view.service.restart_required=true;view.access=None;});
+                        self.updates.send_modify(|view|{let view=Arc::make_mut(view);view.service.serving=None;view.service.restart_required=true;view.access=None;view.gateway=None;});
                         if self.listeners.draining.is_empty(){break;}
                     }
                     None=>break,
@@ -217,12 +217,13 @@ impl Manager<'_> {
         if let Some(active) = &self.listeners.active {
             state.serving = Some(active.access.base_url.clone());
             state.models = if applied {
-                active.gateway.models().await
+                active.gateway.models()
             } else {
                 state.restart_required = previous.service.restart_required;
                 previous.service.models.clone()
             };
             let access = active.access.clone();
+            view.gateway = Some(active.gateway.state.clone());
             view.access = Some(access.clone());
             if previous.access.as_ref() != Some(&access) {
                 blocking(move || {

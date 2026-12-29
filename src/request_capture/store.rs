@@ -2,11 +2,12 @@
 
 use super::queue::{Job, Queue};
 use super::shared::{SharedTexts, TEXTS};
-use super::{CaptureDownstreamProtocol, Finished, Opening, Recorder, writer};
-use crate::auth::AuthResult;
+use super::{Finished, Opening, writer};
 use crate::db::DbPool;
-use crate::monoize_routing::MonoizeRuntimeConfig;
 use jiff::Timestamp;
+use monoize_core::auth::AuthResult;
+use monoize_core::capture::{CaptureDownstreamProtocol, Recorder};
+use monoize_core::monoize_routing::MonoizeRuntimeConfig;
 use sea_orm::{ConnectionTrait, QueryResult};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
@@ -140,41 +141,6 @@ impl RequestCaptureStore {
     /// A receiver that lagged has to load its rows again.
     pub fn subscribe_ready(&self) -> broadcast::Receiver<CaptureReady> {
         self.ready.subscribe()
-    }
-
-    /// The recorder of a request whose API key asks for captures.
-    pub(crate) async fn record(
-        &self,
-        auth: &AuthResult,
-        request_id: Option<&str>,
-        protocol: CaptureDownstreamProtocol,
-        is_stream: bool,
-    ) -> Option<Recorder> {
-        if !auth.request_capture_mode.is_on() {
-            return None;
-        }
-        let queue = self.queue.as_ref()?;
-        if !self.runtime.read().await.request_capture_enabled {
-            return None;
-        }
-        let created_at = Timestamp::now();
-        let seconds = auth.request_capture_retention.duration_seconds();
-        let opening = Opening {
-            capture: self.next.fetch_add(1, Relaxed),
-            max_bytes: crate::runtime_settings::current().request_capture_max_session_bytes,
-            id: uuid::Uuid::new_v4().simple().to_string(),
-            request_id: request_id?.to_owned(),
-            user_id: auth.user_id.clone()?,
-            api_key_id: auth.api_key_id.clone()?,
-            created_at: format!("{created_at:.3}"),
-            created_at_ms: created_at.as_millisecond(),
-            retention_ms: seconds as i64 * 1000,
-            protocol: protocol.as_str().to_owned(),
-            stream: is_stream,
-        };
-        let recorder = Recorder::new(opening.capture, queue.clone(), opening.max_bytes);
-        queue.send(Job::Open(Box::new(opening)));
-        Some(recorder)
     }
 
     /// The files that the last process did not compress and register, also of requests that ran when
@@ -553,4 +519,40 @@ fn data_dir(dsn: &str) -> PathBuf {
         .filter(|path| !path.is_empty());
     path.and_then(|path| Path::new(path).parent())
         .map_or_else(|| PathBuf::from("./data"), Path::to_path_buf)
+}
+
+#[async_trait::async_trait]
+impl monoize_core::capture::Capture for RequestCaptureStore {
+    /// The recorder of a request whose API key asks for captures.
+    async fn record(
+        &self,
+        auth: &AuthResult,
+        request_id: Option<&str>,
+        protocol: CaptureDownstreamProtocol,
+        is_stream: bool,
+    ) -> Option<Recorder> {
+        let queue = self.queue.as_ref()?;
+        if !self.runtime.read().await.request_capture_enabled {
+            return None;
+        }
+        let created_at = Timestamp::now();
+        let seconds = auth.request_capture_retention.duration_seconds();
+        let opening = Opening {
+            capture: self.next.fetch_add(1, Relaxed),
+            max_bytes: monoize_core::runtime_settings::current().request_capture_max_session_bytes,
+            id: uuid::Uuid::new_v4().simple().to_string(),
+            request_id: request_id?.to_owned(),
+            user_id: auth.user_id.clone()?,
+            api_key_id: auth.api_key_id.clone()?,
+            created_at: format!("{created_at:.3}"),
+            created_at_ms: created_at.as_millisecond(),
+            retention_ms: seconds as i64 * 1000,
+            protocol: protocol.as_str().to_owned(),
+            stream: is_stream,
+        };
+        let recorder =
+            super::record::WireRecording::start(opening.capture, queue.clone(), opening.max_bytes);
+        queue.send(Job::Open(Box::new(opening)));
+        Some(recorder)
+    }
 }

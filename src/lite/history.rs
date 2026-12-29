@@ -1,118 +1,288 @@
-use crate::auth::{LiteRequestError, LiteRequestSummary};
-use monoize_control::{HISTORY_LIMIT, Outcome, RequestEntry, Tokens};
-use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use super::{CompiledLiteSnapshot, service::Control};
+use jiff::Timestamp;
+use monoize_core::{
+    auth::AuthResult,
+    gateway::host::{LoggedError, Outcome, RequestLogContext},
+    handlers::MonoizeAttempt,
+    monoize_routing::console::{LIVE_USAGE_WINDOW_SECONDS, ProviderLiveUsage},
+    request_log::*,
+    timestamps,
+    urp::Usage,
+};
+use serde_json::Value;
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::{Arc, Mutex},
+};
 use tokio::sync::broadcast;
+mod routes;
+pub(super) use routes::routes;
+
+const LIMIT: usize = 500;
+#[derive(Default)]
+struct Rows {
+    recent: VecDeque<Arc<RequestLogRow>>,
+    pending: HashMap<String, Arc<RequestLogRow>>,
+}
 
 pub(super) struct History {
-    recent: Mutex<VecDeque<Arc<RequestEntry>>>,
-    events: broadcast::Sender<Arc<RequestEntry>>,
+    rows: Mutex<Rows>,
+    events: broadcast::Sender<Arc<RequestLogRow>>,
 }
 
 impl History {
     pub(super) fn new() -> Self {
         Self {
-            recent: Mutex::new(VecDeque::with_capacity(HISTORY_LIMIT)),
-            events: broadcast::channel(HISTORY_LIMIT).0,
+            rows: Mutex::default(),
+            events: broadcast::channel(LIMIT).0,
         }
     }
 
-    pub(super) fn subscribe(&self) -> (Vec<RequestEntry>, broadcast::Receiver<Arc<RequestEntry>>) {
-        // The snapshot and the live cursor must have exactly the same cutoff. Do all
-        // string copies and serialization outside the writers' critical section.
-        let recent = self.recent.lock().unwrap();
-        let entries: Vec<_> = recent.iter().cloned().collect();
-        let events = self.events.subscribe();
-        drop(recent);
-        (
-            entries.into_iter().map(Arc::unwrap_or_clone).collect(),
-            events,
-        )
-    }
-
-    fn push(&self, entry: RequestEntry) {
-        let entry = Arc::new(entry);
-        let mut recent = self.recent.lock().unwrap();
-        if recent.len() == HISTORY_LIMIT {
-            recent.pop_front();
+    pub(super) fn usage(&self) -> HashMap<String, ProviderLiveUsage> {
+        let now = Timestamp::now().as_millisecond();
+        let mut result = HashMap::<String, ProviderLiveUsage>::new();
+        let rows: Vec<_> = self.rows.lock().unwrap().recent.iter().cloned().collect();
+        for row in rows {
+            let Some(id) = row.provider.id.as_ref() else {
+                continue;
+            };
+            let ms = timestamps::parse(&row.created_at).unwrap().as_millisecond();
+            if !(now - LIVE_USAGE_WINDOW_SECONDS * 1000..now).contains(&ms) {
+                continue;
+            }
+            let rate = result.entry(id.clone()).or_default();
+            rate.rpm += 1;
+            rate.tpm = rate
+                .tpm
+                .saturating_add(row.tokens.input.unwrap_or_default())
+                .saturating_add(row.tokens.output.unwrap_or_default());
         }
-        recent.push_back(entry.clone());
-        let _ = self.events.send(entry);
+        result
     }
 
-    pub(super) fn summary(&self, summary: &LiteRequestSummary<'_>) {
-        self.push(RequestEntry {
-            id: request_id(summary.request_id),
-            finished_at: jiff::Timestamp::now().as_millisecond(),
-            model: summary.logical_model.into(),
-            upstream_model: Some(summary.upstream_model.into()),
-            upstream: Some(summary.provider_id.into()),
-            duration_ms: summary.duration_ms,
-            first_token_ms: summary.ttft_ms,
-            tokens: summary.usage.map(|usage| Tokens {
-                input: usage.input.unwrap_or_default(),
-                cached: usage.cache_read.unwrap_or_default(),
-                output: usage.output.unwrap_or_default(),
-            }),
-            outcome: if summary.client_gone {
-                Outcome::Stopped
-            } else {
-                Outcome::Completed
-            },
-        });
-    }
-
-    pub(super) fn error(
+    pub(super) fn open(
         &self,
-        error: &LiteRequestError<'_>,
-        snapshot: &super::CompiledLiteSnapshot,
+        auth: &AuthResult,
+        context: RequestLogContext<'_>,
+        attempt: Option<&MonoizeAttempt>,
+    ) -> Option<String> {
+        let id = context.request_id?;
+        let mut rows = self.rows.lock().unwrap();
+        if rows.pending.len() >= LIMIT {
+            return None;
+        }
+        let row = Arc::new(base(auth, context, attempt));
+        rows.pending.insert(id.into(), row.clone());
+        let _ = self.events.send(row);
+        Some(id.into())
+    }
+
+    pub(super) fn cancel(&self, id: &str) {
+        let mut rows = self.rows.lock().unwrap();
+        if let Some(pending) = rows.pending.remove(id) {
+            let mut row = RequestLogRow {
+                id: pending.id.clone(),
+                request_id: pending.request_id.clone(),
+                model: pending.model.clone(),
+                is_stream: pending.is_stream,
+                created_at: pending.created_at.clone(),
+                ..Default::default()
+            };
+            row.status = REQUEST_LOG_STATUS_CLIENT_GONE.into();
+            let _ = self.events.send(Arc::new(row));
+        }
+    }
+
+    pub(super) fn finish(
+        &self,
+        auth: &AuthResult,
+        context: RequestLogContext<'_>,
+        outcome: &Outcome<'_>,
+        snapshot: &CompiledLiteSnapshot,
     ) {
-        // Upstream error bodies can echo credentials even when log masking is disabled.
-        let outcome = if error.code == "client_gone" {
-            Outcome::Stopped
-        } else {
-            // Arbitrary extra headers can carry credentials. Mask longer matches first
-            // so that a key which is also a prefix does not expose another key's tail.
-            let outgoing = snapshot
-                .providers
-                .iter()
-                .flat_map(|p| &p.channels)
-                .flat_map(|c| {
-                    std::iter::once(&c.api_key)
-                        .chain(c.extra_headers.iter().flat_map(|h| h.values()))
-                });
-            let mut keys: Vec<_> = snapshot
-                .inbound
-                .secrets
-                .iter()
-                .chain(outgoing)
-                .filter(|k| !k.is_empty() && error.message.contains(k.as_str()))
-                .collect();
-            keys.sort_unstable_by_key(|k| std::cmp::Reverse(k.len()));
-            let mut message = std::borrow::Cow::Borrowed(error.message);
-            for key in keys {
-                message = message.replace(key, "***").into();
+        let (attempt, usage, ttfb, ttft, tried, error) = match outcome {
+            Outcome::Success(a, s) => (
+                Some(*a),
+                s.usage,
+                s.ttfb_ms,
+                s.ttft_ms,
+                &s.tried_providers,
+                None,
+            ),
+            Outcome::Error(a, e, tried) => {
+                (*a, None, None, None, tried, Some(LoggedError::from(*e)))
             }
-            Outcome::Failed {
-                status: error.status,
-                message: crate::error_sanitize::truncate_error_detail(&message),
-            }
+            Outcome::StreamError(a, s) => (
+                Some(*a),
+                s.usage,
+                s.ttfb_ms,
+                s.ttft_ms,
+                &s.tried_providers,
+                Some(LoggedError::from(s.error)),
+            ),
         };
-        self.push(RequestEntry {
-            id: request_id(error.request_id),
-            finished_at: jiff::Timestamp::now().as_millisecond(),
-            model: error.logical_model.into(),
-            upstream_model: None,
-            upstream: error.provider_id.map(str::to_owned),
-            duration_ms: error.duration_ms,
-            first_token_ms: None,
-            tokens: None,
-            outcome,
-        });
+        let mut row = base(auth, context, attempt);
+        row.timing = RequestLogTiming::new(
+            Some(context.started_at.elapsed().as_millis() as i64),
+            ttfb.map(|n| n as i64),
+            ttft.map(|n| n as i64),
+        );
+        if let Outcome::Success(_, success) = outcome {
+            row.status = if success.client_gone {
+                REQUEST_LOG_STATUS_CLIENT_GONE
+            } else {
+                REQUEST_LOG_STATUS_SUCCESS
+            }
+            .into();
+            row.upstream_dispatch = success.upstream_dispatch;
+            row.upstream_response_model = success.upstream_response_model.clone();
+        }
+        if let Some(error) = error {
+            row.status = if error.code == "client_gone" {
+                REQUEST_LOG_STATUS_CLIENT_GONE
+            } else {
+                REQUEST_LOG_STATUS_ERROR
+            }
+            .into();
+            row.error = RequestLogError {
+                code: Some(error.code.into()),
+                message: Some(error.message.into()),
+                http_status: Some(i64::from(error.status)),
+            };
+        }
+        if !tried.is_empty() {
+            row.tried_providers = serde_json::to_value(&tried[..tried.len().min(32)]).ok();
+        }
+        if let Some(usage) = usage.filter(|u| u.has_counts()) {
+            apply_usage(&mut row, usage);
+        }
+        redact(&mut row, snapshot, auth.passthrough_api_key.as_deref());
+        let mut rows = self.rows.lock().unwrap();
+        if let Some(pending) = rows.pending.remove(&row.id) {
+            row.created_at.clone_from(&pending.created_at);
+        }
+        let row = Arc::new(row);
+        if rows.recent.len() == LIMIT {
+            rows.recent.pop_front();
+        }
+        rows.recent.push_back(row.clone());
+        let _ = self.events.send(row);
     }
 }
 
-fn request_id(id: Option<&str>) -> String {
-    id.map(str::to_owned)
-        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string())
+fn base(
+    auth: &AuthResult,
+    context: RequestLogContext<'_>,
+    attempt: Option<&MonoizeAttempt>,
+) -> RequestLogRow {
+    let id = context
+        .request_id
+        .map(str::to_owned)
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let mut row = RequestLogRow {
+        request_id: Some(id.clone()),
+        id,
+        created_at: timestamps::rfc3339(Timestamp::now() - context.started_at.elapsed()),
+        model: context.model.into(),
+        status: REQUEST_LOG_STATUS_PENDING.into(),
+        is_stream: context.is_stream,
+        request_ip: context.request_ip.map(str::to_owned),
+        request_kind: auth.internal_source.map(str::to_owned),
+        reasoning_effort: context.reasoning_effort.map(str::to_owned),
+        session_ids: auth.client_session_ids.clone(),
+        ..Default::default()
+    };
+    if let Some(a) = attempt {
+        row.provider.id = Some(a.provider_id.clone());
+        row.provider.name = Some(a.provider_name.clone());
+        row.channel.id = Some(a.channel_id.clone());
+        row.channel.name = Some(a.channel_name.clone());
+        row.upstream_model = Some(a.upstream_model.clone());
+        row.effective_provider_type = Some(a.provider_type.as_str().into());
+        row.affinity = RequestLogAffinity {
+            hit: a.affinity_hit,
+            key_hash: a.affinity_key_hash.clone(),
+            target: a.affinity_target.clone(),
+        };
+        row.session_affinity_value = a.session_affinity_value.clone();
+    }
+    row
+}
+
+fn apply_usage(row: &mut RequestLogRow, usage: &Usage) {
+    let counts = usage.total();
+    let number = |n: Option<u64>| n.and_then(|v| i64::try_from(v).ok());
+    let used = |n: Option<u64>| number(n).filter(|v| *v > 0);
+    row.tokens = RequestLogTokens {
+        input: number(counts.input),
+        output: number(counts.output),
+        cache_read: used(counts.cache_read),
+        cache_creation: used(counts.cache_write),
+        tool_prompt: used(counts.tool_prompt),
+        reasoning: used(counts.reasoning),
+        accepted_prediction: used(counts.accepted_prediction),
+        rejected_prediction: used(counts.rejected_prediction),
+    };
+    row.usage = Some(build_usage_breakdown(usage, &counts));
+}
+
+fn redact(row: &mut RequestLogRow, snapshot: &CompiledLiteSnapshot, passthrough: Option<&str>) {
+    // Upstreams sometimes echo their credentials in errors, usage or model names.
+    let outgoing = snapshot
+        .providers
+        .iter()
+        .flat_map(|p| &p.channels)
+        .flat_map(|c| {
+            std::iter::once(&c.api_key).chain(c.extra_headers.iter().flat_map(|h| h.values()))
+        });
+    let mut keys: Vec<_> = snapshot
+        .inbound
+        .secrets
+        .iter()
+        .chain(outgoing)
+        .map(String::as_str)
+        .chain(passthrough)
+        .filter(|k| !k.is_empty())
+        .collect();
+    keys.sort_unstable_by_key(|k| std::cmp::Reverse(k.len()));
+    let sanitize = |s: &mut String| {
+        for key in &keys {
+            if s.contains(*key) {
+                *s = s.replace(*key, "***");
+            }
+        }
+        if s.len() > 4096 {
+            *s = monoize_core::error_sanitize::truncate_error_detail(s);
+        }
+    };
+    for s in [
+        &mut row.error.message,
+        &mut row.error.code,
+        &mut row.upstream_response_model,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        sanitize(s);
+    }
+    if let Some(Value::Array(items)) = row.tried_providers.as_mut() {
+        for item in items.iter_mut().filter_map(Value::as_object_mut) {
+            for v in item.values_mut() {
+                if let Value::String(text) = v {
+                    sanitize(text);
+                }
+            }
+        }
+    }
+    if let Some(extra) = row
+        .usage
+        .as_mut()
+        .and_then(|v| v.get_mut("raw_usage_extra"))
+        && extra.as_object().is_some_and(|m| !m.is_empty())
+    {
+        let text = extra.to_string();
+        if text.len() > 8192 || keys.iter().any(|k| text.contains(*k)) {
+            *extra = serde_json::json!({});
+        }
+    }
 }

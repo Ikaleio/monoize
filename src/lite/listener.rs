@@ -96,7 +96,7 @@ impl Access {
 impl Listeners {
     pub(super) fn new(serve: Serve, history: Option<Arc<History>>) -> Self {
         let mut cleanup = tokio::time::interval(
-            crate::image_transform_cache::ImageTransformCache::default_cleanup_interval(),
+            monoize_core::image_transform_cache::ImageTransformCache::default_cleanup_interval(),
         );
         cleanup.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         Self {

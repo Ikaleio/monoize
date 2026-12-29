@@ -270,7 +270,7 @@ function TransformCard({
     <Card className="flex h-full flex-col gap-1.5 p-3 md:gap-3 md:p-5">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
-          <h3 className="truncate text-base font-semibold leading-tight">{item.name}</h3>
+          <h3 className="truncate text-base font-semibold">{item.name}</h3>
           <p className="mt-1 truncate font-mono text-xs text-muted-foreground">{item.id}</p>
         </div>
         <Switch

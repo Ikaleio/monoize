@@ -1,7 +1,6 @@
 mod search;
 use listing::charge_aggregate_columns;
-pub use listing::{RequestLogCursor, RequestLogView};
-pub use search::RequestLogSearch;
+pub use monoize_core::request_log::{RequestLogCursor, RequestLogSearch, RequestLogView};
 
 use super::{
     AnalyticsModelBucketRow, AnalyticsProviderBucketRow, DashboardAnalyticsRaw, InsertRequestLog,
@@ -23,35 +22,7 @@ fn normalize_request_log_filter(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|v| !v.is_empty())
 }
 
-fn request_log_model_filter_max_terms() -> usize {
-    crate::runtime_settings::current().request_log_model_filter_max_terms
-}
-
-fn validate_request_log_model_filter_with_limit(
-    model: Option<&str>,
-    max_terms: usize,
-) -> Result<(), String> {
-    let over_limit = model.is_some_and(|value| {
-        value
-            .split(',')
-            .map(str::trim)
-            .filter(|term| !term.is_empty())
-            .take(max_terms.saturating_add(1))
-            .count()
-            > max_terms
-    });
-    if over_limit {
-        return Err(format!(
-            "request log model filter exceeds the maximum of {max_terms} terms"
-        ));
-    }
-    Ok(())
-}
-
-fn validate_request_log_model_filter(model: Option<&str>) -> Result<(), String> {
-    validate_request_log_model_filter_with_limit(model, request_log_model_filter_max_terms())
-}
-
+use monoize_core::request_log::validate_request_log_model_filter;
 fn parse_optional_json_text(value: Option<String>, column: &str) -> Result<Option<Value>, String> {
     value
         .map(|raw| {
@@ -360,7 +331,7 @@ fn row_to_request_log(row: &sea_orm::QueryResult) -> Result<RequestLogRow, Strin
         session_affinity_value: request_log_row_value(row, "session_affinity_value")?,
         upstream_dispatch: request_log_row_value::<Option<String>>(row, "upstream_dispatch_json")?
             .and_then(|json| serde_json::from_str(&json).ok()),
-        has_capture: row_bool(row, "has_capture")?,
+        has_capture: Some(row_bool(row, "has_capture")?),
         provider: RequestLogProvider {
             id: request_log_row_value(row, "provider_id")?,
             name: request_log_row_value(row, "provider_name")?,
@@ -375,14 +346,14 @@ fn row_to_request_log(row: &sea_orm::QueryResult) -> Result<RequestLogRow, Strin
             key_hash: request_log_row_value(row, "affinity_key_hash")?,
             target: request_log_row_value(row, "affinity_target")?,
         },
-        user: RequestLogUser {
+        user: Some(RequestLogUser {
             id: request_log_row_value(row, "user_id")?,
             username: request_log_row_value(row, "username")?,
-        },
-        api_key: RequestLogApiKey {
+        }),
+        api_key: Some(RequestLogApiKey {
             id: request_log_row_value(row, "api_key_id")?,
             name: request_log_row_value(row, "api_key_name")?,
-        },
+        }),
         tokens: RequestLogTokens {
             input: row_optional_i64(row, "input_tokens")?,
             output: row_optional_i64(row, "output_tokens")?,
@@ -398,13 +369,13 @@ fn row_to_request_log(row: &sea_orm::QueryResult) -> Result<RequestLogRow, Strin
             row_optional_i64(row, "ttfb_ms")?,
             row_optional_i64(row, "ttft_ms")?,
         ),
-        billing: RequestLogBilling {
+        billing: Some(RequestLogBilling {
             charge_nano_usd,
             breakdown: parse_optional_json_text(
                 request_log_row_value(row, "billing_breakdown_json")?,
                 "billing_breakdown_json",
             )?,
-        },
+        }),
         usage: parse_optional_json_text(
             request_log_row_value(row, "usage_breakdown_json")?,
             "usage_breakdown_json",

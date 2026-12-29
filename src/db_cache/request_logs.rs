@@ -166,7 +166,7 @@ impl RequestLogBatcher {
         broadcast: tokio::sync::broadcast::Sender<Vec<InsertRequestLog>>,
         pending_snapshots: Arc<DashMap<String, InsertRequestLog>>,
     ) -> Self {
-        let o = crate::runtime_settings::current();
+        let o = monoize_core::runtime_settings::current();
         let dir = spool_dir_override
             .unwrap_or_else(|| std::path::PathBuf::from(&o.request_log_spool_dir));
         let mut batcher = Self::new_with_limits(
@@ -183,7 +183,9 @@ impl RequestLogBatcher {
 
     fn buffer_limit(&self) -> usize {
         match self.limits {
-            BatcherLimits::Live => crate::runtime_settings::current().request_log_buffer_entries,
+            BatcherLimits::Live => {
+                monoize_core::runtime_settings::current().request_log_buffer_entries
+            }
             BatcherLimits::Fixed {
                 memory_capacity, ..
             } => memory_capacity,
@@ -193,7 +195,7 @@ impl RequestLogBatcher {
     fn spool_limit(&self) -> u64 {
         match self.limits {
             BatcherLimits::Live => {
-                crate::runtime_settings::current().request_log_spool_max_bytes as u64
+                monoize_core::runtime_settings::current().request_log_spool_max_bytes as u64
             }
             BatcherLimits::Fixed {
                 spool_max_bytes, ..
@@ -204,7 +206,7 @@ impl RequestLogBatcher {
     pub(super) fn entry_limit(&self) -> u64 {
         match self.limits {
             BatcherLimits::Live => {
-                crate::runtime_settings::current().request_log_spool_entry_max_bytes as u64
+                monoize_core::runtime_settings::current().request_log_spool_entry_max_bytes as u64
             }
             BatcherLimits::Fixed {
                 spool_entry_max_bytes,

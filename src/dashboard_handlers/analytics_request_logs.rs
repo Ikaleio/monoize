@@ -1,6 +1,5 @@
 use crate::app::AppState;
 use crate::dashboard_handlers::session_helpers::get_current_user;
-use crate::error::{AppError, AppResult};
 use crate::users::{RequestLogCursor, RequestLogView};
 use axum::Json;
 use axum::extract::State;
@@ -10,6 +9,7 @@ use axum::response::{IntoResponse, Sse};
 use dashmap::DashMap;
 use futures_util::{StreamExt, stream};
 use jiff::Timestamp;
+use monoize_core::error::{AppError, AppResult};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -19,41 +19,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::broadcast::error::RecvError;
 
-#[derive(Debug, Deserialize)]
-pub struct RequestLogsQuery {
-    #[serde(default = "default_logs_limit")]
-    pub limit: i64,
-    #[serde(default)]
-    pub offset: i64,
-    #[serde(default)]
-    pub view: RequestLogView,
-    pub cursor: Option<String>,
-    #[serde(default)]
-    pub model: Option<String>,
-    #[serde(default)]
-    pub status: Option<String>,
-    #[serde(default)]
-    pub api_key_id: Option<String>,
-    #[serde(default)]
-    pub channel_id: Option<String>,
-    #[serde(default)]
-    pub username: Option<String>,
-    #[serde(default)]
-    pub search: Option<String>,
-    #[serde(flatten)]
-    pub exact: crate::users::RequestLogSearch,
-    #[serde(default)]
-    pub time_from: Option<String>,
-    #[serde(default)]
-    pub time_to: Option<String>,
-    #[serde(default)]
-    pub scope: Option<String>,
-}
-
-fn default_logs_limit() -> i64 {
-    50
-}
-
+pub use monoize_core::request_log::RequestLogsQuery;
 fn validate_request_log_model_filter(query: &RequestLogsQuery) -> AppResult<()> {
     crate::users::UserStore::validate_request_log_model_filter(query.model.as_deref()).map_err(
         |message| {
@@ -81,34 +47,6 @@ fn request_logs_scope_self(scope: Option<&str>) -> AppResult<bool> {
     }
 }
 
-fn validate_request_log_time_filters(query: &RequestLogsQuery) -> AppResult<()> {
-    let parse = |name: &'static str, value: Option<&str>| {
-        value
-            .map(|value| {
-                crate::timestamps::parse(value).map_err(|_| {
-                    AppError::new(
-                        StatusCode::BAD_REQUEST,
-                        "invalid_time_filter",
-                        format!("{name} must be an RFC 3339 timestamp"),
-                    )
-                    .with_param(name)
-                })
-            })
-            .transpose()
-    };
-    let time_from = parse("time_from", query.time_from.as_deref())?;
-    let time_to = parse("time_to", query.time_to.as_deref())?;
-    if time_from.zip(time_to).is_some_and(|(from, to)| from >= to) {
-        return Err(AppError::new(
-            StatusCode::BAD_REQUEST,
-            "invalid_time_filter",
-            "time_from must be earlier than time_to",
-        )
-        .with_param("time_from"));
-    }
-    Ok(())
-}
-
 struct ResolvedRequestLogsQuery<'a> {
     user_id: Option<&'a str>,
     filters: crate::users::RequestLogFilters<'a>,
@@ -124,54 +62,10 @@ fn resolve_request_logs_query<'a>(
     is_admin: bool,
     scope_self: bool,
 ) -> AppResult<ResolvedRequestLogsQuery<'a>> {
-    validate_request_log_time_filters(query)?;
-    if query
-        .search
-        .as_deref()
-        .is_some_and(|text| text.len() > 2048 || text.split_whitespace().count() > 8)
-    {
-        return Err(AppError::new(
-            StatusCode::BAD_REQUEST,
-            "invalid_log_search",
-            "Use up to eight search terms.",
-        )
-        .with_param("search"));
-    }
-    query.exact.validate().map_err(|field| {
-        AppError::new(
-            StatusCode::BAD_REQUEST,
-            "invalid_log_search",
-            "Invalid log search condition.",
-        )
-        .with_param(field)
-    })?;
-    let limit = query.limit.clamp(1, 200);
-    let offset = query.offset.max(0);
+    let (limit, offset, cursor) = monoize_core::request_log::pagination(query)?;
     let restrict_to_self = scope_self || !is_admin;
     // Channels are admin-only information; non-admin callers ignore this filter.
     let channel_id = is_admin.then_some(query.channel_id.as_deref()).flatten();
-    if (query.cursor.is_some() && query.view != RequestLogView::Page)
-        || (query.view != RequestLogView::Full && offset != 0)
-    {
-        return Err(AppError::new(
-            StatusCode::BAD_REQUEST,
-            "invalid_log_pagination",
-            "Use a cursor with the page view and an offset with the full view.",
-        ));
-    }
-    let cursor = query
-        .cursor
-        .as_deref()
-        .map(serde_json::from_str::<RequestLogCursor>)
-        .transpose()
-        .map_err(|_| {
-            AppError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_log_cursor",
-                "Invalid request log cursor.",
-            )
-            .with_param("cursor")
-        })?;
     let filters = crate::users::RequestLogFilters {
         model: query.model.as_deref(),
         status: query.status.as_deref(),
@@ -250,7 +144,12 @@ pub async fn list_my_request_logs(
     // SAN-CFG5 item 5: skipped entirely when masking is disabled.
     // RL-API15: non-admin callers never receive upstream response models or dispatches.
     if !is_admin {
-        let mask_errors = state.monoize_runtime.read().await.mask_sensitive_info;
+        let mask_errors = state
+            .gateway
+            .monoize_runtime
+            .read()
+            .await
+            .mask_sensitive_info;
         for log in &mut logs.data {
             log.hide_admin_details();
             if mask_errors {
@@ -534,7 +433,7 @@ impl SseConnectionGuard {
 }
 
 fn max_sse_connections_per_user() -> usize {
-    crate::runtime_settings::current().request_log_sse_max_connections_per_user
+    monoize_core::runtime_settings::current().request_log_sse_max_connections_per_user
 }
 
 fn pending_ids(
@@ -556,7 +455,7 @@ struct LiveLogStreamState {
     is_admin: bool,
     user_id: String,
     _guard: SseConnectionGuard,
-    runtime: Arc<tokio::sync::RwLock<Arc<crate::monoize_routing::MonoizeRuntimeConfig>>>,
+    runtime: Arc<tokio::sync::RwLock<Arc<monoize_core::monoize_routing::MonoizeRuntimeConfig>>>,
     pending_request_logs: Arc<DashMap<String, crate::users::InsertRequestLog>>,
     pending: std::vec::IntoIter<(Timestamp, String)>,
     ready_sent: bool,
@@ -666,7 +565,7 @@ pub async fn stream_request_logs(
             is_admin,
             user_id,
             _guard: guard,
-            runtime: state.monoize_runtime.clone(),
+            runtime: state.gateway.monoize_runtime.clone(),
             pending_request_logs,
             pending,
             ready_sent: false,
@@ -677,8 +576,9 @@ pub async fn stream_request_logs(
         (capture_receiver, capture_user_id, is_admin),
         next_capture_event,
     );
-    let stream = stream::select(live_stream, capture_stream)
-        .take_until(super::wait_for_shutdown(state.background_shutdown));
+    let stream = stream::select(live_stream, capture_stream).take_until(
+        monoize_core::gateway::tasks::wait_for_shutdown(state.gateway.background_shutdown),
+    );
 
     let mut response = Sse::new(stream)
         .keep_alive(

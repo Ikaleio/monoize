@@ -1,8 +1,9 @@
 //! Scripts that an administrator writes and stores in the `custom_transforms` table. The engine
-//! that runs them is [`script`](crate::transforms::script).
+//! that runs them is [`script`](crate::custom_transforms::script).
 
 pub mod frontmatter;
 mod limits;
+pub mod script;
 mod store;
 
 pub use frontmatter::{
@@ -15,9 +16,9 @@ pub use store::{
     CustomTransformSnapshotHandle, CustomTransformStore, default_config_schema,
 };
 
-use crate::transforms::Phase;
-use crate::transforms::script::Script;
-use crate::transforms::{Rule, Scripts};
+use crate::custom_transforms::script::Script;
+use monoize_core::transforms::Phase;
+use monoize_core::transforms::{Rule, Scripts};
 use serde_json::Value;
 use std::sync::Arc;
 

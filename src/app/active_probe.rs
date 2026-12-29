@@ -1,5 +1,5 @@
 use super::*;
-use crate::model_price_store::{PriceSnapshot, PricingKeys};
+use crate::model_price_store::PriceSnapshot;
 
 pub(super) mod scheduler;
 
@@ -64,7 +64,7 @@ struct ActiveProbeLogContext<'a> {
     user_id: &'a str,
     provider_id: &'a str,
     provider_name: &'a str,
-    provider_type: crate::monoize_routing::MonoizeProviderType,
+    provider_type: monoize_core::monoize_routing::MonoizeProviderType,
     channel_id: &'a str,
     channel_name: &'a str,
     logical_model: &'a str,
@@ -153,7 +153,7 @@ async fn persist_active_probe_request_log(
         String,
         Option<Arc<crate::model_price_store::ModelPriceRecord>>,
     ),
-    usage: Option<crate::urp::Usage>,
+    usage: Option<monoize_core::urp::Usage>,
     duration_ms: u64,
     reservation: crate::db_cache::RequestLogReservation,
 ) -> Result<(), String> {
@@ -164,7 +164,7 @@ async fn persist_active_probe_request_log(
         ..
     } = context;
     let (pricing_model_key, model_price) = pricing;
-    let usage = usage.filter(crate::settlement::has_counts);
+    let usage = usage.filter(monoize_core::urp::Usage::has_counts);
     let (charge_nano_usd, billing_breakdown_json) = if let Some(price) = model_price.as_deref()
         && let Some(usage) = usage.as_ref()
     {
@@ -207,7 +207,7 @@ async fn persist_active_probe_request_log(
     log.billing_breakdown_json = billing_breakdown_json;
     log.duration_ms = Some(duration_ms);
 
-    crate::handlers::apply_usage_fields(&mut log, usage.as_ref());
+    crate::app::host::request_logging::apply_usage_fields(&mut log, usage.as_ref());
     user_store
         .finalize_reserved_request_log(log, reservation)
         .await

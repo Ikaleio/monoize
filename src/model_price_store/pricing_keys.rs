@@ -1,5 +1,5 @@
 use super::{ModelPriceRecord, ModelPriceStore};
-use crate::monoize_routing::MonoizeRuntimeConfig;
+use crate::settings::SystemSettings;
 use crate::settings::normalize_pricing_model_key;
 use std::{collections::HashMap, sync::Arc};
 
@@ -11,8 +11,8 @@ pub struct PricingKeys {
     aliases: HashMap<String, String>,
 }
 
-impl From<&MonoizeRuntimeConfig> for PricingKeys {
-    fn from(runtime: &MonoizeRuntimeConfig) -> Self {
+impl From<&SystemSettings> for PricingKeys {
+    fn from(runtime: &SystemSettings) -> Self {
         Self {
             suffixes: runtime.reasoning_suffix_map.clone(),
             aliases: runtime.pricing_model_aliases.clone(),
@@ -46,7 +46,7 @@ impl PricingKeys {
     }
 
     pub(crate) async fn load<'a>(
-        self,
+        &self,
         store: &ModelPriceStore,
         routes: impl Iterator<Item = (&'a str, &'a str)>,
     ) -> Result<PriceSnapshot, String> {
@@ -56,7 +56,10 @@ impl PricingKeys {
         ids.sort_unstable();
         ids.dedup();
         let rows = store.list_applicable_by_model_ids(&ids).await?;
-        Ok(PriceSnapshot { keys: self, rows })
+        Ok(PriceSnapshot {
+            keys: self.clone(),
+            rows,
+        })
     }
 }
 
@@ -67,6 +70,10 @@ pub struct PriceSnapshot {
 }
 
 impl PriceSnapshot {
+    pub(crate) fn row(&self, key: &str) -> Option<&ModelPriceRecord> {
+        self.rows.get(key).map(Arc::as_ref)
+    }
+
     pub(crate) fn price(&self, upstream: &str, logical: &str) -> Option<&ModelPriceRecord> {
         self.keys
             .candidates(upstream, logical)

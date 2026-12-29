@@ -1,11 +1,11 @@
 use super::*;
-use crate::handlers::channel_probe::{ChannelProbeOutcome, prepare_channel_probe};
-use crate::monoize_routing::{
-    ChannelProbe, MonoizeChannel, MonoizeProvider, MonoizeProviderType, RecoveryMode,
-    recovery_deadline, recovery_wait, select_channel_probe_model,
-};
-use crate::settings::RetryableFailureClass;
 use futures_util::StreamExt;
+use monoize_core::handlers::channel_probe::{ChannelProbeOutcome, prepare_channel_probe};
+use monoize_core::monoize_routing::failures::RetryableFailureClass;
+use monoize_core::monoize_routing::{
+    ChannelHealthState, ChannelProbe, MonoizeChannel, MonoizeProvider, MonoizeProviderType,
+    RecoveryMode, recovery_deadline, recovery_wait, select_channel_probe_model,
+};
 
 /// Primary-only background loop that probes unhealthy channels and records each
 /// successful probe as a billed request log for the probe system user.
@@ -13,7 +13,7 @@ pub(in crate::app) struct ActiveProbeScheduler {
     pub(in crate::app) state: AppState,
     pub(in crate::app) user_id: String,
     /// Keeps shutdown waiting until the loop has exited.
-    pub(in crate::app) _task_registration: RequestLogTaskRegistration,
+    pub(in crate::app) _task_registration: TaskRegistration,
 }
 
 struct DueKey {
@@ -46,7 +46,10 @@ impl ActiveProbeScheduler {
     }
 
     fn shutting_down(&self) -> bool {
-        self.state.background_shutdown.load(Ordering::Acquire)
+        self.state
+            .gateway
+            .background_shutdown
+            .load(Ordering::Acquire)
     }
 
     async fn run(self) {
@@ -60,9 +63,13 @@ impl ActiveProbeScheduler {
     }
 
     async fn due_keys(&self) -> (u64, HashMap<String, Vec<DueKey>>) {
-        let health = self.state.channel_health.lock().unwrap();
+        let health = self.state.gateway.channel_health.lock().unwrap();
         let now = jiff::Timestamp::now().as_second();
-        let revision = self.state.routing_config_revision.load(Ordering::Acquire);
+        let revision = self
+            .state
+            .gateway
+            .routing_config_revision
+            .load(Ordering::Acquire);
         let mut keys: HashMap<String, Vec<DueKey>> = HashMap::new();
         for (key, entry) in health.iter() {
             if !entry.is_unhealthy(now)
@@ -98,12 +105,16 @@ impl ActiveProbeScheduler {
             Ok(providers) => providers,
             Err(_) => return,
         };
-        let settings = self.state.monoize_runtime.read().await.clone();
+        let (settings, pricing) = {
+            let settings = self.state.gateway.monoize_runtime.read().await;
+            (settings.clone(), self.state.pricing_policy())
+        };
         let jobs = build_probe_jobs(&due, &providers, &settings);
         if jobs.is_empty() {
             return;
         }
-        let pricing = match PricingKeys::from(settings.as_ref())
+        let pricing = match pricing
+            .keys
             .load(
                 &self.state.full_db().model_price_store,
                 jobs.iter()
@@ -205,6 +216,7 @@ impl ProbeTick<'_> {
         let http = match self
             .scheduler
             .state
+            .gateway
             .http_clients
             .for_channel(&job.channel.egress())
         {
@@ -225,9 +237,10 @@ impl ProbeTick<'_> {
     }
 
     async fn can_dispatch(&self, due: &DueKey) -> bool {
-        let health = self.scheduler.state.channel_health.lock().unwrap();
+        let health = self.scheduler.state.gateway.channel_health.lock().unwrap();
         self.scheduler
             .state
+            .gateway
             .routing_config_revision
             .load(Ordering::Acquire)
             == self.revision
@@ -290,7 +303,7 @@ impl ProbeTick<'_> {
             return None;
         }
         let prepared = match prepare_channel_probe(
-            &self.scheduler.state,
+            &self.scheduler.state.gateway,
             probe_http,
             provider,
             channel,
@@ -386,11 +399,12 @@ impl ProbeTick<'_> {
     }
 
     async fn update_health(&self, job: &ProbeJob<'_>, outcome: &ChannelProbeOutcome) {
-        let mut health = self.scheduler.state.channel_health.lock().unwrap();
+        let mut health = self.scheduler.state.gateway.channel_health.lock().unwrap();
         // Revision advancement and the trip check share the health lock with the write.
         if self
             .scheduler
             .state
+            .gateway
             .routing_config_revision
             .load(Ordering::Acquire)
             != self.revision

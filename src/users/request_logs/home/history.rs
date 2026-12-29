@@ -194,7 +194,7 @@ struct CommittedLog {
 impl CommittedLog {
     fn from_spool(log: &SpoolRequestLog) -> Option<Self> {
         let amount = match log.charge_nano_usd.as_deref() {
-            Some(raw) => crate::users::parse_nano_usd(raw).ok()?,
+            Some(raw) => crate::users::currency::parse_nano_usd(raw).ok()?,
             None => 0,
         };
         let fees = if amount == 0 {

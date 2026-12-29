@@ -1,6 +1,5 @@
 use crate::app::AppState;
 use crate::dashboard_handlers::session_helpers::{get_current_user, require_admin};
-use crate::error::{AppError, AppResult};
 use crate::model_registry_store::{
     DbModelMetadataRecord, ModelMetadataSyncResult, UpsertModelMetadataInput,
 };
@@ -9,6 +8,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
+use monoize_core::error::{AppError, AppResult};
 use rust_decimal::Decimal;
 use serde_json::json;
 use std::collections::HashSet;
@@ -138,8 +138,7 @@ pub async fn list_marketplace_models(
         .list_marketplace_model_metadata()
         .await
         .map_err(internal)?;
-    let pricing =
-        crate::model_price_store::PricingKeys::from(state.monoize_runtime.read().await.as_ref());
+    let pricing = &state.pricing_policy().keys;
     let db = state.full_db();
     let prices = pricing
         .load(

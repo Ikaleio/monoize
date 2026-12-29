@@ -2,19 +2,19 @@ mod upstreams;
 use super::auth::{CompiledLiteInbound, LiteInboundConfig};
 use super::cli::LiteRunArgs;
 use super::profiles::{LitePolicy, LiteProfileConfig};
-use crate::egress::IpVersion;
-use crate::monoize_routing::{
+use jiff::Timestamp;
+use monoize_core::egress::IpVersion;
+use monoize_core::monoize_routing::{
     ChannelModelOverride, DisconnectMode, Forwarding, MonoizeChannel, MonoizeModelEntry,
     MonoizeProvider, MonoizeProviderType, MonoizeRuntimeConfig, ResponsesOptions,
     validate_channel_extra_headers, validate_channel_policies, validate_forwarding,
 };
-use crate::runtime_settings::Options;
-use crate::ssrf::SsrfPolicy;
-use crate::urp::{
+use monoize_core::runtime_settings::Options;
+use monoize_core::ssrf::SsrfPolicy;
+use monoize_core::urp::{
     ChatDialect,
     capabilities::{ModelAliasRule, ModelCapabilityRule},
 };
-use jiff::Timestamp;
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashSet};
 use std::net::SocketAddr;
@@ -110,7 +110,9 @@ fn size<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<usize, D::E
     }
     match Size::deserialize(deserializer)? {
         Size::Bytes(n) => Ok(n),
-        Size::Text(text) => crate::resources::parse_size(&text).map_err(serde::de::Error::custom),
+        Size::Text(text) => {
+            monoize_core::resources::parse_size(&text).map_err(serde::de::Error::custom)
+        }
     }
 }
 
@@ -235,7 +237,7 @@ impl LiteConfig {
         options.image_transform_cache_max_entry_bytes = options
             .image_transform_cache_max_entry_bytes
             .min(options.image_transform_cache_max_bytes);
-        options.validate("")?;
+        options.validate()?;
         Ok(options)
     }
 
@@ -277,7 +279,7 @@ impl LiteConfig {
         let providers = compile_providers(self.upstreams)?;
         let inbound = self.inbound.compile(address.ip(), &providers)?;
         let metrics_path = self.metrics_path.unwrap_or_else(|| "/metrics".into());
-        crate::runtime_settings::validate_metrics_path(&metrics_path)?;
+        monoize_core::runtime_settings::validate_metrics_path(&metrics_path)?;
         let mut policy = self.policy;
         policy.validate()?;
         let runtime_config = MonoizeRuntimeConfig {
@@ -292,9 +294,10 @@ impl LiteConfig {
                 self.ssrf.enabled.unwrap_or(true),
                 &self.ssrf.allowlist,
             )?,
-            compiled_global_model_redirects: crate::users::compile_model_redirects(
-                &policy.redirects,
-            )?,
+            compiled_global_model_redirects:
+                monoize_core::monoize_routing::redirects::compile_model_redirects(
+                    &policy.redirects,
+                )?,
             global_model_redirects: policy.redirects,
             global_media_policy: policy.media_policy.unwrap_or_default(),
             global_downstream_wire: policy.downstream_wire.unwrap_or_default(),
@@ -385,7 +388,8 @@ fn proxy_url(raw: Option<String>) -> Result<Option<String>, String> {
         .transpose()?
         .filter(|url| !url.is_empty());
     if let Some(url) = &proxy {
-        crate::node_config::parse_channel_proxy_url(url).map_err(|e| format!("proxy_url {e}"))?;
+        monoize_core::http_clients::parse_channel_proxy_url(url)
+            .map_err(|e| format!("proxy_url {e}"))?;
     }
     Ok(proxy)
 }

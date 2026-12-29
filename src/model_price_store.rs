@@ -246,7 +246,9 @@ impl ModelPriceStore {
         Self {
             db,
             price_cache: Arc::new(ModelPriceCache {
-                ttl: request_path_ttl(crate::runtime_settings::current().node_role == "replica"),
+                ttl: request_path_ttl(
+                    monoize_core::runtime_settings::current().node_role == "replica",
+                ),
                 ..Default::default()
             }),
         }

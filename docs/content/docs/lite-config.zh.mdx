@@ -37,6 +37,17 @@ Lite 不读系统的 `HTTP_PROXY`，要走代理就写 `proxy_url`。
 | --- | --- | --- | --- |
 | `id` | 字符串 | 必填 | 上游的名字，不能重复，日志里会显示 |
 | `name` | 字符串 | 同 `id` | 显示名 |
+| `enabled` | 布尔 | `true` | 允许把请求发给这家上游 |
+| `max_retries` | 整数 | `-1` | 所有线路合计可以重试几次。`-1` 表示可以试完所有可用线路 |
+| `channel_max_retries` | 整数 | `0` | 同一条线路上可以重试几次 |
+| `channel_retry_interval_ms` | 整数 | `0` | 在同一条线路上重试前等多少毫秒 |
+| `circuit_breaker_enabled` | 布尔 | `true` | 连续失败后暂时跳过这条线路 |
+| `per_model_circuit_break` | 布尔 | `false` | 只跳过这条线路上出错的模型 |
+| `honor_rate_limit` | 布尔 | `false` | 遇到限流时暂停使用这条线路，等待时间不短于 `Retry-After` |
+| `active_probe_interval_seconds` | 整数 | `30` | 两次恢复检查之间的秒数 |
+| `active_probe_success_threshold` | 整数 | `1` | 连续检查成功几次后恢复使用 |
+| `active_probe_model` | 字符串 | 自动 | 用哪个模型检查线路是否恢复 |
+| `active_probe_stream` | 布尔 | `true` | 用流式请求检查对话模型 |
 | `request_timeout_ms` | 整数 | 用顶层的值 | 这家上游的请求超时 |
 | `forwarding` | 表 | — | 哪些额外字段可以发给上游，见[下文](#forwarding) |
 | `media_policy` | 表 | — | 图片处理，这里只能写输入方向的，见[下文](#media_policy) |
@@ -44,7 +55,9 @@ Lite 不读系统的 `HTTP_PROXY`，要走代理就写 `proxy_url`。
 | `transforms` | 表数组 | `[]` | 变换规则，见[下文](#transforms) |
 | `channels` | 表数组 | — | 多条线路，见[下文](#channel) |
 
-下一节的 Channel 字段，除了 `id` 和 `name`，都可以直接写在 `[[upstreams]]` 里。只有一条线路时这样写最省事。
+只有一条线路时，直接把下一节的字段写进 `[[upstreams]]`。`id`、`name` 和 `enabled` 在这里指整家上游。要单独给线路起名、停用线路，或者覆盖 `honor_rate_limit` 和 `active_probe_*`，就把这些字段写在 `[[upstreams.channels]]` 里。
+
+默认等冷却时间到了再试，不额外发请求。设置 `active_probe_*` 后，Lite 会向出错的线路发请求检查是否恢复。这些请求可能消耗上游额度。
 
 ## Channel
 
@@ -57,11 +70,14 @@ base_url = "https://api.openai.com"
 models = ["gpt-*"]
 
 [[upstreams.channels]]
+id = "primary"
 api_key_env = "OPENAI_KEY_1"
 weight = 3
 
 [[upstreams.channels]]
+id = "backup"
 api_key_env = "OPENAI_KEY_2"
+honor_rate_limit = true
 ```
 
 | 字段 | 类型 | 默认值 | 作用 |
@@ -74,6 +90,16 @@ api_key_env = "OPENAI_KEY_2"
 | `api_key_env` | 字符串 | — | 存放 Key 的环境变量名，和 `api_key` 二选一 |
 | `forward_client_key` | 布尔 | `false` | 把客户端带来的 Key 交给上游，不能和上面两项一起用 |
 | `models` | 数组或表 | `["*"]` | 提供哪些模型，写法见 [Lite 上手](./lite.mdx#写模型列表) |
+| `enabled` | 布尔 | `true` | 允许使用这条线路 |
+| `passive_failure_count_threshold` | 整数 | `3` | 时间窗口内失败几次后暂停使用 |
+| `passive_window_seconds` | 整数 | `30` | 统计最近多少秒的失败 |
+| `passive_cooldown_seconds` | 整数 | `60` | 不主动检查时，暂停多少秒再试 |
+| `passive_rate_limit_cooldown_seconds` | 整数 | `15` | 开启 `honor_rate_limit` 后遇到限流至少等多少秒 |
+| `session_affinity_auto` | 布尔 | 自动 | 自动为上游请求生成会话标识 |
+| `affinity_enabled` | 布尔 | `true` | 同一会话的请求优先走同一条线路 |
+| `affinity_idle_ttl_seconds` | 整数 | `1800` | 会话空闲多少秒后不再优先走原线路 |
+| `affinity_failback_mode` | 字符串 | `"sticky"` | `sticky` 继续走当前线路，`prefer_higher_priority` 在更高优先级的线路恢复后切回去 |
+| `affinity_failback_delay_seconds` | 整数 | `300` | 切回原线路前等多少秒 |
 | `weight` | 整数 | `1` | 同一上游内的分流权重，`0` 表示不用 |
 | `proxy_url` | 字符串 | 用顶层的值 | 这条线路单独用的代理 |
 | `ip_version` | 字符串 | 自动 | 只用 `ipv4` 或 `ipv6` 连上游，见[只走 IPv4 或 IPv6](./add-upstream.mdx#只走-ipv4-或-ipv6) |

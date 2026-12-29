@@ -1,8 +1,9 @@
 //! The way from the requests to the thread that writes captures. Its budget counts bytes, and a
 //! piece that does not fit is refused at once: a slow disk must never slow a request down.
 
-use crate::payload::{Spool, SpoolText};
 use bytes::Bytes;
+use monoize_core::capture::Reason;
+use monoize_core::payload::{Spool, SpoolText};
 use serde_json::Value;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, mpsc};
@@ -42,7 +43,7 @@ impl Queue {
     }
 
     pub(super) fn limit() -> usize {
-        crate::runtime_settings::current().request_capture_queue_max_bytes
+        monoize_core::runtime_settings::current().request_capture_queue_max_bytes
     }
 
     pub(super) fn reserve(&self, bytes: usize) -> Option<Room> {
@@ -201,14 +202,4 @@ pub(super) struct Gap {
     pub(super) call: Call,
     pub(super) segments: u64,
     pub(super) bytes: u64,
-}
-
-/// Why a capture is worth keeping longer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Reason {
-    Error,
-    Retried,
-    NoUsage,
-    ClientLeft,
 }

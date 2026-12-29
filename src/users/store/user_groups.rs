@@ -1,5 +1,6 @@
 use super::{MAX_GROUP_IDS, UserStore};
-use crate::users::{GroupStoreError, canonicalize_group_ids};
+use crate::users::GroupStoreError;
+use monoize_core::monoize_routing::groups::canonicalize_group_ids;
 use sea_orm::{ConnectionTrait, DatabaseTransaction};
 use std::collections::HashMap;
 

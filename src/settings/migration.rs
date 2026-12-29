@@ -1,5 +1,5 @@
 use super::*;
-use crate::legacy_transform_migration::lower_legacy_transform_rules;
+use monoize_core::transforms::legacy::lower_legacy_transform_rules;
 
 const MARKER: &str = "migration.settings_retired_transforms_to_typed.v1";
 pub(super) const POLICY_KEYS: [&str; 4] = [

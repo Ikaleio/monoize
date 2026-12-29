@@ -1,5 +1,5 @@
 use super::*;
-use crate::error::AppResult;
+use monoize_core::error::AppResult;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration as StdDuration, Instant};
@@ -279,7 +279,7 @@ impl UserStore {
             .transpose()?;
         let totals = RequestLogTotals {
             total: row.try_get("", "cnt").map_err(|e| e.to_string())?,
-            total_charge_nano_usd: decode_charge_aggregate(&row, postgres)?,
+            total_charge_nano_usd: Some(decode_charge_aggregate(&row, postgres)?),
         };
         Ok((totals, modern_count))
     }
@@ -295,7 +295,7 @@ impl UserStore {
         let mut args = predicates.values.clone();
         predicates.time.append(&mut source, &mut args, page.legacy);
         if let Some(cursor) = page.cursor {
-            let (predicate, params) = cursor.predicate(args.len() + 1);
+            let (predicate, params) = cursor_predicate(cursor, args.len() + 1);
             source.push_str(&predicate);
             args.extend(params);
         }
@@ -409,7 +409,7 @@ impl UserStore {
         }
         let next_cursor = if rows.len() > limit as usize {
             rows.pop();
-            rows.last().map(RequestLogCursor::encode).transpose()?
+            rows.last().map(encode_cursor).transpose()?
         } else {
             None
         };
@@ -436,65 +436,31 @@ struct PageSlice<'a> {
     skip: i64,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RequestLogView {
-    #[default]
-    Full,
-    Page,
-    Summary,
+use monoize_core::request_log::{RequestLogList, RequestLogTotals};
+fn encode_cursor(row: &sea_orm::QueryResult) -> Result<String, String> {
+    let cursor = RequestLogCursor {
+        ms: row_optional_i64(row, "created_at_unix_ms")?,
+        created_at: request_log_row_value(row, "created_at")?,
+        id: request_log_row_value(row, "id")?,
+    };
+    serde_json::to_string(&cursor).map_err(|e| e.to_string())
 }
 
-#[derive(serde::Serialize)]
-pub(crate) struct RequestLogList {
-    pub data: Vec<RequestLogRow>,
-    #[serde(flatten)]
-    totals: Option<RequestLogTotals>,
-    limit: i64,
-    offset: i64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    next_cursor: Option<String>,
-}
-
-#[derive(Clone, serde::Serialize)]
-struct RequestLogTotals {
-    total: i64,
-    total_charge_nano_usd: String,
-}
-
-#[derive(Debug, serde::Deserialize, serde::Serialize)]
-pub struct RequestLogCursor {
-    ms: Option<i64>,
-    created_at: String,
-    id: String,
-}
-
-impl RequestLogCursor {
-    fn encode(row: &sea_orm::QueryResult) -> Result<String, String> {
-        let cursor = Self {
-            ms: row_optional_i64(row, "created_at_unix_ms")?,
-            created_at: request_log_row_value(row, "created_at")?,
-            id: request_log_row_value(row, "id")?,
-        };
-        serde_json::to_string(&cursor).map_err(|e| e.to_string())
-    }
-
-    fn predicate(&self, idx: usize) -> (String, Vec<SeaValue>) {
-        let created_at = self.created_at.clone().into();
-        let id = self.id.clone().into();
-        match self.ms {
-            Some(ms) => (
-                format!(
-                    " AND (rl.created_at_unix_ms, rl.created_at, rl.id) < (${idx}, ${}, ${})",
-                    idx + 1,
-                    idx + 2
-                ),
-                vec![ms.into(), created_at, id],
+fn cursor_predicate(cursor: &RequestLogCursor, idx: usize) -> (String, Vec<SeaValue>) {
+    let created_at = cursor.created_at.clone().into();
+    let id = cursor.id.clone().into();
+    match cursor.ms {
+        Some(ms) => (
+            format!(
+                " AND (rl.created_at_unix_ms, rl.created_at, rl.id) < (${idx}, ${}, ${})",
+                idx + 1,
+                idx + 2
             ),
-            None => (
-                format!(" AND (rl.created_at, rl.id) < (${idx}, ${})", idx + 1),
-                vec![created_at, id],
-            ),
-        }
+            vec![ms.into(), created_at, id],
+        ),
+        None => (
+            format!(" AND (rl.created_at, rl.id) < (${idx}, ${})", idx + 1),
+            vec![created_at, id],
+        ),
     }
 }

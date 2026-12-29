@@ -2,9 +2,9 @@
 
 use super::{SignatureError, config_str, encode, field, signing_text};
 use crate::recharge::{RechargeOrder, Refund, RefundOutcome, amount::decimals_equal};
-use crate::ssrf::{OutboundRequest, SsrfPolicy, UntrustedHttpClient};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use jiff::Timestamp;
+use monoize_core::ssrf::{OutboundRequest, SsrfPolicy, UntrustedHttpClient};
 use rsa::{
     PrivateKey, PublicKey,
     pkcs1::{DecodeRsaPrivateKey, DecodeRsaPublicKey},
@@ -97,7 +97,7 @@ async fn post(config: &Value, endpoint: &str, mut fields: Fields) -> Result<Fiel
     if !response.status().is_success() {
         return Err(format!("EPay returned {}", response.status()));
     }
-    let data = crate::bounded_response::read_response_body_with_limit(response, 1024 * 1024)
+    let data = monoize_core::bounded_response::read_response_body_with_limit(response, 1024 * 1024)
         .await
         .map_err(|e| e.to_string())?;
     let body: Value = serde_json::from_slice(&data).map_err(|e| e.to_string())?;

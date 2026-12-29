@@ -4,9 +4,9 @@ use crate::lite::{
     config::{DEFAULT_LISTEN, LiteConfig, compile_providers},
     listener::Access,
 };
-use crate::monoize_routing::MonoizeProvider;
 use jiff::{SignedDuration, Timestamp};
 use monoize_control::{Error, Health, Profile, Service};
+use monoize_core::monoize_routing::MonoizeProvider;
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, path::Path, sync::Arc};
 use toml_edit::{Item, Table, Value};
@@ -23,6 +23,8 @@ pub(in crate::lite) struct View {
     pub providers: Vec<MonoizeProvider>,
     pub settings: Settings,
     pub access: Option<Arc<Access>>,
+    pub gateway: Option<monoize_core::gateway::Gateway>,
+    pub proxy: Option<String>,
     fingerprints: HashMap<String, [u8; 32]>,
 }
 
@@ -83,6 +85,8 @@ impl Prepared {
                 providers: Vec::new(),
                 settings: Settings::default(),
                 access: None,
+                gateway: None,
+                proxy: None,
                 fingerprints: HashMap::new(),
             },
             snapshot: None,
@@ -120,6 +124,7 @@ impl Prepared {
                     .insert(id.into(), Sha256::digest(entry.to_string()).into());
             }
         }
+        view.proxy.clone_from(&snapshot.proxy_url);
         view.settings = Settings::new(&snapshot.runtime_config, allowlist);
         view.providers = snapshot.providers.clone();
         if let Some(active) = profile

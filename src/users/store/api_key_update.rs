@@ -209,7 +209,7 @@ impl UserStore {
             input.capability_overrides.as_deref().unwrap_or_default(),
         )?;
         if let Some(wire) = &input.downstream_wire {
-            crate::legacy_transform_migration::validate_downstream_wire(wire)?;
+            monoize_core::transforms::legacy::validate_downstream_wire(wire)?;
         }
         let pre = self.pre_validate_api_key_input(&input, is_admin)?;
         let existing_key = self

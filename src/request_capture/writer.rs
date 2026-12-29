@@ -1,10 +1,11 @@
 //! Two threads: one appends the pieces to a plain file per request, the other one compresses the
 //! finished files. The first must keep up with the requests, so it never compresses anything.
 
-use super::queue::{Blob, Body, Call, Event, Gap, Job, Lane, Reason, Room};
+use super::queue::{Blob, Body, Call, Event, Gap, Job, Lane, Room};
 use super::shared::SharedTexts;
 use super::{Finished, Opening, RequestCaptureStore};
-use crate::payload::{self, Spool};
+use monoize_core::capture::Reason;
+use monoize_core::payload::{self, Spool};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
@@ -230,7 +231,7 @@ impl Recording {
                 let head = json!({"k": "client_request", "t": at_ms, "headers": headers});
                 self.body(&head, body)
             }
-            Event::Attempt(info) => self.out.line(&info.line(at_ms)),
+            Event::Attempt(info) => self.out.line(&super::attempt_line(&info, at_ms)),
             Event::Call {
                 attempt,
                 call,

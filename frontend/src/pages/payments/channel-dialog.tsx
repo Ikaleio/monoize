@@ -149,7 +149,7 @@ export function ChannelDialog({
           className="flex min-h-0 flex-col p-6"
         >
           <DialogHeader className="shrink-0">
-            <DialogTitle className="max-md:line-clamp-2 max-md:leading-tight">
+            <DialogTitle className="max-md:line-clamp-2 max-md:leading-7">
               {channel
                 ? `${t("payments.edit")} · ${channel.name}`
                 : t("payments.create")}

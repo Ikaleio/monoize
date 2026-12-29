@@ -13,7 +13,7 @@ pub struct SandboxLimits {
 
 impl SandboxLimits {
     pub fn current() -> Self {
-        let o = crate::runtime_settings::current();
+        let o = monoize_core::runtime_settings::current();
         Self {
             memory_limit_bytes: o.custom_js_memory_limit_bytes,
             stack_limit_bytes: o.custom_js_stack_limit_bytes,

@@ -429,24 +429,6 @@ impl ReplicaMetering {
         &self.pending
     }
 
-    /// Charge-path entry point on replicas (M3): durable enqueue or fail; the caller
-    /// maps failure onto the terminal billing-failure path per MB-C6.
-    pub(crate) async fn enqueue_balance_delta_for_request(
-        state: &crate::app::AppState,
-        kind: &str,
-        user_id: &str,
-        api_key_id: Option<&str>,
-        amount_nano_usd: i128,
-        meta_json: &Value,
-    ) -> Result<(), String> {
-        let Some(metering) = state.metering.as_ref() else {
-            return Err("metering pipeline unavailable on this node".to_string());
-        };
-        metering
-            .enqueue_balance_delta(kind, user_id, api_key_id, amount_nano_usd, meta_json)
-            .await
-    }
-
     pub fn delta_spool(&self) -> &DeltaSpool {
         &self.delta_spool
     }

@@ -142,7 +142,7 @@ impl RequestLogBatcher {
             .as_ref()
             .map(|(batcher, _)| {
                 batcher.snapshot(
-                    crate::runtime_settings::current()
+                    monoize_core::runtime_settings::current()
                         .last_used_flush_chunk_entries
                         .min(400),
                 )

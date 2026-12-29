@@ -157,7 +157,7 @@ async fn fetch_json(
     if !status.is_success() {
         return Err(format!("fetch_failed: status={status}"));
     }
-    let body = crate::bounded_response::read_upstream_discovery_body(resp)
+    let body = monoize_core::bounded_response::read_upstream_discovery_body(resp)
         .await
         .map_err(|e| format!("fetch_failed: {e}"))?;
     tokio::task::spawn_blocking(move || serde_json::from_slice(&body))
@@ -461,7 +461,7 @@ async fn run_auto_sync_cycle(
 
 /// MP-Y19..MP-Y24: starts the primary-only automatic sync scheduler.
 pub fn spawn_auto_sync_scheduler(
-    http: crate::node_config::HttpClients,
+    http: monoize_core::http_clients::HttpClients,
     store: ModelPriceStore,
     registry: crate::model_registry_store::ModelRegistryStore,
     settings: crate::settings::SettingsStore,

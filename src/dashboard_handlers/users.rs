@@ -3,15 +3,14 @@ use crate::dashboard_handlers::auth::{UserResponse, normalize_email, user_respon
 use crate::dashboard_handlers::session_helpers::{
     is_reserved_internal_username, is_valid_username, require_admin,
 };
-use crate::error::{AppError, AppResult};
-use crate::users::{
-    AdminUpdateUserInput, BalanceMutationError, UserRole, UserTodayUsage, parse_usd_to_nano,
-};
+use crate::users::currency::parse_usd_to_nano;
+use crate::users::{AdminUpdateUserInput, BalanceMutationError, UserRole, UserTodayUsage};
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use jiff::Timestamp;
+use monoize_core::error::{AppError, AppResult};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashMap;
@@ -54,7 +53,7 @@ pub struct UpdateUserRequest {
     pub balance_unlimited: Option<bool>,
     #[serde(
         default,
-        deserialize_with = "crate::monoize_routing::deserialize_nullable_override"
+        deserialize_with = "monoize_core::monoize_routing::deserialize_nullable_override"
     )]
     pub email: Option<Option<String>>,
     pub include_public_groups: Option<bool>,

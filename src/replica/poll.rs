@@ -23,8 +23,11 @@ async fn apply_config_epoch_tick(state: &AppState, last: &mut ConfigEpochs) {
     let routing_changed = observed.routing != last.routing;
     if routing_changed {
         state.monoize_store.invalidate_routing_catalog();
-        state.websocket_supported_overlay.clear();
-        state.routing_config_revision.fetch_add(1, Ordering::AcqRel);
+        state.gateway.websocket_supported_overlay.clear();
+        state
+            .gateway
+            .routing_config_revision
+            .fetch_add(1, Ordering::AcqRel);
         last.routing = observed.routing;
     }
     if observed.settings != last.settings {
@@ -38,7 +41,7 @@ async fn apply_config_epoch_tick(state: &AppState, last: &mut ConfigEpochs) {
         }
     }
     if routing_changed {
-        state.refresh_responses_ws_pool().await;
+        state.gateway.refresh_responses_ws_pool().await;
     }
 }
 
@@ -55,11 +58,11 @@ async fn refresh_runtime(state: &AppState, routing_changed: bool) -> Result<(), 
 pub(crate) fn spawn_config_epoch_poller(state: AppState) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut last_applied = ConfigEpochs::default();
-        while !state.background_shutdown.load(Ordering::Acquire) {
+        while !state.gateway.background_shutdown.load(Ordering::Acquire) {
             apply_config_epoch_tick(&state, &mut last_applied).await;
-            crate::runtime_settings::wait_interval(|| {
+            monoize_core::runtime_settings::wait_interval(|| {
                 Duration::from_secs(
-                    crate::runtime_settings::current().config_poll_interval_seconds as u64,
+                    monoize_core::runtime_settings::current().config_poll_interval_seconds as u64,
                 )
             })
             .await;

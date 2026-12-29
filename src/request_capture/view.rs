@@ -2,12 +2,12 @@
 //! nothing derived is ever stored and an old capture profits from a repaired codec.
 
 use super::{CaptureRecord, Opening, RequestCaptureStore, shared};
-use crate::config::ProviderType;
-use crate::urp::codec::images::{Operation, openai};
-use crate::urp::codec::{chat, gemini, messages, responses};
-use crate::urp::{Protocol, remote};
 use bytes::Bytes;
 use futures_util::Stream;
+use monoize_core::config::ProviderType;
+use monoize_core::urp::codec::images::{Operation, openai};
+use monoize_core::urp::codec::{chat, gemini, messages, responses};
+use monoize_core::urp::{Protocol, remote};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};

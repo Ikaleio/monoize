@@ -3,7 +3,7 @@
 //! The source must begin with one block comment whose first non-empty
 //! normalized line is `@monoize-transform`, followed by `key: value` lines.
 
-use crate::transforms::TransformScope;
+use monoize_core::transforms::TransformScope;
 use serde::{Deserialize, Serialize};
 
 pub const CUSTOM_TRANSFORM_ID_PREFIX: &str = "js:";

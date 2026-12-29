@@ -369,7 +369,7 @@ fn decode_routing_setting(
         "monoize_ssrf_allowlist" => {
             let entries: Vec<String> = serde_json::from_str(&row.value)
                 .map_err(|e| format!("invalid monoize_ssrf_allowlist JSON: {e}"))?;
-            if crate::ssrf::SsrfPolicy::compile(true, &entries).is_ok() {
+            if monoize_core::ssrf::SsrfPolicy::compile(true, &entries).is_ok() {
                 settings.monoize_ssrf_allowlist = entries;
             }
         }

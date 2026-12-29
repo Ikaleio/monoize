@@ -1,10 +1,10 @@
+mod providers;
 use super::{
     clients,
     control::Restart,
     edit::{self, View},
     service::{Control, blocking},
 };
-use crate::error::{AppError, AppResult};
 use axum::{
     Extension, Json, Router,
     extract::{Path, Query, Request, State},
@@ -20,12 +20,15 @@ use monoize_control::{
     ClientKind, ClientState, ConnectClient, Error, ErrorCode, Listen, Profile, SaveProfile,
     SelectProfile, Service,
 };
+use monoize_core::error::{AppError, AppResult};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{convert::Infallible, sync::Arc, time::Duration};
 
 pub(super) fn routes() -> Router<Control> {
     Router::new()
+        .merge(providers::routes())
+        .merge(super::history::routes())
         .route("/service", get(service).patch(listen))
         .route("/service/profile", put(select))
         .route("/service/restart", post(restart))

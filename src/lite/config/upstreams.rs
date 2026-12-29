@@ -1,5 +1,5 @@
 use super::*;
-use crate::monoize_routing::AffinityFailbackMode;
+use monoize_core::monoize_routing::AffinityFailbackMode;
 
 // Collect before compilation turns exact models into unordered hash maps.
 pub(super) fn exact_models<'a>(
@@ -42,11 +42,11 @@ pub(in crate::lite) struct LiteUpstreamConfig {
     pub id: String,
     name: Option<String>,
     #[serde(default)]
-    media_policy: crate::media::MediaPolicy,
+    media_policy: monoize_core::media::MediaPolicy,
     #[serde(default)]
-    capability_overrides: Vec<crate::urp::capabilities::ScopedCapabilityOverride>,
+    capability_overrides: Vec<monoize_core::urp::capabilities::ScopedCapabilityOverride>,
     #[serde(default)]
-    transforms: Vec<crate::transforms::TransformRuleConfig>,
+    transforms: Vec<monoize_core::transforms::TransformRuleConfig>,
     #[serde(default)]
     forwarding: Forwarding,
     request_timeout_ms: Option<u64>,
@@ -328,7 +328,7 @@ fn check_intervals(values: &[Option<u64>]) -> Result<(), String> {
 
 impl LiteUpstreamConfig {
     pub(in crate::lite) fn compile(mut self, priority: i32) -> Result<MonoizeProvider, String> {
-        let mut discarded_wire = crate::urp::compat::wire::DownstreamWireOptions::default();
+        let mut discarded_wire = monoize_core::urp::compat::wire::DownstreamWireOptions::default();
         crate::lite::profiles::prepare_policy(
             &mut self.transforms,
             &mut self.media_policy,

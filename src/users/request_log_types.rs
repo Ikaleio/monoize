@@ -1,6 +1,5 @@
-use crate::exact_decimal::Multiplier;
 use jiff::Timestamp;
-use serde::Serialize;
+use monoize_core::exact_decimal::Multiplier;
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -66,177 +65,16 @@ pub struct InsertRequestLog {
     pub affinity_key_hash: Option<String>,
     pub affinity_target: Option<String>,
     pub session_affinity_value: Option<String>,
-    pub upstream_dispatch: Option<crate::upstream_websocket::UpstreamDispatch>,
+    pub upstream_dispatch: Option<monoize_core::upstream_websocket::UpstreamDispatch>,
     pub created_at: Timestamp,
 }
 
-pub const REQUEST_LOG_STATUS_PENDING: &str = "pending";
-pub const REQUEST_LOG_STATUS_SUCCESS: &str = "success";
-pub const REQUEST_LOG_STATUS_ERROR: &str = "error";
-pub const REQUEST_LOG_STATUS_CLIENT_GONE: &str = "client_gone";
-
-#[derive(Debug, Serialize)]
-pub struct RequestLogProvider {
-    pub id: Option<String>,
-    pub name: Option<String>,
-    pub multiplier: Option<Multiplier>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct RequestLogChannel {
-    pub id: Option<String>,
-    pub name: Option<String>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct RequestLogAffinity {
-    pub hit: Option<bool>,
-    pub key_hash: Option<String>,
-    pub target: Option<String>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct RequestLogUser {
-    pub id: String,
-    pub username: Option<String>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct RequestLogApiKey {
-    pub id: Option<String>,
-    pub name: Option<String>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct RequestLogTokens {
-    pub input: Option<i64>,
-    pub output: Option<i64>,
-    pub cache_read: Option<i64>,
-    pub cache_creation: Option<i64>,
-    pub tool_prompt: Option<i64>,
-    pub reasoning: Option<i64>,
-    pub accepted_prediction: Option<i64>,
-    pub rejected_prediction: Option<i64>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct RequestLogTiming {
-    pub duration_ms: Option<i64>,
-    pub ttfb_ms: Option<i64>,
-    pub ttft_ms: Option<i64>,
-    #[serde(rename = "durationMs")]
-    pub duration_ms_alias: Option<i64>,
-    pub elapsed_ms: Option<i64>,
-    pub latency_ms: Option<i64>,
-    #[serde(rename = "ttfbMs")]
-    pub ttfb_ms_alias: Option<i64>,
-    #[serde(rename = "ttftMs")]
-    pub ttft_ms_alias: Option<i64>,
-    pub first_token_ms: Option<i64>,
-    #[serde(rename = "firstTokenMs")]
-    pub first_token_ms_alias: Option<i64>,
-}
-
-impl RequestLogTiming {
-    pub(super) fn new(
-        duration_ms: Option<i64>,
-        ttfb_ms: Option<i64>,
-        ttft_ms: Option<i64>,
-    ) -> Self {
-        Self {
-            duration_ms,
-            ttfb_ms,
-            ttft_ms,
-            duration_ms_alias: duration_ms,
-            elapsed_ms: duration_ms,
-            latency_ms: duration_ms,
-            ttfb_ms_alias: ttfb_ms,
-            ttft_ms_alias: ttft_ms,
-            first_token_ms: ttft_ms,
-            first_token_ms_alias: ttft_ms,
-        }
-    }
-}
-
-#[derive(Debug, Serialize)]
-pub struct RequestLogBilling {
-    pub charge_nano_usd: Option<String>,
-    pub breakdown: Option<Value>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct RequestLogError {
-    pub code: Option<String>,
-    pub message: Option<String>,
-    pub http_status: Option<i64>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct RequestLogRow {
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub session_ids: Vec<String>,
-    pub id: String,
-    pub request_id: Option<String>,
-    pub created_at: String,
-    pub status: String,
-    pub is_stream: bool,
-    pub model: String,
-    pub upstream_model: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub upstream_response_model: Option<String>,
-    pub effective_provider_type: Option<String>,
-    pub request_kind: Option<String>,
-    pub reasoning_effort: Option<String>,
-    pub request_ip: Option<String>,
-    pub tried_providers: Option<Value>,
-    pub session_affinity_value: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub upstream_dispatch: Option<crate::upstream_websocket::UpstreamDispatch>,
-    pub provider: RequestLogProvider,
-    pub channel: RequestLogChannel,
-    pub affinity: RequestLogAffinity,
-    pub user: RequestLogUser,
-    pub api_key: RequestLogApiKey,
-    pub tokens: RequestLogTokens,
-    pub timing: RequestLogTiming,
-    pub billing: RequestLogBilling,
-    pub usage: Option<Value>,
-    pub error: RequestLogError,
-    /// RCV-L1/RCV-L2 (`request-capture-viewer.spec.md`): true iff a
-    /// `request_capture_records` row matches this row's `(request_id, user_id)`.
-    pub has_capture: bool,
-}
-
-impl RequestLogRow {
-    /// SAN-14 (`spec/upstream-error-sanitization.spec.md`): replace the
-    /// admin-tier error detail with its `MASK`ed form before serializing this
-    /// row for a non-admin dashboard viewer. Operates on the in-memory copy
-    /// only; the stored row is never modified.
-    pub fn mask_error_detail_for_non_admin(&mut self) {
-        if let Some(message) = self.error.message.as_deref() {
-            self.error.message = Some(crate::error_sanitize::mask_sensitive_text(message));
-        }
-        let Some(Value::Array(items)) = self.tried_providers.as_mut() else {
-            return;
-        };
-        for item in items {
-            let Some(obj) = item.as_object_mut() else {
-                continue;
-            };
-            if let Some(error_text) = obj.get("error").and_then(Value::as_str) {
-                let masked = crate::error_sanitize::mask_sensitive_text(error_text);
-                obj.insert("error".to_string(), Value::String(masked));
-            }
-        }
-    }
-    /// RL-API15: removes upstream details that only admins read: the actual
-    /// upstream response model and how the input was sent.
-    pub fn hide_admin_details(&mut self) {
-        self.upstream_response_model = None;
-        self.upstream_dispatch = None;
-    }
-}
-
+pub use monoize_core::request_log::{
+    REQUEST_LOG_STATUS_CLIENT_GONE, REQUEST_LOG_STATUS_ERROR, REQUEST_LOG_STATUS_PENDING,
+    REQUEST_LOG_STATUS_SUCCESS, RequestLogAffinity, RequestLogApiKey, RequestLogBilling,
+    RequestLogChannel, RequestLogError, RequestLogProvider, RequestLogRow, RequestLogTiming,
+    RequestLogTokens, RequestLogUser,
+};
 impl InsertRequestLog {
     pub fn to_request_log_row(&self) -> RequestLogRow {
         RequestLogRow {
@@ -258,7 +96,7 @@ impl InsertRequestLog {
             upstream_dispatch: self.upstream_dispatch,
             // RCV-L3: SSE snapshots are emitted before capture persistence
             // completes, so live rows always report no capture.
-            has_capture: false,
+            has_capture: Some(false),
             provider: RequestLogProvider {
                 id: self.provider_id.clone(),
                 name: self.names.provider_name.clone(),
@@ -273,14 +111,14 @@ impl InsertRequestLog {
                 key_hash: self.affinity_key_hash.clone(),
                 target: self.affinity_target.clone(),
             },
-            user: RequestLogUser {
+            user: Some(RequestLogUser {
                 id: self.user_id.clone(),
                 username: self.names.username.clone(),
-            },
-            api_key: RequestLogApiKey {
+            }),
+            api_key: Some(RequestLogApiKey {
                 id: self.api_key_id.clone(),
                 name: self.names.api_key_name.clone(),
-            },
+            }),
             tokens: RequestLogTokens {
                 input: self.input_tokens.and_then(|v| i64::try_from(v).ok()),
                 output: self.output_tokens.and_then(|v| i64::try_from(v).ok()),
@@ -302,10 +140,10 @@ impl InsertRequestLog {
                 self.ttfb_ms.and_then(|v| i64::try_from(v).ok()),
                 self.ttft_ms.and_then(|v| i64::try_from(v).ok()),
             ),
-            billing: RequestLogBilling {
+            billing: Some(RequestLogBilling {
                 charge_nano_usd: self.charge_nano_usd.map(|v| v.to_string()),
                 breakdown: self.billing_breakdown_json.clone(),
-            },
+            }),
             usage: self.usage_breakdown_json.clone(),
             error: RequestLogError {
                 code: self.error_code.clone(),
@@ -385,9 +223,7 @@ pub struct AdminSpendSnapshot {
     pub channels: HashMap<String, ChannelWindowUsage>,
 }
 
-/// Live-usage aggregate window (`user-live-usage.spec.md` LU-4).
-pub const LIVE_USAGE_WINDOW_SECONDS: i64 = 60;
-
+pub use monoize_core::monoize_routing::console::{LIVE_USAGE_WINDOW_SECONDS, ProviderLiveUsage};
 /// Rolling 60-second per-user request-log aggregate
 /// (`user-live-usage.spec.md` LU-6).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -396,10 +232,4 @@ pub struct UserLiveUsage {
     pub input_tokens: i64,
     pub output_tokens: i64,
     pub cache_read_tokens: i64,
-}
-
-#[derive(Debug, Default, Clone, Copy)]
-pub struct ProviderLiveUsage {
-    pub rpm: i64,
-    pub tpm: i64,
 }

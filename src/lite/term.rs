@@ -1,10 +1,10 @@
 use super::CompiledLiteSnapshot;
 use super::profiles::LiteProfileSummary;
-use crate::monoize_routing::{MonoizeProvider, MonoizeProviderType, ResponsesTransport};
 use comfy_table::{
     Cell, CellAlignment, ContentArrangement, ContentLineStyle, LineStyle, Row, Table, TableStyle,
     presets::UTF8_FULL,
 };
+use monoize_core::monoize_routing::{MonoizeProvider, MonoizeProviderType, ResponsesTransport};
 use std::fmt::Write;
 use std::io::{self, IsTerminal};
 use std::path::Path;

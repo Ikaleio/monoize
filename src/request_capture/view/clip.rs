@@ -1,6 +1,6 @@
 //! Keeps long texts out of a view until somebody asks for them.
 
-use crate::payload::{ID_LEN, PREFIX};
+use monoize_core::payload::{ID_LEN, PREFIX};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 

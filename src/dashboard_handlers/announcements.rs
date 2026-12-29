@@ -1,9 +1,5 @@
 use super::session_helpers::{get_current_user, require_admin};
-use crate::{
-    app::AppState,
-    error::{AppError, AppResult},
-    users::User,
-};
+use crate::{app::AppState, users::User};
 use axum::{
     Json,
     extract::{Path, Query, State},
@@ -15,6 +11,7 @@ use axum::{
 };
 use futures_util::{StreamExt, stream};
 use jiff::Timestamp;
+use monoize_core::error::{AppError, AppResult};
 use sea_orm::{ConnectionTrait, DbErr, FromQueryResult, Value};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -416,7 +413,9 @@ pub async fn stream(State(state): State<AppState>, headers: HeaderMap) -> AppRes
             changes,
         ))
     })
-    .take_until(super::wait_for_shutdown(state.background_shutdown));
+    .take_until(monoize_core::gateway::tasks::wait_for_shutdown(
+        state.gateway.background_shutdown,
+    ));
     Ok((
         [
             ("x-accel-buffering", "no"),
