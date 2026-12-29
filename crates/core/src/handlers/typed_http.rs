@@ -17,6 +17,7 @@ pub(crate) async fn create_response(
     State(state): State<Gateway>,
     request: Request,
 ) -> AppResult<Response> {
+    let window = request.uri().path().ends_with("/compact");
     let state = state
         .with_client_wire(ProviderType::Responses, request.uri(), request.headers())
         .for_request()
@@ -25,7 +26,7 @@ pub(crate) async fn create_response(
     let auth = auth_tenant(&headers, &state).await?;
     let (body, known) = wire_bookmark::read(request, &state, &auth).await?;
     let caller = responses_caller(state, auth, headers);
-    respond(caller, body, known.map(KnownInput::Http)).await
+    respond(caller, body, known.map(KnownInput::Http), window).await
 }
 
 pub(crate) async fn create_response_prefer_websocket(
@@ -41,7 +42,7 @@ pub(crate) async fn create_response_prefer_websocket(
         turn: Some(turn),
         ..responses_caller(state, auth, headers)
     };
-    respond(caller, body, known.map(KnownInput::Ws)).await
+    respond(caller, body, known.map(KnownInput::Ws), false).await
 }
 
 fn responses_caller(state: Gateway, auth: crate::auth::AuthResult, headers: HeaderMap) -> Caller {
@@ -59,6 +60,7 @@ async fn respond(
     mut caller: Caller,
     body: Value,
     known: Option<KnownInput>,
+    window: bool,
 ) -> AppResult<Response> {
     caller.identify(body.as_object());
     caller
@@ -79,6 +81,16 @@ async fn respond(
         None => responses::decode_request(body)?,
     };
     let mut incoming = Incoming::new(request);
+    if window {
+        if incoming.request.stream == Some(true) || incoming.request.compaction.is_some() {
+            return Err(AppError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "The compact endpoint returns a complete window. Omit stream and compaction controls.",
+            ));
+        }
+        incoming.request.compaction = Some(urp::Compact::Window);
+    }
     caller.accept(&mut incoming).await?;
     if incoming.request.background == Some(true) {
         return Err(AppError::new(
@@ -95,6 +107,10 @@ async fn respond(
         turn,
         &caller.headers,
     )?;
+    if window {
+        // A previous response can supply the input, but the replacement window is stateless.
+        incoming.history = None;
+    }
     Ok(forward(caller, incoming).await)
 }
 

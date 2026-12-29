@@ -244,7 +244,9 @@ pub(crate) async fn native_body_limit_middleware(
     let path = request.uri().path();
     let protocol = match path.strip_prefix("/api").unwrap_or(path) {
         "/v1/urp" => DownstreamProtocol::Urp,
-        "/v1/responses" | "/v1/codex/responses" => DownstreamProtocol::Responses,
+        "/v1/responses" | "/v1/responses/compact" | "/v1/codex/responses" => {
+            DownstreamProtocol::Responses
+        }
         "/v1/chat/completions" => DownstreamProtocol::ChatCompletions,
         "/v1/messages" | "/v1/messages/count_tokens" => DownstreamProtocol::AnthropicMessages,
         _ if gemini::is_gemini_request(request.method(), path) => DownstreamProtocol::Gemini,

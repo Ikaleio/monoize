@@ -41,7 +41,11 @@ impl Exchange {
         let is_local = arrival.is_local;
         let Opened { held, mut reader } = opened;
         let mut delivery = call.delivery(&attempt, &mut arrival, history, &tx, record.as_ref());
-        let result = Box::pin(delivery.run(held, &mut reader)).await;
+        let result = if call.needs_checkpoint(&attempt) {
+            Box::pin(delivery.checkpoint(held, &mut reader)).await
+        } else {
+            Box::pin(delivery.run(held, &mut reader)).await
+        };
         let first_frame_ms = reader.first_frame_ms();
         // Lets go of the upstream before anything else happens.
         let meter = reader.into_meter();
@@ -195,6 +199,40 @@ struct Delivery<'a> {
 }
 
 impl Delivery<'_> {
+    async fn checkpoint(
+        &mut self,
+        held: Vec<Vec<StreamEvent>>,
+        reader: &mut EventReader,
+    ) -> AppResult<()> {
+        // A relay can itself have picked a native Responses upstream. Keep its original frames.
+        let native = held.iter().flatten().any(|event| {
+            let layout = event.frame.as_ref().and_then(|frame| frame.native.as_ref());
+            layout.is_some_and(|layout| layout.origin() == urp::Protocol::Responses)
+        });
+        if native {
+            return self.run(held, reader).await;
+        }
+        let response = match reader.collect(held).await? {
+            _ if reader.meter().is_cut => return Ok(()),
+            Ok(response) => response,
+            Err(mut error) => {
+                errors::sanitize(&mut error, self.call.mask);
+                self.tell(*error).await;
+                return Ok(());
+            }
+        };
+        let response = self
+            .shaper
+            .checkpoint(response, self.history.as_mut())
+            .await?;
+        for events in urp::codec::stream::replay(response) {
+            for frame in self.encoder.push(events) {
+                self.send(frame).await?;
+            }
+        }
+        Ok(())
+    }
+
     async fn run(
         &mut self,
         held: Vec<Vec<StreamEvent>>,

@@ -42,6 +42,17 @@ pub fn encode_request(
         }
     }
     adapt::limit_markers(&mut request, MARKER_LIMIT);
+    if request.candidates.is_some_and(|count| count > 1) {
+        return Err(unsupported("several choices"));
+    }
+    if request
+        .output_modalities
+        .iter()
+        .any(|kind| *kind != Modality::Text)
+        || request.image_generation.is_some()
+    {
+        losses.add(Owner::Request, None, "output_modalities");
+    }
     write(request, upstream, native, losses)
 }
 
@@ -65,7 +76,7 @@ fn write(
         history,
         stream,
         stream_usage: _,
-        candidates,
+        candidates: _,
         max_output_tokens,
         temperature,
         top_p,
@@ -78,8 +89,8 @@ fn write(
         reasoning,
         verbosity,
         response_format,
-        output_modalities,
-        image_generation,
+        output_modalities: _,
+        image_generation: _,
         audio,
         tools,
         tool_choice,
@@ -99,12 +110,6 @@ fn write(
     let layout = layout
         .and_then(|native| native.into_layout(ORIGIN))
         .unwrap_or_default();
-    if candidates.is_some_and(|count| count > 1) {
-        return Err(unsupported("several choices"));
-    }
-    if output_modalities.iter().any(|kind| *kind != Modality::Text) || image_generation.is_some() {
-        losses.add(Owner::Request, None, "output_modalities");
-    }
     for (present, name) in [
         (seed.is_some(), "seed"),
         (presence_penalty.is_some(), "presence_penalty"),
@@ -151,7 +156,15 @@ fn write(
         if native {
             write_own_reasoning(reasoning, &layout, &mut object, &mut output, losses);
         } else {
-            write_reasoning(reasoning, upstream, &mut object, &mut output, losses)?;
+            let summarizing = matches!(compaction, Some(Compact::Now { .. } | Compact::Window));
+            write_reasoning(
+                reasoning,
+                upstream,
+                &mut object,
+                &mut output,
+                losses,
+                summarizing,
+            )?;
         }
     }
     write_response_format(response_format, &mut output, losses);
@@ -217,6 +230,7 @@ fn write_reasoning(
     object: &mut Object,
     output: &mut Object,
     losses: &mut Losses,
+    summarizing: bool,
 ) -> Result<(), Unsupported> {
     let caps = upstream.capabilities;
     let adaptive = caps.reasoning_style == ReasoningStyle::AdaptiveEffort;
@@ -260,7 +274,7 @@ fn write_reasoning(
     let shown = shown.filter(|_| switched_on && adaptive);
     thinking.put_some("display", display.or(shown.map(str::to_owned)));
     if switched_on {
-        check_thinking(&mode, caps, object)?;
+        check_thinking(&mode, caps, object, summarizing)?;
     }
     if mode == ReasoningMode::Adaptive {
         let effort = effort.or_else(|| Some(effort_for(budget_tokens?, tiers)));
@@ -283,6 +297,7 @@ fn check_thinking(
     mode: &ReasoningMode,
     caps: &ResolvedModelCapabilities,
     object: &Object,
+    summarizing: bool,
 ) -> Result<(), Unsupported> {
     let forced = object
         .get("tool_choice")
@@ -295,7 +310,8 @@ fn check_thinking(
         .get("messages")
         .and_then(Value::as_array)
         .and_then(|messages| messages.last());
-    if last.is_some_and(|message| message["role"] == "assistant") {
+    // The last assistant turn is history, not a prefill, when asking for a summary.
+    if !summarizing && last.is_some_and(|message| message["role"] == "assistant") {
         return Err(unsupported("the start of an answer together with thinking"));
     }
     Ok(())
@@ -435,6 +451,7 @@ fn write_fallback(fallback: Option<Fallback>, object: &mut Object) {
 
 fn write_compaction(compaction: Option<Compact>, object: &mut Object) {
     match compaction {
+        Some(Compact::Window) => object.put("compaction", json!({"type":"summarize"})),
         Some(Compact::Now { instructions }) => {
             let mut request = Map::new();
             request.put("type", "summarize");

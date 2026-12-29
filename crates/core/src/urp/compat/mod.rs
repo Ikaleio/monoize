@@ -2,6 +2,7 @@
 
 mod builtins;
 pub mod client;
+mod compaction;
 mod conversation;
 pub mod frame_limit;
 mod images;

@@ -301,7 +301,7 @@ impl Writer<'_> {
         Ok(())
     }
 
-    fn push(&mut self, node: Node) -> Result<(), Unsupported> {
+    fn push(&mut self, mut node: Node) -> Result<(), Unsupported> {
         let role = match &node.role {
             Role::Assistant => "model",
             Role::User | Role::Tool => "user",
@@ -309,7 +309,18 @@ impl Writer<'_> {
                 return self.push_system(vec![node]);
             }
             Role::System | Role::Developer => {
-                return Err(unsupported("instructions in the middle"));
+                // Moving a later instruction into systemInstruction would change every earlier
+                // turn and invalidate the cached prefix. Only the initial instructions belong there.
+                let Kind::Text(text) = &node.kind else {
+                    return Err(unsupported("non-text instructions in the middle"));
+                };
+                let role = node.role.as_str();
+                node.set_text(format!(
+                    "<{role}-reminder>\n{}\n</{role}-reminder>",
+                    text.text
+                ));
+                self.losses.add(Owner::Node, None, "role");
+                "user"
             }
             Role::Other(_) => return Err(unsupported("a message with an unknown role")),
         };

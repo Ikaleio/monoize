@@ -152,6 +152,7 @@ pub(crate) fn large_route(method: &axum::http::Method, path: &str) -> bool {
             path.strip_prefix("/api").unwrap_or(path),
             "/v1/urp"
                 | "/v1/responses"
+                | "/v1/responses/compact"
                 | "/v1/codex/responses"
                 | "/v1/chat/completions"
                 | "/v1/messages"

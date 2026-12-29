@@ -30,6 +30,19 @@ use crate::urp::{BuiltinTool, Protocol};
 
 const ORIGIN: Protocol = Protocol::Messages;
 
+pub(super) fn checkpoint(node: crate::urp::Node) -> Option<serde_json::Value> {
+    write::block(
+        node,
+        write::Side::Provider,
+        &mut crate::urp::Losses::default(),
+    )
+    .ok()?
+}
+
+pub(super) fn read_checkpoint(value: serde_json::Value) -> crate::urp::Node {
+    blocks::block(value, &crate::urp::Role::Assistant)
+}
+
 /// The tool behind a native name such as `web_search_20260318`, `computer_toolset_20260801` or
 /// `bash_code_execution_tool_result`. The native name stays in the layout.
 fn builtin_tool(name: &str) -> BuiltinTool {

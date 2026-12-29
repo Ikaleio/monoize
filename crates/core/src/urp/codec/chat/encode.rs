@@ -409,7 +409,9 @@ fn write_jobs(
         losses.add(Owner::Request, None, "background");
     }
     match compaction {
-        Some(Compact::Now { .. }) => return Err(unsupported("a request for a summary")),
+        Some(Compact::Now { .. } | Compact::Window) => {
+            return Err(unsupported("a request for a summary"));
+        }
         Some(Compact::At { .. }) => losses.add(Owner::Request, None, "compaction"),
         None => {}
     }

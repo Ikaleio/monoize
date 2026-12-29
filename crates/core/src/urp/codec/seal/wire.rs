@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::io::{self, Read, Write};
 
+pub(super) mod checkpoint;
+
 pub(super) const MARKER: &str = "mz3Monoize00";
 const START: usize = MARKER.len() + 4;
 const END: usize = 12;

@@ -80,6 +80,8 @@ fn open(text: &str) -> Option<Option<Sealed>> {
     }
 }
 
+pub(super) use wire::checkpoint::{checkpoint, open_checkpoint};
+
 /// Per open signature. Only ambiguous text needs temporary storage; Base64 deltas need just
 /// their byte count and alphabet. None has the size of one pointer on nodes without state.
 #[derive(Default, Debug)]

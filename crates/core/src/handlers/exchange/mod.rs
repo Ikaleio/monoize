@@ -293,6 +293,15 @@ impl Exchange {
 }
 
 impl Call {
+    fn needs_checkpoint(&self, attempt: &MonoizeAttempt) -> bool {
+        self.client == DownstreamProtocol::Responses
+            && match self.controls.compaction {
+                Some(urp::Compact::Window) => true,
+                Some(urp::Compact::Now { .. }) => attempt.provider_type != ProviderType::Responses,
+                _ => false,
+            }
+    }
+
     fn note_failure(&self) {
         if let Some(capture) = &self.capture {
             capture.note(match self.is_gone() {
@@ -350,7 +359,7 @@ impl Call {
             Reply::Body(body) => arrival
                 .decode(attempt, body, self.mask)
                 .map(|response| (Meter::of(&response), Some(response))),
-            Reply::Events(mut reader) => match reader.collect().await {
+            Reply::Events(mut reader) => match reader.collect(Vec::new()).await {
                 _ if reader.meter().is_cut && !reader.has_answer() => {
                     Err(errors::client_gone().into())
                 }

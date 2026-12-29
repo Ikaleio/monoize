@@ -72,6 +72,20 @@ impl Shaper {
         self.client.response(response).await.map_err(rule_failed)
     }
 
+    pub(super) async fn checkpoint(
+        &mut self,
+        response: Response,
+        history: Option<&mut responses_history::HistoryContext>,
+    ) -> AppResult<Response> {
+        let mut response = self.response(response).await?;
+        urp::codec::responses::checkpoint(&mut response)?;
+        if let Some(history) = history {
+            history.checkpoint(&mut response);
+        }
+        urp::codec::responses::seal_checkpoint(&mut response)?;
+        Ok(response)
+    }
+
     pub(super) async fn events(&mut self, events: Vec<StreamEvent>) -> AppResult<Vec<StreamEvent>> {
         let mut events = self.upstream.events(events).await.map_err(rule_failed)?;
         if self.media.has_work() {

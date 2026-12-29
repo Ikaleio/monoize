@@ -161,7 +161,7 @@ impl PreparedProbe {
             let decoder = codecs::stream_decoder(self.provider_type.wire());
             let mut reader = EventReader::new(source, decoder, Instant::now(), Arc::default());
             let answer = reader
-                .collect()
+                .collect(Vec::new())
                 .await
                 .map_err(ProbeFailure::from_transport)?;
             let usage = reader.into_meter().usage;

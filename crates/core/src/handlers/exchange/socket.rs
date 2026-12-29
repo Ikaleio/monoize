@@ -136,6 +136,9 @@ impl Call {
         if attempt.websocket_supported == Some(false) {
             return Some("websocket_unsupported");
         }
+        if self.controls.compaction == Some(urp::Compact::Window) {
+            return Some("compact_endpoint");
+        }
         if transport == ResponsesTransport::Http {
             return Some("http_transport");
         }

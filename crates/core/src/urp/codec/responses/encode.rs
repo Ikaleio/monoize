@@ -389,6 +389,6 @@ fn write_compaction(compaction: Option<Compact>, object: &mut Object, losses: &m
             edit.put_some("compact_threshold", input_tokens);
             object.put("context_management", vec![Value::Object(edit)]);
         }
-        None => {}
+        Some(Compact::Window) | None => {}
     }
 }

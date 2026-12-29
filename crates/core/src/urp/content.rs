@@ -542,6 +542,17 @@ pub struct Compaction {
     pub tool_changes: Vec<ToolChange>,
 }
 
+impl Compaction {
+    /// A signature or a list of tool changes alone cannot replace the conversation.
+    pub(crate) fn has_content(&self) -> bool {
+        self.summary.as_ref().is_some_and(|s| !s.trim().is_empty())
+            || self
+                .sealed
+                .as_ref()
+                .is_some_and(|s| !s.value.trim().is_empty())
+    }
+}
+
 /// Only an encoder for `origin` can write this node. Any other encoder returns
 /// [`Unsupported`](super::Unsupported), unless the node is a `notice`. A cache marker is taken out
 /// of `body` into the node.

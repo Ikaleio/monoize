@@ -491,8 +491,11 @@ impl EventReader {
     }
 
     /// Reads to the end, for a client that did not ask for a stream.
-    pub(crate) async fn collect(&mut self) -> AppResult<Result<Response, Box<ApiError>>> {
-        let mut kept = Vec::new();
+    pub(crate) async fn collect(
+        &mut self,
+        held: Vec<Vec<StreamEvent>>,
+    ) -> AppResult<Result<Response, Box<ApiError>>> {
+        let mut kept: Vec<_> = held.into_iter().flatten().collect();
         while let Some(events) = self.next().await? {
             // The end repeats every node, so nothing has to pile up on the way there.
             kept.extend(events.into_iter().filter(|event| {

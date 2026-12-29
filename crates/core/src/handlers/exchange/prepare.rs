@@ -58,6 +58,7 @@ impl Call {
             None => Losses::default(),
         };
         let aliases = self.adapt(attempt, &mut request, &mut losses)?;
+        self.compaction_headers(attempt, &request);
         if let Some(record) = record {
             record.prepared(attempt, &request);
         }
@@ -93,6 +94,29 @@ impl Call {
             cached_prefix,
             tap,
         })
+    }
+
+    fn compaction_headers(&self, attempt: &mut MonoizeAttempt, request: &Request) {
+        if attempt.provider_type != ProviderType::Messages
+            || attempt.source_protocol(self.client) != DownstreamProtocol::Responses
+        {
+            return;
+        }
+        let block = request.input.iter().find_map(|node| match &node.kind {
+            urp::Kind::Compaction(block) => Some(block),
+            _ => None,
+        });
+        let summarize = matches!(
+            request.compaction,
+            Some(urp::Compact::Now { .. } | urp::Compact::Window)
+        );
+        let beta = &mut attempt.client_anthropic_headers.beta;
+        if summarize || block.is_some() {
+            beta.push("compact-2026-09-04".into());
+        }
+        if block.is_some_and(|block| !block.tool_changes.is_empty()) {
+            beta.push("inline-tools-2026-09-15".into());
+        }
     }
 
     /// The gateway keeps the history of Responses clients itself, and the ids that it handed out
@@ -300,6 +324,9 @@ impl Call {
     ) -> String {
         let upstream = attempt.provider_type;
         match upstream {
+            ProviderType::Responses if self.controls.compaction == Some(urp::Compact::Window) => {
+                "/v1/responses/compact".to_owned()
+            }
             ProviderType::OpenaiImage if operation == Operation::Edit => {
                 "/v1/images/edits".to_owned()
             }

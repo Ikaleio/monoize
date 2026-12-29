@@ -114,13 +114,21 @@ impl Call {
         if let Some(error) = &mut response.end.error {
             errors::sanitize(error, self.mask);
         }
-        let mut response = arrival.shaper.response(response).await?;
-        if let Some(history) = history {
-            if let Some(scope) = channel_file_scope(attempt, self.client) {
-                history.set_channel(scope);
-            }
-            history.response(&mut response);
+        let mut history = history;
+        if let Some(history) = &mut history
+            && let Some(scope) = channel_file_scope(attempt, self.client)
+        {
+            history.set_channel(scope);
         }
+        let response = if self.needs_checkpoint(attempt) {
+            arrival.shaper.checkpoint(response, history).await?
+        } else {
+            let mut response = arrival.shaper.response(response).await?;
+            if let Some(history) = history {
+                history.response(&mut response);
+            }
+            response
+        };
         if self.client == DownstreamProtocol::Images
             && let Some(error) = missing_image(&response)
         {

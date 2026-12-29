@@ -106,6 +106,14 @@ fn agent(reader: &mut Reader) -> Option<String> {
 }
 
 fn read_node(name: &str, object: Object, role: Role, side: Side) -> Node {
+    if side == Side::Input
+        && name == "compaction"
+        && let Some(node) = object
+            .get("encrypted_content")
+            .and_then(super::compaction::restore)
+    {
+        return node;
+    }
     let mut reader = Reader::new(object);
     let Some(kind) = kind(name, side, &mut reader) else {
         let body = reader.into_object().map_or(Value::Null, Value::Object);

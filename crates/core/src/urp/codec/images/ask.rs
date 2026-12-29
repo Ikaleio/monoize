@@ -90,7 +90,7 @@ impl Ask {
         if candidates.is_some_and(|count| count > 1) {
             return Err(unsupported(target, "several choices"));
         }
-        if matches!(compaction, Some(Compact::Now { .. })) {
+        if matches!(compaction, Some(Compact::Now { .. } | Compact::Window)) {
             return Err(unsupported(target, "a request for a summary"));
         }
         let speaks = |kind: &Modality| !matches!(kind, Modality::Image | Modality::Text);

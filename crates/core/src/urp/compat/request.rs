@@ -45,7 +45,7 @@ pub struct Refused {
 }
 
 impl Refused {
-    fn invalid(message: impl Into<String>) -> Self {
+    pub(super) fn invalid(message: impl Into<String>) -> Self {
         Self {
             code: "invalid_request",
             message: message.into(),
@@ -79,6 +79,7 @@ pub fn prepare(
     let protocol = route.target.protocol;
     let settings = Settings::of(caps).map_err(Refused::invalid)?;
     crate::urp::codec::seal::open_history(&mut request.input.nodes, losses);
+    super::compaction::prepare(request, protocol)?;
     check_answer(request, route)?;
     match route.sealed_by {
         Some(model) => drop_state_of_others(request, protocol, model, losses),
@@ -113,7 +114,10 @@ pub fn prepare(
     if let Some(rules) = &caps.effort_model_suffixes {
         name_effort(request, rules);
     }
-    if let Some(stream) = caps.force_upstream_stream {
+    if protocol == Protocol::Responses && request.compaction == Some(crate::urp::Compact::Window) {
+        request.history.store = None;
+        request.stream = None;
+    } else if let Some(stream) = caps.force_upstream_stream {
         request.stream = Some(stream);
     }
     Ok(lower_with(request, protocol, settings, losses))

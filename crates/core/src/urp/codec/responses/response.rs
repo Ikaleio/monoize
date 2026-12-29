@@ -183,6 +183,28 @@ pub fn encode_response(
         losses,
     )?;
     let recipient = Recipient::new(client);
+    if layout.is_none() && client.request.compaction == Some(crate::urp::Compact::Window) {
+        let mut window = Map::new();
+        window.put(
+            "id",
+            if head.id.is_empty() {
+                new_id("resp")
+            } else {
+                head.id
+            },
+        );
+        window.put("object", "response.compaction");
+        window.put("created_at", head.created_at.unwrap_or_else(now));
+        window.put("output", items);
+        window.put_some(
+            "safety_identifier",
+            client.request.safety_identifier.as_deref(),
+        );
+        if let Some(usage) = end.usage {
+            usage::write(usage, &Layout::default(), &mut window, losses);
+        }
+        return Ok(Value::Object(window));
+    }
     let (mut object, extra) = members(head, end, items, &recipient, layout.as_ref(), losses);
     object.put_some("output_text", text);
     let mut body = match layout {

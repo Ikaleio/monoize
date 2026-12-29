@@ -85,7 +85,7 @@ fn write(
     let layout = layout
         .and_then(|native| native.into_layout(ORIGIN))
         .unwrap_or_default();
-    if matches!(compaction, Some(Compact::Now { .. })) {
+    if matches!(compaction, Some(Compact::Now { .. } | Compact::Window)) {
         return Err(unsupported("a request for a summary"));
     }
     for (present, name) in [

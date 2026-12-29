@@ -246,6 +246,15 @@ impl HistoryContext {
         }
     }
 
+    /// The checkpoint replaces the input, also when the client continues by response id.
+    pub(super) fn checkpoint(&mut self, response: &mut Response) {
+        if let Some(asked) = &mut self.asked {
+            *asked = Transcript::default();
+            self.previous_id = None;
+        }
+        self.response(response);
+    }
+
     /// Handles a complete answer, as the client is going to get it.
     pub(super) fn response(&mut self, response: &mut Response) {
         self.name(&mut response.head);

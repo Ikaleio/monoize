@@ -235,6 +235,8 @@ open_enum! {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Compact {
+    /// Return a replacement input window, which can include retained items alongside the summary.
+    Window,
     /// Once the conversation reaches a size. Absent means the provider default.
     At {
         #[serde(default, skip_serializing_if = "Option::is_none")]

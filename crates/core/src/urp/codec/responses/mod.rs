@@ -1,6 +1,7 @@
 //! The OpenAI Responses protocol.
 
 mod citations;
+mod compaction;
 mod conversation;
 mod echo;
 mod encode;
@@ -27,6 +28,7 @@ mod tools;
 mod usage;
 mod write;
 
+pub(crate) use compaction::{checkpoint, seal_checkpoint};
 pub use encode::encode_request;
 pub use error::{decode_error, encode_error};
 pub(super) use events::is_sound;
