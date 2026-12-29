@@ -37,21 +37,9 @@ pub(super) fn write(
     let bare = matches!(nodes.as_slice(), [.., node] if node.msg.is_none());
     let mut top = Vec::new();
     let mut writer = Writer::new(messages, Receiver::Provider, losses);
-    for (mut node, native) in nodes.into_iter().map(Shared::into_inner).zip(native) {
+    for (node, native) in nodes.into_iter().map(Shared::into_inner).zip(native) {
         let source = node.msg.map(|id| id.0 as usize);
         let instruction = source.is_some_and(|id| writer.messages[id].place == Place::Instructions);
-        if !native
-            && !instruction
-            && node.role == Role::System
-            && source.is_some_and(|id| {
-                writer.messages[id]
-                    .native
-                    .as_ref()
-                    .is_some_and(|n| n.origin() == crate::urp::Protocol::Messages)
-            })
-        {
-            node.role = Role::Developer;
-        }
         if instruction && layout.is_some() {
             top.push((node, native));
         } else if native || !source.is_some_and(|id| expired[id]) {
