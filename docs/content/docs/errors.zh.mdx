@@ -89,7 +89,7 @@ Claude 格式和 Gemini 格式没有这个 `code`，按 `message` 找。
 | `invalid_json` | 400 | 请求体不是合法的 JSON | 检查引号、逗号，以及命令行里的转义 |
 | `expected a JSON content type` | 415 | 没有声明 JSON 类型 | 加上 `Content-Type: application/json` |
 | `invalid_request` | 400 | 缺少或写错了字段，例如 `missing model` | 按 `message` 补上 |
-| `request_too_large` | 413 | 请求体太大 | 压缩图片，或调大「运行参数」里的「HTTP 请求体上限」 |
+| `request_too_large` | 413 | 请求体太大 | 压缩图片，或调大「系统设置」里的「HTTP 请求体上限」 |
 | `unsupported_media` | 400 | 图片、音频或文件的地址、类型认不出来 | 用 `http` 或 `https` 地址，或者写明文件类型 |
 | `unsupported_content` | 400 | 请求里有目标上游无法表达的内容 | 换一个支持它的 Channel，或去掉那部分内容 |
 | `incompatible_file_reference` | 400 | 文件 ID 是在别的上游账号里上传的 | 直接发送文件内容 |

@@ -5,6 +5,7 @@ import { Switch } from "@/components/ui/switch";
 import { getSettingEntry, type SettingEntryId } from "./settings-categories";
 import { useSettingsRowState } from "./settings-context";
 import { SettingRow } from "./settings-layout";
+import { useEntryVisible } from "./settings-search";
 
 interface SwitchRowProps {
   id: SettingEntryId;
@@ -30,6 +31,9 @@ interface NumberRowProps {
 export function NumberRow({ id, value, onValueChange }: NumberRowProps) {
   const { t } = useTranslation();
   const { reportValidity } = useSettingsRowState();
+  const visible = useEntryVisible(id);
+  if (!visible) return null;
+
   const entry = getSettingEntry(id);
 
   return (

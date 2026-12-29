@@ -85,9 +85,9 @@ export function SettingsGroup({ id, footer, children }: SettingsGroupProps) {
   const group: SettingsGroupModel = SETTINGS_GROUPS[id];
   return (
     <div className="flex min-w-0 flex-col gap-3">
-      {group.titleKey ? (
+      {group.titleKey || group.descriptionKey ? (
         <div className="flex flex-col gap-1">
-          <h3 className="text-sm font-semibold">{t(group.titleKey)}</h3>
+          {group.titleKey ? <h3 className="text-sm font-semibold">{t(group.titleKey)}</h3> : null}
           {group.descriptionKey ? (
             <p className="text-pretty text-sm text-muted-foreground">{t(group.descriptionKey)}</p>
           ) : null}
@@ -103,25 +103,32 @@ export function SettingsGroup({ id, footer, children }: SettingsGroupProps) {
   );
 }
 
-interface SettingRowProps {
-  id: SettingEntryId;
+interface SettingRowFrameProps {
+  /** Row DOM id suffix. The control must use the same id so that the label binds to it. */
+  id: string;
+  label: ReactNode;
+  labelTitle?: string;
+  /** Shown after the label, for example a `ModifiedDot`. */
+  marker?: ReactNode;
+  description?: ReactNode;
+  error?: string | null;
   /** Switch rows keep the switch beside the label at every width. */
   switchControl?: boolean;
   children: ReactNode;
 }
 
-/**
- * One labelled setting inside a row group. The control must use `id` so the label
- * binds to it. Label and description come from the entry model (SSU-1b, SSU-14).
- */
-export function SettingRow({ id, switchControl = false, children }: SettingRowProps) {
-  const { t } = useTranslation();
-  const visible = useEntryVisible(id);
-  const { highlightId, fieldError } = useSettingsRowState();
-  if (!visible) return null;
-
-  const entry = getSettingEntry(id);
-  const error = fieldError?.entryId === id ? fieldError.message : null;
+/** Geometry of one labelled setting on a group card (SSU-14). */
+export function SettingRowFrame({
+  id,
+  label,
+  labelTitle,
+  marker,
+  description,
+  error,
+  switchControl = false,
+  children,
+}: SettingRowFrameProps) {
+  const { highlightId } = useSettingsRowState();
   return (
     <div
       id={`setting-${id}`}
@@ -140,18 +147,44 @@ export function SettingRow({ id, switchControl = false, children }: SettingRowPr
           !switchControl && "[@container(min-width:40rem)]:pt-2"
         )}
       >
-        <Label htmlFor={id} className="leading-5">
-          {entry.labelKey && t(entry.labelKey)}
+        <Label htmlFor={id} title={labelTitle} className="flex items-center gap-2 leading-5">
+          {label}
+          {marker}
         </Label>
-        {entry.descriptionKey ? (
-          <p className="text-pretty text-sm text-muted-foreground">{t(entry.descriptionKey)}</p>
-        ) : null}
+        {description ? <p className="text-pretty text-sm text-muted-foreground">{description}</p> : null}
       </div>
       <div className={cn("min-w-0", switchControl && "shrink-0 pt-0.5")}>
         {children}
         {error ? <FieldError className="mt-2">{error}</FieldError> : null}
       </div>
     </div>
+  );
+}
+
+interface SettingRowProps {
+  id: SettingEntryId;
+  switchControl?: boolean;
+  children: ReactNode;
+}
+
+/** One site setting. Label and description come from the entry model (SSU-1b). */
+export function SettingRow({ id, switchControl, children }: SettingRowProps) {
+  const { t } = useTranslation();
+  const visible = useEntryVisible(id);
+  const { fieldError } = useSettingsRowState();
+  if (!visible) return null;
+
+  const entry = getSettingEntry(id);
+  return (
+    <SettingRowFrame
+      id={id}
+      label={entry.labelKey && t(entry.labelKey)}
+      description={entry.descriptionKey && t(entry.descriptionKey)}
+      error={fieldError?.entryId === id ? fieldError.message : null}
+      switchControl={switchControl}
+    >
+      {children}
+    </SettingRowFrame>
   );
 }
 

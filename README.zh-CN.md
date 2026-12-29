@@ -146,11 +146,11 @@ cargo build --release
 | `MONOIZE_LISTEN` | `0.0.0.0:8080` | 监听地址与端口 |
 | `MONOIZE_DATABASE_DSN` | `sqlite://./data/monoize.db` | 数据库连接串（支持 SQLite 和 PostgreSQL，也接受 `DATABASE_URL`） |
 
-其他运行时配置可在后台 `System Settings -> Runtime settings` 中修改。
+其他运行时配置可在后台「系统设置」的「服务器」部分修改。
 
 ### 内存与线程
 
-标准版在 **系统设置 → 运行参数 → 内存与线程** 中按节点设置。首次启动也可以用 `MONOIZE_MEMORY_LIMIT_BYTES`、`MONOIZE_STORAGE`、`MONOIZE_WORKER_THREADS`、`MONOIZE_MAX_BLOCKING_THREADS` 等环境变量初始化。已保存的节点配置优先。Lite 使用相同的资源管理器，在 TOML 顶层填写参数。
+标准版在 **系统设置 → 服务器 → 内存、线程与缓存** 中按节点设置。首次启动也可以用 `MONOIZE_MEMORY_LIMIT_BYTES`、`MONOIZE_STORAGE`、`MONOIZE_WORKER_THREADS`、`MONOIZE_MAX_BLOCKING_THREADS` 等环境变量初始化。已保存的节点配置优先。Lite 使用相同的资源管理器，在 TOML 顶层填写参数。
 
 ```toml
 storage = "auto"

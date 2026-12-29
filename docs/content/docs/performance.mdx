@@ -13,11 +13,11 @@ Most people never need this page. When Monoize starts, it checks how much memory
 | The system temp directory keeps growing | [Temporary files](#temporary-files) |
 | Image processing takes all the CPU and slows down everyone else's replies | [Images and threads](#images-and-threads) |
 
-All of these settings are in **Runtime settings**, at the top right of **System Settings**. A value of 0 lets Monoize decide, and the number it settled on is shown next to the field after **Local value**.
+All of these settings are in the **Server** section of **System Settings**. The ones you rarely need are behind **Advanced**, and search finds them too. A value of 0 lets Monoize decide, and the number it settled on is shown next to the field after **Local value**.
 
 ## Running out of memory
 
-Three numbers under **Memory and workers** control memory use:
+Three numbers under **Memory, workers and caches** control memory use:
 
 - **Estimated memory limit** is the ceiling. The automatic value is three quarters of the machine's or container's memory.
 - **Memory target** is how much Monoize can use day to day. The automatic value is three quarters of the ceiling. Above it, large pieces of request content go to temporary files.
@@ -77,7 +77,7 @@ If memory is really tight, turn off **Automatic price sync** under **Upstream Sy
 
 Images and long text in a request are written to temporary files when a single piece is larger than 1 MiB, or when memory is above the target. They're deleted as soon as they're no longer needed. You won't see them in a directory listing, so check disk usage with `df`. **Temporary payload quota** caps their total size.
 
-By default they go to the system temp directory. On some systems `/tmp` actually lives in memory, so writing there saves nothing and can even use memory up faster. Run `df -h /tmp`. If it says `tmpfs`, change **Payload directory** under **Network and storage** to a path on disk, such as `/var/lib/monoize/tmp`. The image cache is in the system temp directory as well, so move it at the same time. **Image cache directory** needs an empty directory that nothing else uses.
+By default they go to the system temp directory. On some systems `/tmp` actually lives in memory, so writing there saves nothing and can even use memory up faster. Run `df -h /tmp`. If it says `tmpfs`, change **Payload directory** under **Memory, workers and caches** to a path on disk, such as `/var/lib/monoize/tmp`. The image cache is in the system temp directory as well, so move it at the same time. **Image cache directory** needs an empty directory that nothing else uses.
 
 Leave **Payload storage** on **Automatic spill** in most cases. With **Memory only**, nothing is written to disk, but requests fail when memory runs out.
 

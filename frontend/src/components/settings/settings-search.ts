@@ -1,27 +1,49 @@
 import { createContext, useContext } from "react";
 import type { TFunction } from "i18next";
 
+import * as features from "@/features";
 import {
   SETTING_ENTRIES,
   SETTINGS_CATEGORIES,
   SETTINGS_GROUPS,
-  type SettingEntry,
   type SettingsGroup,
   type SettingsCategoryId,
   type SettingsGroupId,
 } from "./settings-categories";
 
-const ENTRIES: readonly SettingEntry[] = SETTING_ENTRIES;
-
-const SHOWN = new Set(ENTRIES.map((entry) => entry.id));
+const SHOWN = new Set(SETTING_ENTRIES.map((entry) => entry.id));
 const ENTRY_IDS_BY_GROUP = new Map<SettingsGroupId, string[]>();
-for (const entry of ENTRIES) {
+for (const entry of SETTING_ENTRIES) {
   ENTRY_IDS_BY_GROUP.set(entry.group, [...(ENTRY_IDS_BY_GROUP.get(entry.group) ?? []), entry.id]);
 }
+
+export interface SettingsLink {
+  to: string;
+  labelKey: string;
+  descriptionKey: string;
+  keywordsKey: string;
+}
+
+/** Settings that people look for here although they live on the payments page. */
+export const PAYMENT_LINKS: readonly SettingsLink[] = features.billing ? [
+  {
+    to: "/dashboard/payments",
+    labelKey: "settings.linkPaymentChannels",
+    descriptionKey: "settings.linkPaymentChannelsDescription",
+    keywordsKey: "settings.keywordsPaymentChannels",
+  },
+  {
+    to: "/dashboard/payments?tab=settings",
+    labelKey: "settings.linkRecharge",
+    descriptionKey: "settings.linkRechargeDescription",
+    keywordsKey: "settings.keywordsRecharge",
+  },
+] : [];
 
 export interface SettingsSearchResult {
   entryIds: ReadonlySet<string>;
   countByCategory: ReadonlyMap<SettingsCategoryId, number>;
+  links: readonly SettingsLink[];
 }
 
 export function normalizeSettingsQuery(query: string): string {
@@ -38,7 +60,7 @@ export function matchSettingEntries(normalizedQuery: string, t: TFunction): Sett
   const entryIds = new Set<string>();
   const countByCategory = new Map<SettingsCategoryId, number>();
 
-  for (const entry of ENTRIES) {
+  for (const entry of SETTING_ENTRIES) {
     const group: SettingsGroup = SETTINGS_GROUPS[entry.group];
     const category = SETTINGS_CATEGORIES.find((item) => item.id === group.category)!;
     const text = [
@@ -60,7 +82,15 @@ export function matchSettingEntries(normalizedQuery: string, t: TFunction): Sett
     }
   }
 
-  return { entryIds, countByCategory };
+  const links = PAYMENT_LINKS.filter((link) => {
+    const text = [link.labelKey, link.descriptionKey, link.keywordsKey]
+      .map((key) => t(key))
+      .join("\n")
+      .toLocaleLowerCase();
+    return tokens.every((token) => text.includes(token));
+  });
+
+  return { entryIds, countByCategory, links };
 }
 
 /** Matching entry ids while searching; `null` in browse mode, where every entry renders. */

@@ -50,14 +50,6 @@ export function SiteSection({
             placeholder={t("settings.apiBaseUrlPlaceholder")}
           />
         </SettingRow>
-        <SettingRow id="recharge_public_origin">
-          <Input
-            id="recharge_public_origin"
-            value={settings.recharge_public_origin}
-            onChange={(e) => onChange({ recharge_public_origin: e.target.value })}
-            placeholder={t("settings.rechargePublicOriginPlaceholder")}
-          />
-        </SettingRow>
       </SettingsGroup>
 
       <SettingsGroup id="site.dashboard">

@@ -84,10 +84,11 @@ version: 2026-10-30
 [必须] 新建分组默认“允许用户自选”= 关。
 [必须] 删除分组前用已加载的套餐检查：有套餐的可用分组恰为该分组时，确认框列出这些套餐并链接到订阅套餐页，禁用“删除”。
 [必须] 支付管理只在“支付渠道”Tab 激活时显示“添加支付渠道”。
-[必须] 支付管理的 Tab 与订单筛选写入 URL：`?tab=<channels|orders>&status=&username=`。
+[必须] 支付管理的 Tab 与订单筛选写入 URL：`?tab=<channels|orders|settings>&status=&username=`。
+[必须] 所有支付渠道共用的设置（充值公网 Origin、订单有效期、每人待支付订单上限、过期检查间隔）放在“设置”Tab，用 `SettingsSaveBar` 保存；切换 Tab 不丢弃未保存的修改。
 [必须] 只有已到账（`succeeded`）的订单显示退款按钮。确认框列出完整订单号、支付渠道、实付与到账金额，金额各展示一次。
 [必须] 支付渠道对话框使用 `<form>`，底部为 outline“取消”与提交“保存”；汇率与充值范围的错误显示在字段下方；已保存的 Stripe 支付渠道显示只读“回调地址”与 `CopyButton`。
-[必须] `recharge_public_origin` 为空时，支付渠道 Tab 顶部显示 `Alert`“未设置充值公网 Origin，用户无法下单”，并链接到系统设置对应项。
+[必须] `recharge_public_origin` 为空时，支付渠道 Tab 顶部显示 `Alert`“未设置充值公网 Origin，用户无法下单”，并链接到“设置”Tab。
 [必须] 套餐行把名称放在第一行，把描述放在第二行；限额每个已配置窗口一行，窗口标签保留 `5h`、`24h`、`7d`、`30d` 原文。
 [必须] 套餐行内的文字左对齐；不居中。
 [必须] 套餐对话框的限额区标题写“滑动窗口限额（至少填写一项，USD）”，输入框不写“可选”；名称、可用分组、用量倍率标 `*`；价格行上方有“价格（USD） / 有效期（天）”列标签，有效期只接受正整数天。
@@ -149,9 +150,12 @@ version: 2026-10-30
 [必须] 按以下顺序组成页面：`PageHeader`（标题，无操作）、设置主体。
 [必须] 设置主体宽度 ≥ 56rem 时分两列：左列 13rem，依次放搜索框与分类导航，并在 `<main>` 内 `sticky top-0`；右列放分类区块与保存条。宽度 < 56rem 时单列：搜索框、单行横向滚动的分类导航、分类区块、保存条。
 [必须] 首屏同时出现搜索框、全部分类入口（宽屏）和当前分类的第一组设置项。
-[必须] 分类按管理意图组织，固定 7 类，依次为：站点（含首页性能目标）、访问与会话、模型映射、全局变换、路由与可靠性、计费、隐私与抓包。来源：原“健康监测”分类混入计费、隐私、超时和首页配置，高 2368px，按分类找不到这些设置。
+[必须] 分类按管理意图组织，分两段。“全站”7 类：站点（含首页性能目标）、访问与会话、模型映射、全局变换、路由与可靠性、计费、隐私与抓包。“服务器”7 类，每个节点各存一份：内存、线程与缓存、网络、Responses WebSocket、图片处理、JS 沙箱、日志与抓包、节点与计量。两段共用搜索、导航和保存条，不设第二层页面。来源：原“健康监测”分类混入计费、隐私、超时和首页配置，高 2368px，按分类找不到这些设置。
 [必须] 分类导航只写分类名；不加序号、图标或描述。分类含错误时，分类名旁显示错误圆点。
 [必须] 当前分类写入 URL `?category=`；`?setting=<设置项 id>` 选中所在分类、滚动到 `#setting-<id>` 并高亮 2 秒。设置项 id 是对外约定，不得改名。
+[必须] 服务器设置中极少改动的项收进“高级设置（{n} 项）”，默认折叠；已保存的值与默认值不同时始终显示，搜索时不折叠。
+[必须] 非 SQLite 部署在“服务器”分类顶部显示节点选择；有未保存修改时禁用。
+[必须] 用户会在这里找、但放在其他页面的设置（支付渠道与汇率、充值设置）在“计费”分类和搜索结果中显示链接。
 [必须] 宽屏且未搜索时隐藏重复的可见分类标题，保留语义标题。窄屏和跨分类搜索保留可见分类名。分组说明只写影响操作的内容。
 [必须] 允许注册且关闭人机验证时，访问与会话分类顶部显示警告 `StatusAlert`。
 [必须] 表单类分组把设置项放在一张 `Card` 内，行间 `divide-y`；编辑器类分组（Codex 模型、推理后缀、模型重定向、全局变换、首页性能目标）不加 `Card`，因为编辑器自带边框。
@@ -161,7 +165,7 @@ version: 2026-10-30
 [必须] 搜索在全部分类中逐项过滤设置行；结果行保留可编辑控件。导航显示各分类的匹配数，零匹配的分类按钮 `disabled`。
 [必须] 保存条只在草稿与服务器值存在差异时出现，`sticky bottom-0`，放“{n} 项未保存的修改”文字、“查看更改”、“放弃修改”`outline` 按钮与“保存更改”默认按钮。它是本页唯一的实心主要操作。来源：基线在 1440 × 900 下健康监测分类高 2100px，页首保存按钮在编辑底部字段时不可见。
 [必须] “查看更改”用 `Popover` 逐项列出“设置项：旧值 → 新值”，点击跳到该设置项。
-[必须] 保存前对高风险变更（开放注册、关闭人机验证、关闭脱敏、开启免费结算、开启请求抓包）弹 `AlertDialog` 列出风险，确认按钮用 `destructive`。
+[必须] 保存前对高风险变更（开放注册、关闭人机验证、关闭脱敏、开启免费结算、开启请求抓包、切换节点角色、更换落盘目录）弹 `AlertDialog` 列出风险，确认按钮用 `destructive`。
 [必须] 有未保存修改时，离开页面必须二次确认。
 [必须] 保存失败时跳到出错设置项，行内显示错误，toast 只写本地化文案，不显示服务器原始错误。
 [建议] 不为分类区块再加卡片或大号衬线标题。来源：基线 36px 衬线分类标题与导航中已选分类名重复。
@@ -322,9 +326,10 @@ version: 2026-10-30
 |面板容错|`PanelErrorBoundary`（`title`）|`frontend/src/components/ui/error-boundary.tsx`|页面内相互独立的面板|已实现|
 |修改标记|`ModifiedDot`|`frontend/src/components/ui/modified-dot.tsx`|“已自定义”|已实现|
 |颜色与字体|语义 token、`font-display`、`font-mono`|`frontend/src/index.css`、`tailwind.config.cjs`|全部页面|已实现|
-|设置模型|`SETTINGS_CATEGORIES`、`SETTINGS_GROUPS`、`SETTING_ENTRIES`|`frontend/src/components/settings/settings-categories.ts`|设置分类、分组与可搜索设置项的唯一来源|已实现|
+|设置模型|`SETTINGS_SECTIONS`、`SETTINGS_CATEGORIES`、`SETTINGS_GROUPS`、`SETTING_ENTRIES`|`frontend/src/components/settings/settings-categories.ts`|设置分类、分组与可搜索设置项的唯一来源|已实现|
 |设置搜索|`SettingsSearchContext`、`matchSettingEntries`、`normalizeSettingsQuery`|`frontend/src/components/settings/settings-search.ts`|过滤设置行|已实现|
 |设置布局|`SettingsBody`、`SettingsCategorySection`、`SettingsGroup`、`SettingRow`（`switchControl`）、`SettingBlock`|`frontend/src/components/settings/settings-layout.tsx`|设置页分类区块、分组、设置行与编辑器|已实现|
+|服务器设置|`ServerGroup`、`ServerSettingRow`、`useServerDraft`|`frontend/src/components/settings/server-group.tsx`、`server-setting-row.tsx`、`use-server-settings.ts`|按节点保存的设置|已实现|
 |设置导航|`SettingsCategoryNav`|`frontend/src/components/settings/settings-category-nav.tsx`|设置页分类导航|已实现|
 |保存条|`SettingsSaveBar`|`frontend/src/components/settings/settings-save-bar.tsx`|设置页未保存修改|已实现|
 |取数|`useApiKeys`、`usePaymentChannels`、`useRechargeOrders`、`useDashboardGroups`、`useProviders`、`useBillingPlans`、`useMarketplaceModels`、`useAdminOverview`、`useSettings`、`useTransformRegistry` 与对应乐观更新函数|`frontend/src/lib/swr.ts`|数据与变更|已实现|

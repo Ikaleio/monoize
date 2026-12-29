@@ -171,7 +171,7 @@ If the proxy and Monoize run on the same machine and neither uses Docker, it wor
 - With Docker, add the subnet of the Compose network, which is `172.30.80.0/24` above. The same goes for Nginx installed on the host, because the container sees the gateway of that subnet.
 - If the proxy is on another machine, add its IP in the form `10.0.0.5/32`. The `/32` is required.
 
-Before the first start, you can set this in `MONOIZE_TRUSTED_PROXY_CIDRS`. If the site has been started before, go to **System Settings**, click **Runtime settings** in the top right corner, and edit **Trusted proxy networks** under **Network and storage**. It takes effect as soon as you save. Send a request afterwards and check that the request log shows your own IP.
+Before the first start, you can set this in `MONOIZE_TRUSTED_PROXY_CIDRS`. If the site has been started before, go to **System Settings** and edit **Trusted proxy networks** in **Network** under **Server**. It takes effect as soon as you save. Send a request afterwards and check that the request log shows your own IP.
 
 <Callout type="warn">
 Monoize takes the client IP from `X-Forwarded-For`, so your proxy has to be the one that writes it. Caddy does this by default. Nginx doesn't, so keep the `proxy_set_header X-Forwarded-For $remote_addr;` line. Without it, Nginx passes along whatever the client sent, and anyone can fake their source IP and get past the IP allowlist of an API key. For the same reason, never trust a network from which outsiders can connect to Monoize directly.
@@ -221,7 +221,7 @@ Add a `postgres-data:` line under the top-level `volumes` too. A password of onl
 
 Keep `/app/data` even with PostgreSQL. Logs and charges that haven't reached the database yet are held there.
 
-With PostgreSQL, Monoize saves the runtime settings of each machine under its hostname and listen address. It also notes its own name in `/app/data`, so it still finds its settings after you recreate the container or change the hostname. `hostname: monoize` keeps that name fixed and easy to recognize in the dashboard.
+With PostgreSQL, Monoize saves the server settings of each machine under its hostname and listen address. It also notes its own name in `/app/data`, so it still finds its settings after you recreate the container or change the hostname. `hostname: monoize` keeps that name fixed and easy to recognize in the dashboard.
 
 If `/app/data` is lost and the hostname has changed as well, Monoize refuses to start:
 
@@ -251,9 +251,9 @@ These are read on every start:
 | `MONOIZE_SHUTDOWN_HTTP_DRAIN_SECS` | `75` | Maximum seconds to wait for running requests at shutdown |
 | `MONOIZE_SHUTDOWN_SETTLE_DRAIN_SECS` | `30` | Seconds left for billing after the requests have ended |
 
-All others are read once, on the first start, and saved to the database. From then on the database value counts and changing the variable does nothing. Edit them in **System Settings** under **Runtime settings**:
+All others are read once, on the first start, and saved to the database. From then on the database value counts and changing the variable does nothing. Edit them in the **Server** section of **System Settings**. Typing the variable name into the search box finds the setting:
 
-| Variable | Default | Name in **Runtime settings** |
+| Variable | Default | Name in **System Settings** |
 | --- | --- | --- |
 | `MONOIZE_TRUSTED_PROXY_CIDRS` | `127.0.0.0/8,::1/128` | Trusted proxy networks |
 | `MONOIZE_UPSTREAM_PROXY_URL` | — | Upstream proxy URL |
@@ -262,7 +262,7 @@ All others are read once, on the first start, and saved to the database. From th
 | `MONOIZE_MEMORY_LIMIT_BYTES` | Automatic | Estimated memory limit |
 | `MONOIZE_PAYLOAD_SPOOL_DIR` | System temporary directory | Payload directory |
 
-Every runtime setting has a matching variable. Hover over the name of a setting to see it. Variables that end in `_BYTES` accept values such as `512MiB`.
+Every setting in the **Server** section has a matching variable. Hover over the name of a setting to see it. Variables that end in `_BYTES` accept values such as `512MiB`.
 
 If the server needs a proxy to reach the internet, set `MONOIZE_UPSTREAM_PROXY_URL`, for example to `http://127.0.0.1:7890`. It takes HTTP and HTTPS proxies only. SOCKS5 has to be set on the [Channel](./add-upstream.mdx#using-a-proxy). Monoize ignores the system's `HTTP_PROXY` when it connects to upstreams. Price syncs, image link downloads, and network requests from scripts also go through this proxy, so without it your prices may fail to sync as well. A proxy set on a Channel takes priority over this one.
 
@@ -270,7 +270,7 @@ The default log is chatty and writes thousands of lines on every price sync. Set
 
 ## Set the API base URL
 
-In **System Settings**, under **Site**, set **API Base URL** to `https://ai.example.com`. It appears on every user's dashboard home page, ready to copy. If you want to take payments, fill in **Recharge Public Origin** in the same place. See [Top-ups and refunds](./recharge.mdx).
+In **System Settings**, under **Site**, set **API Base URL** to `https://ai.example.com`. It appears on every user's dashboard home page, ready to copy. If you want to take payments, also fill in **Recharge Public Origin** on the **Settings** tab of **Payments**. See [Top-ups and refunds](./recharge.mdx).
 
 ## Monitoring
 

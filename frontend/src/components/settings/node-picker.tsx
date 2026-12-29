@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Check } from "lucide-react";
+
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -12,32 +13,29 @@ import {
 } from "@/components/ui/select";
 import type { RuntimeSettings } from "@/lib/runtime-settings";
 
+interface NodePickerProps {
+  data: RuntimeSettings;
+  /** Unsaved or running edits keep the node fixed. */
+  disabled: boolean;
+  onSelect: (node: string) => void;
+  onAdd: (node: string) => void;
+}
+
 /** Chooses the node whose settings are shown, or names one that has none yet. */
 export function NodePicker({
   data,
-  dirty,
-  saving,
+  disabled,
   onSelect,
   onAdd,
-}: {
-  data: RuntimeSettings;
-  dirty: boolean;
-  saving: boolean;
-  onSelect: (node: string) => void;
-  onAdd: (node: string) => void;
-}) {
+}: NodePickerProps) {
   const { t } = useTranslation();
   const [target, setTarget] = useState("");
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 md:contents">
-      <Select
-        value={data.node}
-        disabled={dirty || saving}
-        onValueChange={onSelect}
-      >
+    <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
+      <Select value={data.node} disabled={disabled} onValueChange={onSelect}>
         <SelectTrigger
-          aria-label={t("runtime.nodes")}
-          className="min-w-0 gap-2 text-left max-md:h-10 max-md:w-0 max-md:flex-1"
+          aria-label={t("settings.sectionServer")}
+          className="w-full min-w-0 gap-2 text-left sm:w-80"
         >
           <SelectValue />
         </SelectTrigger>
@@ -49,31 +47,33 @@ export function NodePicker({
           ))}
         </SelectContent>
       </Select>
-      <details className="max-md:open:w-full">
-        <summary className="cursor-pointer text-xs text-muted-foreground max-md:py-3">
+      <details className="open:w-full">
+        <summary className="cursor-pointer py-2 text-sm text-muted-foreground">
           {t("runtime.addNode")}
         </summary>
         <form
-          className="flex gap-1 md:mt-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (!dirty && target.trim()) {
-              onAdd(target.trim());
-              setTarget("");
-            }
+          className="flex max-w-80 gap-2 pt-1"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const node = target.trim();
+            if (disabled || !node) return;
+            onAdd(node);
+            setTarget("");
           }}
         >
           <Input
-            disabled={dirty}
+            disabled={disabled}
             aria-label={t("runtime.addNode")}
             placeholder="host@0.0.0.0:8080"
             value={target}
-            onChange={(e) => setTarget(e.target.value)}
+            onChange={(event) => setTarget(event.target.value)}
           />
           <Button
-            disabled={dirty || !target.trim()}
+            type="submit"
+            disabled={disabled || !target.trim()}
             variant="outline"
             size="icon"
+            className="shrink-0"
             aria-label={t("common.create")}
           >
             <Check />

@@ -171,7 +171,7 @@ Caddy 对这几件事的默认处理就是合适的，所以前面的 `Caddyfile
 - 用 Docker 时，加 Compose 网络的网段，也就是上面写的 `172.30.80.0/24`。Nginx 装在宿主机上也一样，容器看到的是这个网段的网关。
 - 代理在另一台机器上时，加它的 IP，写成 `10.0.0.5/32`，后面的 `/32` 不能少。
 
-第一次启动前可以写在 `MONOIZE_TRUSTED_PROXY_CIDRS` 里。已经启动过的站，到「系统设置」右上角的「运行参数」，在「网络与存储」里改「可信代理网段」，保存后立即生效。改完发一个请求，看请求日志里的 IP 是不是自己的。
+第一次启动前可以写在 `MONOIZE_TRUSTED_PROXY_CIDRS` 里。已经启动过的站，到「系统设置」左侧「服务器」下面的「网络」里改「可信代理网段」，保存后立即生效。改完发一个请求，看请求日志里的 IP 是不是自己的。
 
 <Callout type="warn">
 来源 IP 取自 `X-Forwarded-For`，所以这个头必须由代理来写。Caddy 默认就会写。Nginx 不会，配置里 `proxy_set_header X-Forwarded-For $remote_addr;` 那行不能省，否则它会把客户端自己带的头原样转发，别人可以随便伪造来源 IP，绕过密钥的 IP 白名单。同样的道理，不要信任 Monoize 能被外人直接连上的网段。
@@ -221,7 +221,7 @@ services:
 
 用了 PostgreSQL 之后，`/app/data` 仍然要保留，还没写进数据库的日志和扣费会先放在那里。
 
-用 PostgreSQL 时，Monoize 按「主机名@监听地址」保存每台机器的运行参数，并在 `/app/data` 里记下自己的名字，重建容器或者改了主机名都能找回原来的参数。`hostname: monoize` 让名字固定下来，在后台里也好认。
+用 PostgreSQL 时，Monoize 按「主机名@监听地址」保存每台机器的服务器设置，并在 `/app/data` 里记下自己的名字，重建容器或者改了主机名都能找回原来的设置。`hostname: monoize` 让名字固定下来，在后台里也好认。
 
 如果 `/app/data` 丢了，主机名又变了，启动时会报错：
 
@@ -251,9 +251,9 @@ docker compose up -d
 | `MONOIZE_SHUTDOWN_HTTP_DRAIN_SECS` | `75` | 停机时最多等请求多少秒 |
 | `MONOIZE_SHUTDOWN_SETTLE_DRAIN_SECS` | `30` | 请求结束后留给记账的秒数 |
 
-其他的只在第一次启动时读一次，写进数据库后就以数据库为准。之后再改环境变量不起作用，要到「系统设置」的「运行参数」里改：
+其他的只在第一次启动时读一次，写进数据库后就以数据库为准。之后再改环境变量不起作用，要到「系统设置」的「服务器」部分改，在搜索框里输入变量名就能找到：
 
-| 变量 | 默认值 | 在「运行参数」里叫 |
+| 变量 | 默认值 | 在「系统设置」里叫 |
 | --- | --- | --- |
 | `MONOIZE_TRUSTED_PROXY_CIDRS` | `127.0.0.0/8,::1/128` | 可信代理网段 |
 | `MONOIZE_UPSTREAM_PROXY_URL` | — | 上游代理地址 |
@@ -262,7 +262,7 @@ docker compose up -d
 | `MONOIZE_MEMORY_LIMIT_BYTES` | 自动 | 估算最大内存 |
 | `MONOIZE_PAYLOAD_SPOOL_DIR` | 系统临时目录 | 正文临时目录 |
 
-运行参数里的每一项都有对应的变量，把鼠标停在名称上能看到变量名。以 `_BYTES` 结尾的可以写成 `512MiB` 这样的形式。
+「服务器」部分的每一项都有对应的变量，把鼠标停在名称上能看到变量名。以 `_BYTES` 结尾的可以写成 `512MiB` 这样的形式。
 
 服务器要通过代理才能出网时，设 `MONOIZE_UPSTREAM_PROXY_URL`，例如 `http://127.0.0.1:7890`。它只支持 HTTP 和 HTTPS 代理，SOCKS5 要在 [Channel](./add-upstream.mdx#走代理) 里单独设。Monoize 访问上游时不看系统的 `HTTP_PROXY`。这个地址除了用于访问上游，也用于同步模型价格、下载图片链接和脚本里的网络请求，所以没有它时，价格也可能同步不下来。单独给某条 Channel 设的代理优先于它。
 
@@ -270,7 +270,7 @@ docker compose up -d
 
 ## 填上 API 基址
 
-在「系统设置」的「站点」里把「API 基址」填成 `https://ai.example.com`。它会显示在每个用户的仪表盘首页，别人照着复制就能用。要收款的话，同一处的「充值公网 Origin」也要填，见[充值和退款](./recharge.mdx)。
+在「系统设置」的「站点」里把「API 基址」填成 `https://ai.example.com`。它会显示在每个用户的仪表盘首页，别人照着复制就能用。要收款的话，还要到「支付管理」的「设置」里填「充值公网 Origin」，见[充值和退款](./recharge.mdx)。
 
 ## 监控
 

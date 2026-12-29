@@ -71,7 +71,7 @@ Monoize 不读系统的 `HTTP_PROXY`，服务器要靠代理才能连上某家�
 
 只给一条 Channel 用，展开「路由亲和」，填「出口代理」，比如 `socks5h://user:password@proxy.example:1080`。支持 `http`、`https`、`socks5` 和 `socks5h`。获取模型和测试也会走这个代理。
 
-想让所有上游都走同一个代理，到「系统设置」右上角的「运行参数」里填「上游代理地址」，这里只能填 `http` 和 `https` 的代理。Channel 自己填了代理的，以 Channel 的为准。第一次启动之前也可以用环境变量 `MONOIZE_UPSTREAM_PROXY_URL` 设好，之后再改这个变量就不起作用了，要到页面上改。
+想让所有上游都走同一个代理，到「系统设置」左侧「服务器」下面的「网络」里填「上游代理地址」，这里只能填 `http` 和 `https` 的代理。Channel 自己填了代理的，以 Channel 的为准。第一次启动之前也可以用环境变量 `MONOIZE_UPSTREAM_PROXY_URL` 设好，之后再改这个变量就不起作用了，要到页面上改。
 
 ## 只走 IPv4 或 IPv6
 

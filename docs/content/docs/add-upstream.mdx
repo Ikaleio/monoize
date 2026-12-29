@@ -71,7 +71,7 @@ Monoize doesn't read the system `HTTP_PROXY` variable. If your server needs a pr
 
 For a single Channel, expand **Routing affinity** and fill in **Egress proxy**, for example `socks5h://user:password@proxy.example:1080`. It accepts `http`, `https`, `socks5`, and `socks5h`. Fetching models and running tests use this proxy too.
 
-To send all upstream traffic through one proxy, open **System Settings**, click **Runtime settings** in the top right corner, and fill in **Upstream proxy URL**. Only `http` and `https` proxies work here. A Channel with its own proxy uses that one instead. You can also set the global proxy before the first start with the environment variable `MONOIZE_UPSTREAM_PROXY_URL`. Changing the variable after that has no effect, so edit it on the page.
+To send all upstream traffic through one proxy, open **System Settings**, go to **Network** under **Server**, and fill in **Upstream proxy URL**. Only `http` and `https` proxies work here. A Channel with its own proxy uses that one instead. You can also set the global proxy before the first start with the environment variable `MONOIZE_UPSTREAM_PROXY_URL`. Changing the variable after that has no effect, so edit it on the page.
 
 ## Using only IPv4 or IPv6
 

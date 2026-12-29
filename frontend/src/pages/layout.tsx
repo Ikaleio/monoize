@@ -453,7 +453,7 @@ export function DashboardLayout() {
       )}
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden py-6 pt-16 lg:pt-6">
-        {showBareStartupWarning && (
+        {features.accounts && showBareStartupWarning && (
           <div className="mb-4 px-3 md:px-6 lg:px-8">
             <div
               role="alert"
