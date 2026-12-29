@@ -36,7 +36,7 @@ The group multiplier is the only multiplier there is, and it's the one shown as 
 
 **Pricing Model** in the breakdown names the model whose price was used. With an alias or a redirect, it can differ from the name you asked for. **Source** tells you whether the price was custom or official.
 
-Below that are the rules that applied, such as a long context surcharge or a time-of-day multiplier. The service tier affects the unit price too. If the client asked for `priority`, the `priority` price applies whether or not the upstream ended up serving the request at that tier.
+Below that are the rules that applied, such as a long context surcharge or a time-of-day multiplier. The service tier affects the unit price too. If Monoize sends the request upstream as `priority`, the `priority` price applies whether or not the upstream ended up serving it at that tier. If the client asked for `priority` but the upstream model has no such tier, the request goes out as an ordinary one and is charged as one.
 
 If another model takes over partway through a request, or an image tool calls a separate image model, those tokens are charged at that model's own price. If it has no price, they're charged at the price of the model you requested.
 
