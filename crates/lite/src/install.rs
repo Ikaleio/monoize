@@ -474,7 +474,7 @@ mod platform {
 
     fn quote(path: &Path) -> String {
         path.to_string_lossy()
-            .replace('\\', "\\\\")
+            .replace('\\', r"\\")
             .replace('"', "\\\"")
             .replace('%', "%%")
             .replace('\n', "\\n")
