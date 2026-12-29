@@ -15,6 +15,10 @@ pub(super) const CLIENT: Client = Client {
 };
 const EXTENSION: &str = "llm-pi-ai";
 
+fn selector(level: &str) -> &str {
+    if level == "none" { "off" } else { level }
+}
+
 fn provider(plan: &Plan<'_>, key: &str) -> Value {
     let (api, suffix) = match plan.profile.protocol {
         Some(ProviderType::Messages) => ("anthropic-messages", ""),
@@ -26,12 +30,17 @@ fn provider(plan: &Plan<'_>, key: &str) -> Value {
     if plan.profile.image_input == Some(true) {
         model["input"] = json!(["text", "image"]);
     }
-    for level in levels(plan.profile) {
-        model["reasoningEfforts"][&level] = json!(level);
+    let levels = levels(plan.profile);
+    if levels.iter().any(|level| selector(level) != "off") {
+        for level in &levels {
+            model["reasoningEfforts"][selector(level)] = json!(level);
+        }
+    } else if plan.profile.reasoning_levels.is_some() {
+        model["reasoningEfforts"] = false.into();
     }
     let mut provider = json!({"apiKeyEnv":key,"baseURL":format!("{}{suffix}",plan.base),"api":api,"models":[model]});
     if let Some(level) = plan.option("reasoning") {
-        provider["reasoning"] = level.into();
+        provider["reasoning"] = selector(level).into();
     }
     provider
 }
@@ -102,7 +111,7 @@ fn patch(plan: &Plan<'_>, id: &str, key: &str, profile: &Value, global: &Value) 
     let mut selection =
         json!({"provider":if native{"deepseek-official"}else{id},"model":plan.model});
     if let Some(level) = plan.option("reasoning") {
-        selection["reasoningEffort"] = level.into();
+        selection["reasoningEffort"] = selector(level).into();
     }
     run.push(json!({"id":"agent-default-model","config":selection}));
     if plan.option("title") == Some("primary") {
