@@ -1,10 +1,11 @@
 //! Only the client knows its deferred tools. Let it run the search, then make its actual
 //! results callable on protocols without a client discovery item.
 
-use super::{Aliases, Original, ToolId};
+use super::{Aliases, Lowering, Original, ToolId};
 use crate::urp::{
-    BuiltinCall, BuiltinTool, Executor, Kind, Node, Protocol, Request, Role, Tool, ToolCall,
-    ToolChoice, ToolRef, ToolResult, ToolSpec, ToolSyntax, compat::request::Route,
+    BuiltinCall, BuiltinTool, ConfigUpdate, Executor, Kind, Node, Protocol, Request, Role, Tool,
+    ToolCall, ToolChange, ToolChoice, ToolEntry, ToolRef, ToolResult, ToolSpec, ToolSyntax,
+    compat::request::Route,
 };
 
 pub(in crate::urp::compat) fn prepare(request: &mut Request, route: &Route<'_>) -> Option<String> {
@@ -110,7 +111,7 @@ fn activate(node: &mut Node, name: &str, tools: &mut Vec<Tool>) {
     let Kind::BuiltinResult(result) = &mut node.kind else {
         unreachable!()
     };
-    let mut names = Vec::new();
+    let mut add = Vec::new();
     for mut tool in result.tools.drain(..) {
         let Some(label) = tool.name.as_ref() else {
             continue;
@@ -122,11 +123,11 @@ fn activate(node: &mut Node, name: &str, tools: &mut Vec<Tool>) {
             for member in members {
                 member.deferred = None;
                 if let Some(method) = &member.name {
-                    names.push(format!("{label}_{method}"));
+                    add.push(reference(member, method, Some(label.clone())));
                 }
             }
         } else {
-            names.push(label.clone());
+            add.push(reference(&tool, label, None));
             if tools.iter().any(|known| known.name.as_ref() == Some(label)) {
                 continue;
             }
@@ -141,11 +142,59 @@ fn activate(node: &mut Node, name: &str, tools: &mut Vec<Tool>) {
         is_error: result.is_error,
         status: None,
         caller: result.caller.take(),
-        output: vec![Node::text(
+        output: vec![Node::new(
             Role::Tool,
-            serde_json::json!({"tools": names}).to_string(),
+            Kind::ConfigUpdate(Box::new(ConfigUpdate {
+                tools: Some(ToolChange::Edit {
+                    add,
+                    remove: Vec::new(),
+                }),
+                ..Default::default()
+            })),
         )],
     });
+}
+
+fn reference(tool: &Tool, name: &str, namespace: Option<String>) -> ToolEntry {
+    let syntax = match tool.spec {
+        ToolSpec::Custom { .. } => ToolSyntax::Custom,
+        _ => ToolSyntax::Function,
+    };
+    ToolEntry::Enable(ToolRef::Client {
+        name: name.to_owned(),
+        namespace,
+        syntax,
+    })
+}
+
+impl Lowering<'_> {
+    /// Only after surveying all declarations do we know the collision-free wire names.
+    pub(super) fn describe_search(&mut self, result: &mut ToolResult) {
+        let [part] = result.output.as_mut_slice() else {
+            return;
+        };
+        let Kind::ConfigUpdate(update) = &mut part.kind else {
+            return;
+        };
+        let Some(ToolChange::Edit { add, .. }) = update.tools.take() else {
+            return;
+        };
+        let names: Vec<_> = add
+            .into_iter()
+            .filter_map(|entry| {
+                let ToolEntry::Enable(ToolRef::Client {
+                    namespace,
+                    name,
+                    syntax,
+                }) = entry
+                else {
+                    return None;
+                };
+                Some(self.known_as(&ToolId { namespace, name }, syntax).0.name)
+            })
+            .collect();
+        *part = Node::text(Role::Tool, serde_json::json!({"tools": names}).to_string());
+    }
 }
 
 impl Aliases {

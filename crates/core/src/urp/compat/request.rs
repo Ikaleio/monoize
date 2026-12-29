@@ -121,6 +121,10 @@ pub fn prepare(
     } else if let Some(stream) = caps.force_upstream_stream {
         request.stream = Some(stream);
     }
+    let settings = Settings {
+        client_search: discovery.as_deref(),
+        ..settings
+    };
     let mut aliases = lower_with(request, protocol, settings, losses);
     if let Some(name) = discovery {
         aliases.client_search(name);

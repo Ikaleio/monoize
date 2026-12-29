@@ -73,6 +73,7 @@ pub fn lower(request: &mut Request, target: Protocol, losses: &mut Losses) -> Al
 pub(super) struct Settings<'a> {
     pub functions: Option<&'a CustomToolsLowering>,
     pub renamed: Option<&'a BTreeMap<String, String>>,
+    pub client_search: Option<&'a str>,
 }
 
 impl<'a> Settings<'a> {
@@ -86,6 +87,7 @@ impl<'a> Settings<'a> {
         Ok(Self {
             functions: caps.custom_tools_lowering.as_ref(),
             renamed: caps.tool_name_aliases.as_ref(),
+            client_search: None,
         })
     }
 
@@ -505,7 +507,11 @@ impl Lowering<'_> {
     /// A result follows its call. One without a call, or whose call is gone, names the tool itself.
     fn result(&mut self, result: &mut ToolResult) {
         // Search results point to the same declarations as a top-level tool change.
-        if self.settings.renamed.is_some() {
+        if self.settings.client_search.is_some()
+            && self.settings.client_search == result.name.as_deref()
+        {
+            self.describe_search(result);
+        } else if self.settings.renamed.is_some() {
             for part in &mut result.output {
                 if matches!(part.kind, Kind::ConfigUpdate(_)) {
                     self.node(part);
