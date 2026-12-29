@@ -398,6 +398,7 @@ fn code_result(reader: &mut Reader) -> Option<Kind> {
             call_id: result.take("id", filled),
             is_error: outcome.is_some_and(|outcome| is_failure(&outcome)),
             caller: None,
+            tools: Vec::new(),
         })
     })
 }
@@ -431,6 +432,7 @@ fn builtin_result(reader: &mut Reader) -> Option<Kind> {
             call_id: result.take("id", filled),
             is_error: false,
             caller: None,
+            tools: Vec::new(),
         })
     })
 }

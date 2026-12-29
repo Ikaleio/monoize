@@ -149,6 +149,7 @@ fn builtin(kind: &str, reader: &mut Reader) -> Tool {
         search: (options != SearchOptions::default()).then(|| Box::new(options)),
         image: None,
         mask: None,
+        client_search: None,
     };
     tool(name, description, spec)
 }
@@ -182,6 +183,7 @@ pub(super) fn search_tool(reader: &mut Reader) -> Option<Tool> {
             search: (options != SearchOptions::default()).then(|| Box::new(options)),
             image: None,
             mask: None,
+            client_search: None,
         };
         let mut tool = tool(None, None, spec);
         tool.native = Some(Native::new(ORIGIN, reader.finish()));
@@ -511,6 +513,7 @@ fn write_builtin(
         search,
         image: _,
         mask: _,
+        client_search: _,
     } = spec
     else {
         return None;

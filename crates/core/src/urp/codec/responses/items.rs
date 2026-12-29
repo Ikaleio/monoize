@@ -363,6 +363,11 @@ fn builtin_result(name: &str, side: Side, reader: &mut Reader) -> BuiltinResult 
         call_id: reader.take(call_id_member(&tool), filled),
         is_error: reader.take("status", exactly("failed")).is_some(),
         caller: caller(reader),
+        tools: if tool == BuiltinTool::ToolSearch {
+            super::tools::read_all(reader, "tools")
+        } else {
+            Vec::new()
+        },
         tool,
     }
 }

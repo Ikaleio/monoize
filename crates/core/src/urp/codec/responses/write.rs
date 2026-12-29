@@ -67,10 +67,15 @@ impl ItemWriter<'_> {
             Kind::ToolCall(call) => tool_call(call, native),
             Kind::ToolResult(result) => self.tool_result(result, native, &layout)?,
             Kind::Media(media) => media::write_generated(*media, &layout)?,
-            Kind::BuiltinCall(call) if native || call.tool == BuiltinTool::WebSearch => {
+            Kind::BuiltinCall(call)
+                if native
+                    || call.tool == BuiltinTool::WebSearch
+                    || (call.tool == BuiltinTool::ToolSearch
+                        && call.executor == crate::urp::Executor::Client) =>
+            {
                 builtin_call(call, &layout, matches!(self.receiver, Receiver::Client(_)))?
             }
-            Kind::BuiltinResult(result) if native => builtin_result(result, &layout),
+            Kind::BuiltinResult(result) if native => builtin_result(result, &layout, self.losses)?,
             Kind::BuiltinCall(BuiltinCall {
                 tool: BuiltinTool::ImageGeneration,
                 ..
@@ -327,6 +332,7 @@ pub(super) fn identify(item: &mut Object) {
         "function_call_output" => "fco",
         "custom_tool_call" => "ctc",
         "custom_tool_call_output" => "ctco",
+        "tool_search_call" => "tsc",
         "image_generation_call" => "ig",
         "web_search_call" => "ws",
         "compaction" => "cmp",
@@ -417,8 +423,7 @@ fn builtin_call(call: BuiltinCall, layout: &Layout, client: bool) -> Result<Obje
     let BuiltinCall {
         tool,
         search,
-        // Another member of the item says it.
-        executor: _,
+        executor,
         call_id,
         name,
         server,
@@ -438,6 +443,16 @@ fn builtin_call(call: BuiltinCall, layout: &Layout, client: bool) -> Result<Obje
     }
     object.put_some(operation_member(&tool), name);
     object.put_some("server_label", server);
+    if tool == BuiltinTool::ToolSearch
+        && layout.is_empty()
+        && executor == crate::urp::Executor::Client
+    {
+        object.put("execution", "client");
+        object.put("status", "completed");
+        if arguments.is_none() {
+            object.put("arguments", json!({}));
+        }
+    }
     match arguments {
         Some(arguments) if tool == BuiltinTool::ToolSearch => {
             let arguments = parse_tool_call_json(&arguments)
@@ -458,7 +473,11 @@ fn builtin_call(call: BuiltinCall, layout: &Layout, client: bool) -> Result<Obje
     Ok(object)
 }
 
-fn builtin_result(result: BuiltinResult, layout: &Layout) -> Object {
+fn builtin_result(
+    result: BuiltinResult,
+    layout: &Layout,
+    losses: &mut Losses,
+) -> Result<Object, Unsupported> {
     let BuiltinResult {
         tool,
         sources: _,
@@ -466,6 +485,7 @@ fn builtin_result(result: BuiltinResult, layout: &Layout) -> Object {
         call_id,
         is_error,
         caller,
+        tools,
     } = result;
     let token = layout.token("type", |kind| builtin_tool(kind) == tool);
     let mut object = match token {
@@ -473,9 +493,12 @@ fn builtin_result(result: BuiltinResult, layout: &Layout) -> Object {
         None => typed(&format!("{}_call_output", tool.as_str())),
     };
     object.put_some(call_id_member(&tool), call_id);
+    if !tools.is_empty() || (tool == BuiltinTool::ToolSearch && layout.is_typed("tools")) {
+        object.put("tools", tools::write_all(tools, losses)?);
+    }
     put_status(is_error, layout, &mut object);
     object.put_some("caller", caller.map(write_caller));
-    object
+    Ok(object)
 }
 
 /// Any status but `failed` stays in the layout.

@@ -476,7 +476,16 @@ pub enum ToolSpec {
         /// Marks the area that an image tool may change.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mask: Option<Box<Media>>,
+        /// A client-side discovery call is distinct from a provider searching its own tools.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client_search: Option<Box<ClientSearch>>,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Hash, Serialize, Deserialize)]
+pub struct ClientSearch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parameters: Option<Schema>,
 }
 
 /// Where a search tool looks, and how much it brings back.

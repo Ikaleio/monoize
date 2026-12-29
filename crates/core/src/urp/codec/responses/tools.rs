@@ -63,6 +63,13 @@ fn read(value: Value) -> Parsed<Tool> {
             },
             image: image_options(&mut reader),
             mask: reader.take_slot("input_image_mask", media::read_mask),
+            client_search: (kind == "tool_search"
+                && reader.take("execution", exactly("client")).is_some())
+            .then(|| {
+                Box::new(crate::urp::ClientSearch {
+                    parameters: reader.take("parameters", json_schema),
+                })
+            }),
         },
     };
     Ok(Tool {
@@ -391,6 +398,7 @@ fn write(tool: Tool, losses: &mut Losses) -> Result<Option<Value>, Unsupported> 
             search,
             image,
             mask,
+            client_search,
         } => {
             if origin != ORIGIN && tool != BuiltinTool::WebSearch {
                 losses.add(Owner::Tool, None, tool.as_str());
@@ -400,6 +408,10 @@ fn write(tool: Tool, losses: &mut Losses) -> Result<Option<Value>, Unsupported> 
             let mut object = typed(kind.unwrap_or(builtin_name(&tool)));
             object.put_some("server_label", server);
             object.put_some("model", model);
+            if let Some(search) = client_search {
+                object.put("execution", "client");
+                object.put_some("parameters", search.parameters.map(schema::json_schema));
+            }
             if let Some(search) = search {
                 write_search(*search, &mut object);
             }

@@ -288,6 +288,11 @@ impl StreamEncoder {
             Kind::Empty => return Ok(false),
             // The image follows, and the client sees until then that the model draws.
             Kind::BuiltinCall(call) if foreign => {
+                if call.tool == BuiltinTool::ToolSearch
+                    && call.executor == crate::urp::Executor::Client
+                {
+                    return Ok(true);
+                }
                 return Ok(matches!(
                     call.tool,
                     BuiltinTool::ImageGeneration | BuiltinTool::WebSearch

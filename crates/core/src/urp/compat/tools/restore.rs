@@ -5,7 +5,7 @@ use super::{Aliases, ToolId};
 use crate::payload;
 use crate::transforms::TransformError;
 use crate::transforms::output::{Opening, OutputRule, Verdict, Words};
-use crate::urp::{ToolCall, ToolSyntax, tool_call_json::parse_tool_call_json};
+use crate::urp::{Node, ToolCall, ToolSyntax, tool_call_json::parse_tool_call_json};
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -15,6 +15,7 @@ pub(super) struct Restore {
     aliases: Aliases,
     /// The calls whose arguments the client gets as free text.
     calls: HashMap<u32, Input>,
+    discovery: Option<u32>,
 }
 
 impl Restore {
@@ -22,6 +23,7 @@ impl Restore {
         Self {
             aliases,
             calls: HashMap::new(),
+            discovery: None,
         }
     }
 }
@@ -37,6 +39,10 @@ impl OutputRule for Restore {
         call.name = known.name;
         call.namespace = known.namespace;
         let Some(original) = original else { return };
+        if original.is_search {
+            self.discovery = Some(index);
+            return;
+        }
         let is_wrapped = original.is_custom && call.syntax == ToolSyntax::Function;
         if is_wrapped {
             call.syntax = ToolSyntax::Custom;
@@ -50,10 +56,19 @@ impl OutputRule for Restore {
     }
 
     fn open(&mut self, index: u32, _: &Opening<'_>) -> Outcome<Verdict> {
+        if self.discovery == Some(index) {
+            // The call has one JSON object and no argument delta events.
+            return Ok(Verdict::Hold);
+        }
         Ok(match self.calls.contains_key(&index) {
             true => Verdict::EditArguments,
             false => Verdict::Keep,
         })
+    }
+
+    fn whole(&mut self, node: &mut Node) -> Outcome<bool> {
+        super::discovery::restore(node);
+        Ok(true)
     }
 
     fn words(&mut self, at: Words, chunk: &mut String) -> Outcome<bool> {

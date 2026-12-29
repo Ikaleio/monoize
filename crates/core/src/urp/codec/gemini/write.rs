@@ -569,6 +569,7 @@ fn builtin_result(result: BuiltinResult, layout: &Layout) -> Object {
         call_id,
         is_error,
         caller: _,
+        tools: _,
     } = result;
     let mut object = Map::new();
     object.put_some("id", call_id);

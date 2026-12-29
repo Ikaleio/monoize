@@ -180,6 +180,7 @@ fn kind(name: &str, owner: &Role, reader: &mut Reader) -> Option<Kind> {
                 call_id: reader.take("tool_use_id", filled),
                 is_error: reader.take("is_error", truth).is_some() || failed,
                 caller: caller(reader),
+                tools: Vec::new(),
             })
         }
         _ => return None,

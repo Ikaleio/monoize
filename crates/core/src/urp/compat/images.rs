@@ -13,6 +13,7 @@ pub(super) fn check_options(request: &Request, target: Protocol) -> Result<(), R
         (Some(options), Protocol::Gemini | Protocol::ChatCompletion) => options,
         _ => return Ok(()),
     };
+    let gemini = target == Protocol::Gemini;
     let target = target.as_str();
     if options.n.is_some_and(|count| count > 1) {
         return Err(Refused::incapable(
@@ -21,10 +22,12 @@ pub(super) fn check_options(request: &Request, target: Protocol) -> Result<(), R
         ));
     }
     match options.output_format.as_deref() {
-        Some(format @ ("gif" | "svg")) => Err(Refused::incapable(
-            "unsupported_image_format",
-            format!("{target} upstreams cannot make {format} images"),
-        )),
+        Some(format) if matches!(format, "gif" | "svg") || (gemini && format == "webp") => {
+            Err(Refused::incapable(
+                "unsupported_image_format",
+                format!("{target} upstreams cannot make {format} images"),
+            ))
+        }
         _ => Ok(()),
     }
 }
@@ -156,6 +159,7 @@ fn name_model(tools: &mut Vec<Tool>, name: &str) {
             search: None,
             image: None,
             mask: None,
+            client_search: None,
         },
         callers: Vec::new(),
         deferred: None,

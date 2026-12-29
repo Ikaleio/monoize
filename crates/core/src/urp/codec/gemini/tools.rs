@@ -83,6 +83,7 @@ fn provided(key: String, value: Value) -> Tool {
             search: search.map(Box::new),
             image: None,
             mask: None,
+            client_search: None,
         })
     }
 }
@@ -110,6 +111,7 @@ fn server(server: &mut Reader) -> Tool {
         search: None,
         image: None,
         mask: None,
+        client_search: None,
     })
 }
 
@@ -240,6 +242,7 @@ fn write_tool(tool: Tool, losses: &mut Losses) -> Option<(String, Value)> {
             model: _,
             image: _,
             mask: _,
+            client_search: _,
         } if native || tool == BuiltinTool::WebSearch => {
             object.put_some("name", server);
             if let Some(options) = search {

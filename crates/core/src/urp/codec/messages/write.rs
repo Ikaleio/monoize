@@ -396,6 +396,7 @@ fn builtin_result(result: BuiltinResult, layout: &Layout) -> Object {
         call_id,
         is_error,
         caller,
+        tools: _,
     } = result;
     let token = layout.token("type", |kind| builtin_tool(kind) == tool);
     let mut object = match token {

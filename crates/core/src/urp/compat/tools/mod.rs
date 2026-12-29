@@ -4,6 +4,7 @@
 //! other upstream a tool in a namespace gets a plain name, and a tool with free text becomes a
 //! function with one string. [`Aliases`] knows the way back for the calls in the response.
 
+pub(super) mod discovery;
 mod patch;
 mod restore;
 
@@ -47,6 +48,7 @@ struct Original {
     is_custom: bool,
     /// The text is a patch to correct.
     is_patch: bool,
+    is_search: bool,
 }
 
 impl Aliases {
@@ -264,6 +266,7 @@ impl Lowering<'_> {
                     id: id.clone(),
                     is_custom: becomes_function,
                     is_patch,
+                    is_search: false,
                 });
         }
         (known, becomes_function)
@@ -331,9 +334,19 @@ impl Lowering<'_> {
 
     fn make_function(&mut self, name: &str, tool: &mut Tool) {
         if let ToolSpec::Custom {
-            format: Some(CustomFormat::Grammar { .. }),
-        } = tool.spec
+            format: Some(CustomFormat::Grammar { syntax, definition }),
+        } = &tool.spec
         {
+            // The upstream can follow the grammar but cannot enforce it. The client still
+            // parses the original text and supplies any diagnostic to the next turn.
+            let description = tool.description.get_or_insert_default();
+            if !description.is_empty() {
+                description.push_str("\n\n");
+            }
+            description.push_str("Pass the free-form text in the input string, with no extra wrapper inside it. It must match this ");
+            description.push_str(syntax);
+            description.push_str(" grammar:\n");
+            description.push_str(definition);
             self.losses.add(Owner::Tool, None, "format");
         }
         let mut input = json!({"type": "string"});

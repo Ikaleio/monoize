@@ -168,6 +168,7 @@ impl ImageTool {
                 search: None,
                 image: Some(Box::new(options)),
                 mask: None,
+                client_search: None,
             },
             callers: Vec::new(),
             deferred: None,

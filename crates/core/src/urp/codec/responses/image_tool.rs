@@ -74,6 +74,7 @@ fn image_tool() -> Tool {
             search: None,
             image: None,
             mask: None,
+            client_search: None,
         },
         callers: Vec::new(),
         deferred: None,

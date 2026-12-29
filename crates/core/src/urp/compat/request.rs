@@ -86,6 +86,7 @@ pub fn prepare(
         None if route.foreign_client => hand_on_state(request, protocol),
         None => {}
     }
+    let discovery = super::tools::discovery::prepare(request, route);
     conversation::drop_unanswered(&mut request.input.nodes);
     images::prepare(request, route)?;
     if route.foreign_client {
@@ -120,7 +121,11 @@ pub fn prepare(
     } else if let Some(stream) = caps.force_upstream_stream {
         request.stream = Some(stream);
     }
-    Ok(lower_with(request, protocol, settings, losses))
+    let mut aliases = lower_with(request, protocol, settings, losses);
+    if let Some(name) = discovery {
+        aliases.client_search(name);
+    }
+    Ok(aliases)
 }
 
 /// Refuses a request whose answer would lack what the client asked for, without a word about it.

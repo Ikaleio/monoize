@@ -59,6 +59,7 @@ pub(super) fn read(value: Value) -> Parsed<Tool> {
             search: search_options(&mut reader),
             image: None,
             mask: None,
+            client_search: None,
         },
     };
     Ok(Tool {
@@ -360,6 +361,7 @@ fn write(tool: Tool, losses: &mut Losses) -> Option<Value> {
             search,
             image: _,
             mask: _,
+            client_search: _,
         } if origin == ORIGIN || tool == BuiltinTool::WebSearch => {
             let kind = layout.token("type", |kind| builtin_tool(kind) == tool);
             if origin == ORIGIN {
