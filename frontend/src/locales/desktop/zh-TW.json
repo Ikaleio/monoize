@@ -171,7 +171,16 @@
 		"roleAdvisor": "參考意見",
 		"roleWidget": "元件產生",
 		"roleJudge": "評判",
-		"roleTitle": "對話標題"
+		"roleTitle": "對話標題",
+		"roleImage": "生成圖片",
+		"provider": "也作為供應商提供",
+		"providerTitle": "將 Monoize 加入 {{name}} 的供應商",
+		"providerHint": "Monoize 會出現在 {{name}} 桌面應用程式設定的「Model Providers」中。只有在那裡選取後才會使用，命令列和 IDE 擴充功能也會隨之改用。",
+		"providerNote": "Codex 可能會把使用這個供應商的工作階段分開列出，繼續這些工作階段也需要保留它。",
+		"providerSubmit": "加入供應商",
+		"isProvider": "已加入供應商",
+		"undoCodex": "復原後，使用 Monoize 供應商的工作階段將無法繼續，重新加入 Monoize 即可恢復。",
+		"cliOnly": "{{name}} 只有命令列工具可以使用 Monoize。"
 	},
 	"apiKeys": {
 		"requireKey": "要求 API 金鑰",

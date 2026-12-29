@@ -69,7 +69,7 @@ function ClientStatusCell({ client }: { client: Client }) {
   }
   return client.active === "beside" ? (
     <span className="text-xs text-muted-foreground">
-      {t("clients.isListed")}
+      {t(CLIENTS[client.client].beside?.statusKey ?? "clients.isListed")}
     </span>
   ) : null;
 }

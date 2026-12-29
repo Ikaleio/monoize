@@ -5,6 +5,7 @@ import { ModelIcon } from "@/components/ModelIcon";
 import { Button } from "@/components/ui/button";
 import {
   Command,
+  CommandEmpty,
   CommandGroup,
   CommandInput,
   CommandItem,
@@ -19,13 +20,14 @@ import { cn } from "@/lib/utils";
 
 const MAX_OPTIONS = 100;
 
-/** A model by name. A name that is not in the list is accepted too, since a Provider may match a pattern. */
+/** A model by name. A name that is not in the list is accepted too, since a Provider may match a pattern, unless `offeredOnly` is set. */
 export function ModelSelect({
   id,
   value,
   models,
   placeholder,
   clearLabel,
+  offeredOnly,
   disabled,
   invalid,
   onChange,
@@ -36,6 +38,7 @@ export function ModelSelect({
   placeholder: string;
   /** Offers an empty choice under this name. */
   clearLabel?: string;
+  offeredOnly?: boolean;
   disabled?: boolean;
   invalid?: boolean;
   onChange: (value: string) => void;
@@ -47,13 +50,16 @@ export function ModelSelect({
   const matches = models
     .filter((model) => model.toLowerCase().includes(query.toLowerCase()))
     .slice(0, MAX_OPTIONS);
+  const changeOpen = (next: boolean) => {
+    setSearch("");
+    setOpen(next);
+  };
   const pick = (model: string) => {
     onChange(model);
-    setSearch("");
-    setOpen(false);
+    changeOpen(false);
   };
   return (
-    <Popover modal open={open} onOpenChange={setOpen}>
+    <Popover modal open={open} onOpenChange={changeOpen}>
       <PopoverTrigger asChild>
         <Button
           id={id}
@@ -92,6 +98,7 @@ export function ModelSelect({
             onValueChange={setSearch}
           />
           <CommandList>
+            <CommandEmpty>{t("modelSelect.noMatch")}</CommandEmpty>
             <CommandGroup>
               {clearLabel && !query && (
                 <CommandItem value=" " onSelect={() => pick("")}>
@@ -112,7 +119,7 @@ export function ModelSelect({
                   <Check className={cn(model !== value && "opacity-0")} />
                 </CommandItem>
               ))}
-              {query && !models.includes(query) && (
+              {query && !offeredOnly && !models.includes(query) && (
                 <CommandItem
                   value={`custom:${query}`}
                   onSelect={() => pick(query)}

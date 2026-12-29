@@ -6,7 +6,14 @@ import { SegmentedControl } from "@/components/ui/segmented-control";
 import type { Client, ClientMode, ClientOption } from "@/lib/clients";
 import { formatDateTime } from "@/lib/format-time";
 import { useApiKeys } from "@/lib/swr";
-import { alsoKey, CLIENTS, isInstalled, isLaunchable, MODES } from "./clients";
+import {
+  alsoKey,
+  CLIENTS,
+  isCliOnly,
+  isInstalled,
+  isLaunchable,
+  modeTexts,
+} from "./clients";
 import { ClientOptionFields } from "./client-options";
 import { FileChanges } from "./file-changes";
 
@@ -37,7 +44,7 @@ function ModeChoice({
   let hintKey: string | null = "clients.entryFirst";
   if (mode === "launch" && !isLaunchable(client))
     hintKey = "clients.cliMissing";
-  else if (mode) hintKey = MODES[mode].hintKey ?? defaultKey;
+  else if (mode) hintKey = modeTexts(client, mode).hintKey ?? defaultKey;
   return (
     <Section title={t("clients.when", { name })}>
       {modes.length > 1 && (
@@ -46,12 +53,15 @@ function ModeChoice({
           options={ORDER.filter((item) => modes.includes(item))}
           value={mode}
           onChange={(next) => next !== mode && onChoose(next)}
-          label={(item) => t(MODES[item].labelKey)}
+          label={(item) => t(modeTexts(client, item).labelKey)}
         />
       )}
       <div className="max-w-3xl space-y-1 text-sm text-muted-foreground">
         {hintKey && <p>{t(hintKey, { name })}</p>}
         {also && <p>{t(also.textKey, { name })}</p>}
+        {isCliOnly(client) && isLaunchable(client) && (
+          <p>{t("clients.cliOnly", { name })}</p>
+        )}
       </div>
     </Section>
   );
@@ -98,6 +108,7 @@ export function ClientDetails({
 }) {
   const { t } = useTranslation();
   const { name, active, files } = client;
+  const { undoNoteKey } = CLIENTS[client.client];
   return (
     <div className="space-y-5 border-t bg-muted/20 px-4 py-4 md:pl-[3.25rem]">
       {isInstalled(client) && (
@@ -123,6 +134,9 @@ export function ClientDetails({
             <p className="text-sm text-muted-foreground">
               {t("clients.undoHint", { name })}
             </p>
+            {undoNoteKey && (
+              <p className="text-sm text-muted-foreground">{t(undoNoteKey)}</p>
+            )}
           </div>
           <Button
             type="button"

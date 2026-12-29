@@ -9,7 +9,7 @@ import {
   type ClientMode,
   type ClientOptions,
 } from "@/lib/clients";
-import { alsoKey, clientErrorMessage, CLIENTS, MODES } from "./clients";
+import { alsoKey, clientErrorMessage, CLIENTS, modeTexts } from "./clients";
 import { FileChanges } from "./file-changes";
 
 export type ModeRequest = {
@@ -34,7 +34,7 @@ function Consequence({ client, mode, thenLaunch }: ModeRequest) {
     ? texts.defaultKey
     : mode === "launch"
       ? "clients.restoreHint"
-      : "clients.besideHint";
+      : modeTexts(client, mode).hintKey;
   // What a session has read stays with it after the change is taken out.
   const sessionsKey = toDefault ? texts.sessionsKey : "clients.sessionsStay";
   return (
@@ -99,14 +99,14 @@ export function ModeDialog({
       title={
         same
           ? t("clients.updateTitle", { name })
-          : t(MODES[mode].titleKey, { name })
+          : t(modeTexts(client, mode).titleKey, { name })
       }
       submitLabel={
         thenLaunch
           ? t("clients.entrySubmit")
           : same
             ? undefined
-            : t(MODES[mode].submitKey)
+            : t(modeTexts(client, mode).submitKey)
       }
       describeError={(error) => clientErrorMessage(error, client, options, t)}
       ready={!shows || preview.data !== undefined}

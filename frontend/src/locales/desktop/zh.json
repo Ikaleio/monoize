@@ -171,7 +171,16 @@
 		"roleAdvisor": "参考意见",
 		"roleWidget": "组件生成",
 		"roleJudge": "评判",
-		"roleTitle": "对话标题"
+		"roleTitle": "对话标题",
+		"roleImage": "生成图片",
+		"provider": "也作为服务商提供",
+		"providerTitle": "将 Monoize 加入 {{name}} 的服务商",
+		"providerHint": "Monoize 会出现在 {{name}} 桌面应用设置的“Model Providers”中。只有在那里选中后才会使用，命令行和 IDE 扩展也会随之改用。",
+		"providerNote": "Codex 可能会把使用这个服务商的会话分开列出，继续这些会话也需要保留它。",
+		"providerSubmit": "加入服务商",
+		"isProvider": "已加入服务商",
+		"undoCodex": "撤销后，使用 Monoize 服务商的会话将无法继续，重新加入 Monoize 即可恢复。",
+		"cliOnly": "{{name}} 只有命令行工具可以使用 Monoize。"
 	},
 	"apiKeys": {
 		"requireKey": "要求 API 密钥",

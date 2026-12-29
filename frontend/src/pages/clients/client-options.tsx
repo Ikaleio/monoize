@@ -41,7 +41,7 @@ function OptionField({
   onChange: (value: string | null) => void;
 }) {
   const { t } = useTranslation();
-  const { choices: named } = OPTIONS[option.id];
+  const { choices: named, offeredOnly } = OPTIONS[option.id];
   const choiceLabel = (choice: string) => {
     const known = named?.find(({ value }) => value === choice);
     return known ? t(known.labelKey) : choice;
@@ -55,6 +55,7 @@ function OptionField({
           id={id}
           value={option.value ?? ""}
           models={choices}
+          offeredOnly={offeredOnly}
           placeholder={required ? t("clients.chooseModel") : unset}
           clearLabel={required ? undefined : unset}
           disabled={disabled}

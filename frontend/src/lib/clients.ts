@@ -36,6 +36,7 @@ export type RoleId = `role_${
   | "auxiliary"
   | "review"
   | "title"
+  | "image"
   | "web"
   | "compaction"
   | "smol"

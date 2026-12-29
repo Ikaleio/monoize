@@ -171,7 +171,16 @@
 		"roleAdvisor": "別の意見",
 		"roleWidget": "ウィジェット生成",
 		"roleJudge": "判定",
-		"roleTitle": "会話のタイトル"
+		"roleTitle": "会話のタイトル",
+		"roleImage": "画像の生成",
+		"provider": "プロバイダーにも追加",
+		"providerTitle": "{{name}} のプロバイダーに Monoize を追加",
+		"providerHint": "{{name}} デスクトップアプリの設定の「Model Providers」に Monoize が表示されます。そこで選んだときだけ使われ、コマンドラインと IDE 拡張機能も同時に切り替わります。",
+		"providerNote": "Codex はこのプロバイダーのセッションを別に表示することがあり、続けるにはこのプロバイダーが必要です。",
+		"providerSubmit": "プロバイダーに追加",
+		"isProvider": "プロバイダーに追加済み",
+		"undoCodex": "元に戻すと、Monoize プロバイダーを使うセッションは続けられなくなります。Monoize を追加し直すと再び続けられます。",
+		"cliOnly": "Monoize を使えるのは {{name}} のコマンドラインツールだけです。"
 	},
 	"apiKeys": {
 		"requireKey": "API キーを必須にする",

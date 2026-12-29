@@ -172,7 +172,16 @@
 		"roleAdvisor": "Second opinion",
 		"roleWidget": "Widget generation",
 		"roleJudge": "Judging",
-		"roleTitle": "Conversation titles"
+		"roleTitle": "Conversation titles",
+		"roleImage": "Image generation",
+		"provider": "Also as a provider",
+		"providerTitle": "Add Monoize to the providers of {{name}}",
+		"providerHint": "Monoize appears under Model Providers in the settings of the {{name}} desktop app. It is used only once you choose it there, and then in the command line and the IDE extension too.",
+		"providerNote": "Codex can list sessions with this provider separately, and it needs the provider to continue them.",
+		"providerSubmit": "Add as a provider",
+		"isProvider": "Added as a provider",
+		"undoCodex": "Sessions that use the Monoize provider can't continue afterwards, until you add Monoize again.",
+		"cliOnly": "Only the command line tool of {{name}} can use Monoize."
 	},
 	"apiKeys": {
 		"requireKey": "Require an API key",

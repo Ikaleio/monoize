@@ -11,6 +11,14 @@ import type {
   OptionId,
 } from "@/lib/clients";
 
+type ModeTexts = {
+  labelKey: string;
+  titleKey: string;
+  submitKey: string;
+  /** What the choice means. For `default` that depends on the client. */
+  hintKey?: string;
+};
+
 type ClientTexts = {
   /** The model family whose icon stands for the client. Null shows a terminal. */
   icon: string | null;
@@ -19,6 +27,10 @@ type ClientTexts = {
   /** What else to know before that choice. */
   defaultNoteKey?: string;
   besideNoteKey?: string;
+  /** Words for `beside` in a client that offers providers to choose from instead of models. */
+  beside?: ModeTexts & { statusKey: string };
+  /** What else undoing means. */
+  undoNoteKey?: string;
   /** What else to know before giving roles to other models. */
   roleNoteKey?: string;
   /** The client's own words for its roles, which its documentation and commands use. */
@@ -38,6 +50,15 @@ export const CLIENTS: Record<ClientKind, ClientTexts> = {
     icon: "gpt",
     defaultKey: "clients.defaultCodex",
     defaultNoteKey: "clients.defaultCodexNote",
+    besideNoteKey: "clients.providerNote",
+    beside: {
+      labelKey: "clients.provider",
+      titleKey: "clients.providerTitle",
+      hintKey: "clients.providerHint",
+      submitKey: "clients.providerSubmit",
+      statusKey: "clients.isProvider",
+    },
+    undoNoteKey: "clients.undoCodex",
     sessionsKey: "clients.sessionsStay",
   },
   omp: {
@@ -75,6 +96,8 @@ type OptionTexts = {
   labelKey?: string;
   /** What most people come for. The other roles wait behind a button. */
   common?: true;
+  /** Only the models that are offered can do this work, so no other name is accepted. */
+  offeredOnly?: true;
   /** Names for choices. Others, such as effort levels, are shown as they are. */
   choices?: { value: string; labelKey: string }[];
 };
@@ -108,6 +131,7 @@ export const OPTIONS: Record<OptionId, OptionTexts> = {
   role_auxiliary: { labelKey: "clients.roleAuxiliary", common: true },
   role_review: { labelKey: "clients.roleReview", common: true },
   role_title: { labelKey: "clients.roleTitle" },
+  role_image: { labelKey: "clients.roleImage", offeredOnly: true },
   role_web: { labelKey: "clients.optionSearch" },
   role_compaction: { labelKey: "clients.roleCompaction" },
   role_smol: { labelKey: "clients.roleSmol", common: true },
@@ -123,16 +147,7 @@ export const OPTIONS: Record<OptionId, OptionTexts> = {
   role_judge: { labelKey: "clients.roleJudge" },
 };
 
-export const MODES: Record<
-  ClientMode,
-  {
-    labelKey: string;
-    titleKey: string;
-    submitKey: string;
-    /** What the choice means. For `default` that depends on the client. */
-    hintKey?: string;
-  }
-> = {
+const MODES: Record<ClientMode, ModeTexts> = {
   launch: {
     labelKey: "clients.launchOnly",
     titleKey: "clients.launchOnlyTitle",
@@ -151,6 +166,9 @@ export const MODES: Record<
     submitKey: "clients.defaultSubmit",
   },
 };
+
+export const modeTexts = ({ client }: Client, mode: ClientMode): ModeTexts =>
+  (mode === "beside" && CLIENTS[client].beside) || MODES[mode];
 
 export const APP_KEYS: Record<AppKind, { labelKey: string }> = {
   cli: { labelKey: "clients.appCli" },
@@ -173,6 +191,11 @@ export function alsoKey(client: Client) {
 
 export const isInstalled = ({ apps }: Client) =>
   apps.some(({ installed }) => installed);
+
+/** It has other programs too, but none of them can use the gateway. */
+export const isCliOnly = ({ apps, modes }: Client) =>
+  !modes.includes("default") &&
+  apps.some((app) => app.kind !== "cli" && app.installed);
 
 /** The command line tool is there, which is the one that can be started from here. */
 export const isLaunchable = ({ apps }: Client) =>
