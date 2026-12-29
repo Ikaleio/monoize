@@ -764,7 +764,7 @@
 		"maxMultiplier": "最大課金倍率",
 		"maxMultiplierHelp": "課金倍率がこの値を超えるグループを除外し、ヘッダー指定の上書きを制限します。空欄で制限なし。",
 		"reasoningEnvelopeEnabled": "暗号化推論ガード",
-		"reasoningEnvelopeHelp": "暗号化推論に上流モデルのメタデータを付与し、不一致の暗号化ブロックを転送前に破棄します。",
+		"reasoningEnvelopeHelp": "オンのままにすると、暗号化された推論は生成元のモデルにだけ送られます。モデルを切り替えても、互換性のない推論だけが除かれ、会話の本文は残ります。",
 		"requestCapture": "リクエストキャプチャ",
 		"requestCaptureHelp": "このキーのリクエストとレスポンスをすべて記録します。異常なリクエストは選択した期間、正常なものは最長 1 時間保存します。システム設定でもキャプチャを有効にする必要があります。",
 		"requestCaptureRetention": "異常なリクエストの保存期間",

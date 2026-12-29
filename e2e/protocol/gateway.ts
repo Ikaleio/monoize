@@ -215,7 +215,7 @@ export class Gateway {
     return object(await response.json());
   }
 
-  async start(binary: string, timeout: number) {
+  async start(binary: string, timeout: number, envelopes = false) {
     await mkdir(artifacts, { recursive: true });
     this.directory = await mkdtemp(join(artifacts, "instance-"));
     const portReservation = createServer();
@@ -320,7 +320,7 @@ export class Gateway {
       field(
         await this.dashboard("tokens", {
           name,
-          reasoning_envelope_enabled: false,
+          reasoning_envelope_enabled: envelopes,
           transforms: [],
           ...(mode ? { responses_ws_mode: mode } : {}),
         }),

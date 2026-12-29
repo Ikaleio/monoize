@@ -764,7 +764,7 @@
 		"maxMultiplier": "最大计费倍率",
 		"maxMultiplierHelp": "过滤计费倍率高于此值的分组，并限制请求头倍率覆写。留空表示不限制。",
 		"reasoningEnvelopeEnabled": "加密推理保护",
-		"reasoningEnvelopeHelp": "为加密推理附加上游模型元数据，并在转发前丢弃不匹配的加密推理块。",
+		"reasoningEnvelopeHelp": "建议开启。加密推理只会发回生成它的模型。切换模型时，Monoize 会移除不兼容的推理内容，保留对话正文。",
 		"requestCapture": "请求抓包",
 		"requestCaptureHelp": "记录此密钥的完整请求和响应。异常请求按所选时长保留，正常请求最多保留 1 小时。还需要在系统设置里打开抓包总开关。",
 		"requestCaptureRetention": "异常请求保留多久",

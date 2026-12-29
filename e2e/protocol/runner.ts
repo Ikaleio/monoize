@@ -14,7 +14,7 @@ const usage = [
   "bun e2e/protocol/runner.ts --list [--suite NAME] [--match SUBSTRING]",
   "bun e2e/protocol/runner.ts --show ID",
   "bun e2e/protocol/runner.ts --coverage",
-  "bun e2e/protocol/runner.ts --run --binary PATH [--suite NAME] [--match SUBSTRING] [--timeout-ms N] [--concurrency N] [--quiet] [--fail-fast] [--baseline]",
+  "bun e2e/protocol/runner.ts --run --binary PATH [--suite NAME] [--match SUBSTRING] [--timeout-ms N] [--concurrency N] [--quiet] [--fail-fast] [--baseline] [--envelopes]",
   "Suites " + Object.keys(suites).join(", "),
 ].join("\n");
 
@@ -28,6 +28,7 @@ function parseOptions() {
       show: { type: "string" },
       coverage: { type: "boolean" },
       run: { type: "boolean" },
+      envelopes: { type: "boolean" },
       baseline: { type: "boolean" },
       binary: { type: "string" },
       suite: { type: "string" },
@@ -75,6 +76,7 @@ interface Options {
     suite?: string;
     match?: string;
     baseline?: boolean;
+    envelopes?: boolean;
     quiet?: boolean;
     "fail-fast"?: boolean;
   };
@@ -227,7 +229,7 @@ async function runCases(
   );
   try {
     await Promise.all([
-      ...gateways.map((gw) => gw.start(binary, timeout)),
+      ...gateways.map((gw) => gw.start(binary, timeout, values.envelopes)),
       ...hosts.map((h) => h.start()),
     ]);
     const runWorker = async (gw: Gateway, host: OriginHost) => {

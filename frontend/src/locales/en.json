@@ -767,7 +767,7 @@
 		"maxMultiplier": "Max billing multiplier",
 		"maxMultiplierHelp": "Excludes groups whose billing multiplier exceeds this value and caps header overrides. Leave empty for no limit.",
 		"reasoningEnvelopeEnabled": "Reasoning envelope guard",
-		"reasoningEnvelopeHelp": "Wrap encrypted reasoning with upstream model metadata and drop mismatched encrypted blocks before forwarding.",
+		"reasoningEnvelopeHelp": "Keep this on to send encrypted reasoning back only to the model that created it. When you switch models, Monoize leaves out incompatible reasoning but keeps the conversation text.",
 		"requestCapture": "Request capture",
 		"requestCaptureHelp": "Records the full requests and responses of this key. Abnormal requests are kept for the chosen time, normal ones for at most one hour. Request capture also has to be enabled in the system settings.",
 		"requestCaptureRetention": "Keep abnormal requests for",

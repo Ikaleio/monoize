@@ -171,11 +171,13 @@ bun e2e/protocol/runner.ts --list --suite grid
 bun e2e/protocol/runner.ts --show decision/convert/json-to-luna
 bun e2e/protocol/runner.ts --coverage
 bun e2e/protocol/runner.ts --run --binary /absolute/path/to/monoize --suite ws --match ws.fork
+bun e2e/protocol/runner.ts --run --binary /absolute/path/to/monoize --envelopes --suite grid --match private-thinking
 ```
 
 The first three commands expand cases without starting a gateway.
 The coverage command checks pinned source rows, required modes, matrix scenarios, duplicate IDs and planned observations.
-Only the last command starts the specified binary. It uses a temporary database, disposable credentials and local HTTP and WebSocket origins.
+Only commands with `--run` start the specified binary. They use a temporary database, disposable credentials and local HTTP and WebSocket origins.
+By default, the keys return unwrapped reasoning for wire comparisons. Use `--envelopes` to run the same cases with the production guard enabled and check the original bytes inside each envelope.
 The proxy accepts only the current mock address. The driver does not install an operating-system network sandbox.
 Use a trusted binary. Large boundary cases require memory for the decoded and encoded request.
 The driver writes JSON Lines under `artifacts/protocol/`. Each record has the case ID, issues and timing evidence.

@@ -12,6 +12,65 @@ function isPlain(value: unknown): value is Dict {
   );
 }
 
+const envelopes = Bun.argv.includes("--envelopes");
+
+// Validate the wire independently before comparing with the fixture's original vendor bytes.
+// Do not unwrap a second layer: the upstream can be a gateway, too.
+function statePayload(value: string): string {
+  const wire = Buffer.from(value, "base64");
+  if (wire.toString("base64") !== value || !value.startsWith("mz3Monoize00"))
+    throw new Error("Expected a canonical reasoning envelope");
+  const size = wire.readUIntBE(9, 3);
+  const header = JSON.parse(wire.toString("utf8", 12, 12 + size));
+  const start = 16 + (size / 3) * 4;
+  const flags = wire.at(-9)!;
+  const length = Number(wire.readBigUInt64BE(wire.length - 8));
+  const pad = flags & 3;
+  if (
+    size % 3 ||
+    header.v !== 3 ||
+    header.k !== "state" ||
+    !header.p ||
+    !header.m ||
+    !["text", "base64"].includes(header.e) ||
+    flags > 6 ||
+    pad > 2 ||
+    length <= pad ||
+    value.length !== start + Math.ceil(length / 4) * 4 + 12
+  )
+    throw new Error("Incomplete or invalid reasoning envelope");
+  const body = value.slice(start, start + length - pad) + "=".repeat(pad);
+  if (header.e === "text") return Buffer.from(body, "base64").toString();
+  return flags & 4 ? body.replaceAll("+", "-").replaceAll("/", "_") : body;
+}
+
+function stateFields(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stateFields);
+  if (!isPlain(value)) return value;
+  const out: Dict = {};
+  for (const [key, item] of Object.entries(value)) {
+    const signature =
+      key === "thoughtSignature" ||
+      key === "thought_signature" ||
+      (key === "signature" &&
+        ["thinking", "signature_delta", "reasoning.text"].includes(
+          String(value.type),
+        )) ||
+      (key === "data" &&
+        ["redacted_thinking", "reasoning.encrypted"].includes(
+          String(value.type),
+        )) ||
+      (key === "encrypted_content" && value.type === "reasoning");
+    out[key] =
+      typeof item === "string" &&
+      item &&
+      (signature || item.startsWith("mz3Monoize00"))
+        ? statePayload(item)
+        : stateFields(item);
+  }
+  return out;
+}
+
 function singleTextBlock(
   value: unknown,
   blockType: "text" | "input_text",
@@ -343,6 +402,7 @@ export function normalizeReplyData(
   actual: unknown,
   state?: ReplyNormalizeState,
 ): unknown {
+  if (envelopes) actual = stateFields(actual);
   if (!isPlain(expected) || !isPlain(actual)) return actual;
   const out: Dict = { ...actual };
 

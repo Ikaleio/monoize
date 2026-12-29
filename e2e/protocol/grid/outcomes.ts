@@ -273,8 +273,8 @@ interface Thought {
  * Claude `signature` and `redacted_thinking.data`, Gemini `thoughtSignature` and Responses
  * `encrypted_content` carry one opaque reasoning state of the upstream model. A wire protocol
  * is not a model verification domain. With reasoning envelopes disabled, pass each blob byte
- * for byte to the client's carrier so the client can replay it. Enabled `mz2.` envelopes
- * isolate models. Chat has no carrier. Gemini signs the answer Part, so its blob trails it.
+ * for byte to the client's carrier so the client can replay it. With protection enabled the
+ * comparison checks the envelope and compares its contents. Gemini signs an answer Part.
  */
 function upstreamThoughts(
   a: Axis,
@@ -296,21 +296,8 @@ function upstreamThoughts(
   return { lead, trail: [] };
 }
 
-/** A Claude client receives the exact blob, optionally behind the reversible `mz1.<item>.` id sigil. */
 function claudeThought({ summary = [], blob }: Thought): Block {
-  const block = thoughtBlock(summary, blob);
-  if (blob === undefined) return block;
-  const exact = blob.replace(/[$()*+.?[\\\]^{|}]/g, "\\$&");
-  const sealed = matches("^(?:mz1\\.[A-Za-z0-9_:-]+\\.)?" + exact + "$");
-  return {
-    ...block,
-    full: { ...block.full, signature: sealed },
-    changes: block.changes.map((change) =>
-      change.type === "signature_delta"
-        ? { ...change, signature: sealed }
-        : change,
-    ),
-  };
+  return thoughtBlock(summary, blob);
 }
 
 /**
