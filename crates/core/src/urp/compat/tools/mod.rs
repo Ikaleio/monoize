@@ -491,6 +491,14 @@ impl Lowering<'_> {
 
     /// A result follows its call. One without a call, or whose call is gone, names the tool itself.
     fn result(&mut self, result: &mut ToolResult) {
+        // Search results point to the same declarations as a top-level tool change.
+        if self.settings.renamed.is_some() {
+            for part in &mut result.output {
+                if matches!(part.kind, Kind::ConfigUpdate(_)) {
+                    self.node(part);
+                }
+            }
+        }
         let call = result.call_id.as_ref().and_then(|id| self.calls.get(id));
         let (known, becomes_function) = match (call, result.name.take()) {
             (Some((known, becomes_function)), name) => {

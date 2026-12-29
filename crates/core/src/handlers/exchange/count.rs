@@ -93,7 +93,19 @@ pub(in crate::handlers) async fn count_tokens(
             }
         }
     }
-    if attempts.last_failed_attempt.is_none() {
+    // Some Responses-compatible channels implement generation but not input_tokens. Give the
+    // client the same signal as a channel without a counter, not the vendor's endpoint error.
+    let unavailable = attempts.last_failed_attempt.as_ref().is_none_or(|attempt| {
+        attempt.provider_type == ProviderType::Responses
+            && matches!(
+                attempts
+                    .tried_providers
+                    .last()
+                    .and_then(|last| last.upstream_status),
+                Some(404 | 405 | 501)
+            )
+    });
+    if unavailable {
         return Err(AppError::new(
             StatusCode::NOT_FOUND,
             "not_found",
