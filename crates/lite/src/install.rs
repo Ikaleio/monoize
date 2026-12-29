@@ -1,6 +1,8 @@
 use super::{config::DEFAULT_LISTEN, profiles::write_config, term};
-use monoize_control::{ClientKind, ClientLaunch, ClientUndo, Health, Service};
-use std::io;
+use monoize_control::{
+    ClientKind, ClientLaunch, ClientPreview, ClientState, ClientUndo, Health, Service,
+};
+use std::io::{self, IsTerminal};
 use std::path::Path;
 #[cfg(unix)]
 use std::path::PathBuf;
@@ -23,7 +25,11 @@ fn command(program: &str, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().into())
 }
 
-async fn request<T: serde::de::DeserializeOwned>(method: &str, url: &str) -> io::Result<T> {
+async fn request<T: serde::de::DeserializeOwned>(
+    method: &str,
+    url: &str,
+    payload: Option<&str>,
+) -> io::Result<T> {
     let path = monoize_control::endpoint()?;
     #[cfg(unix)]
     let stream = tokio::net::UnixStream::connect(path).await?;
@@ -38,7 +44,10 @@ async fn request<T: serde::de::DeserializeOwned>(method: &str, url: &str) -> io:
         .method(method)
         .uri(url)
         .header("host", "localhost")
-        .body(axum::body::Body::empty())
+        .header("content-type", "application/json")
+        .body(payload.map_or_else(axum::body::Body::empty, |s| {
+            axum::body::Body::from(s.to_owned())
+        }))
         .unwrap();
     let reply = send.send_request(request).await.map_err(io::Error::other)?;
     let status = reply.status();
@@ -59,16 +68,17 @@ fn call<T: serde::de::DeserializeOwned>(
     method: &str,
     url: &str,
     timeout: Duration,
+    payload: Option<&str>,
 ) -> io::Result<T> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    rt.block_on(async { tokio::time::timeout(timeout, request(method, url)).await })
+    rt.block_on(async { tokio::time::timeout(timeout, request(method, url, payload)).await })
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "Lite did not answer in time."))?
 }
 
 fn query(timeout: Duration) -> Result<Service, String> {
-    call("GET", "/api/dashboard/service", timeout)
+    call("GET", "/api/dashboard/service", timeout, None)
         .map_err(|e| format!("Cannot contact Monoize Lite: {e}"))
 }
 
@@ -79,12 +89,65 @@ fn offline(error: &io::Error) -> bool {
     )
 }
 
+fn prepare_fx() -> io::Result<()> {
+    let timeout = Duration::from_secs(15);
+    let clients: Vec<ClientState> = call("GET", "/api/dashboard/clients", timeout, None)?;
+    let fx = clients
+        .iter()
+        .find(|client| client.client == ClientKind::Fx)
+        .ok_or_else(|| io::Error::other("This version of Lite does not support fx."))?;
+    if fx.active.is_some() {
+        return Ok(());
+    }
+    let mut options = serde_json::Map::new();
+    if let Some(model) = fx
+        .options
+        .iter()
+        .find(|opt| opt.id == "model" && opt.required)
+    {
+        eprintln!(
+            "Which model should fx start with? {}",
+            model.choices.join(", ")
+        );
+        let mut input = String::new();
+        io::stdin().read_line(&mut input)?;
+        options.insert("model".into(), input.trim().into());
+    }
+    let payload = serde_json::json!({"mode":"beside","options":options}).to_string();
+    let url = "/api/dashboard/clients/fx";
+    let preview: ClientPreview = call("POST", &format!("{url}/preview"), timeout, Some(&payload))?;
+    for file in preview.files {
+        eprintln!("{}\n{}", file.path, file.change);
+    }
+    eprintln!(
+        "fx needs an entry to keep using your existing sessions. Add these files and settings without changing the default? [y/N]"
+    );
+    let mut answer = String::new();
+    io::stdin().read_line(&mut answer)?;
+    if !matches!(answer.trim(), "y" | "Y" | "yes") {
+        return Err(io::Error::other("Cancelled. No settings were changed."));
+    }
+    let _: ClientState = call(
+        "PUT",
+        &format!("{url}?revision={}", preview.revision),
+        timeout,
+        Some(&payload),
+    )?;
+    Ok(())
+}
+
 pub(super) fn launch(client: ClientKind, args: Vec<String>) -> Result<(), String> {
     let url = format!(
         "/api/dashboard/clients/{}/launch",
         super::clients::id(client)
     );
-    let spec: ClientLaunch = call("POST", &url, Duration::from_secs(30)).map_err(|e| {
+    let spec: ClientLaunch = (|| {
+        if client == ClientKind::Fx && io::stdin().is_terminal() {
+            prepare_fx()?;
+        }
+        call("POST", &url, Duration::from_secs(30), None)
+    })()
+    .map_err(|e| {
         if offline(&e) {
             "Start Monoize Lite before launching a client.".into()
         } else {
@@ -92,7 +155,10 @@ pub(super) fn launch(client: ClientKind, args: Vec<String>) -> Result<(), String
         }
     })?;
     let mut command = Command::new(&spec.program);
-    command.args(spec.args).args(args).envs(spec.env);
+    let implicit = spec.args.iter().filter(|flag| {
+        !matches!(flag.as_str(), "--standalone" | "--no-server") || !args.contains(flag)
+    });
+    command.args(implicit).args(args).envs(spec.env);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -113,7 +179,7 @@ pub(super) fn undo(client: Option<ClientKind>) -> Result<(), String> {
         url.push('/');
         url.push_str(&super::clients::id(kind));
     }
-    let result: ClientUndo = match call("DELETE", &url, Duration::from_secs(30)) {
+    let result: ClientUndo = match call("DELETE", &url, Duration::from_secs(30), None) {
         Ok(result) => result,
         Err(e) if offline(&e) => super::clients::undo(client).map_err(|e| e.message)?,
         Err(e) => return Err(e.to_string()),

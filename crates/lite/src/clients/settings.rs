@@ -185,7 +185,7 @@ fn restored(before: &Value, written: &Value, current: &Value) -> Option<Value> {
     if before == written {
         return None;
     }
-    if current == written {
+    if current == written && !before.is_object() {
         return Some(before.clone());
     }
     let object = written.as_object()?;

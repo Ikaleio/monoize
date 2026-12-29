@@ -1,12 +1,15 @@
 mod agent;
+mod agy;
 mod catalog;
 mod claude;
 mod codex;
 mod detect;
 mod files;
+mod fx;
 mod journal;
 mod keys;
 mod omp;
+mod opencode;
 mod pi;
 mod roles;
 mod settings;
@@ -36,7 +39,15 @@ struct Client {
     configure: fn(&mut Plan<'_>) -> Result<(), Error>,
 }
 
-const CLIENTS: &[Client] = &[claude::CLIENT, codex::CLIENT, omp::CLIENT, pi::CLIENT];
+const CLIENTS: &[Client] = &[
+    claude::CLIENT,
+    codex::CLIENT,
+    omp::CLIENT,
+    pi::CLIENT,
+    opencode::CLIENT,
+    fx::CLIENT,
+    agy::CLIENT,
+];
 
 pub(super) fn id(kind: ClientKind) -> String {
     serde_json::to_value(kind).unwrap().as_str().unwrap().into()
@@ -223,8 +234,14 @@ pub(super) fn change(view: &View, kind: ClientKind, action: Action) -> Result<Va
         .iter()
         .find(|c| c.kind == kind)
         .ok_or_else(|| invalid("Unknown client."))?;
-    let _lock = files::lock()?;
-    let mut journal = Journal::open()?;
+    let _lock = (!matches!(action, Action::Preview(_)))
+        .then(files::lock)
+        .transpose()?;
+    let mut journal = if _lock.is_some() {
+        Journal::open()?
+    } else {
+        files::journal()?
+    };
     let prior = journal.records.get(&kind);
     let mut settings = client.choices(&action, prior)?;
     let access = view
