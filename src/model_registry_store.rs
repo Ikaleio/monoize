@@ -79,14 +79,15 @@ impl ModelRegistryStore {
 
         let mut limits = HashMap::new();
         let db = &self.db;
-        // Only the Codex picker needs the price step. Fetch just the selected provider's
-        // input tiers, not the full metadata of every provider for the model.
-        let overrides = if !include_context_band {
-            "NULL"
-        } else if db.is_postgres() {
-            "CASE WHEN source = 'models_dev' THEN raw_json::json #>> ARRAY['providers', models_dev_provider, 'cost', 'text', 'input', 'overrides'] END"
+        // Only the picker needs context bands. Decode the optional snapshot per row:
+        // a SQL JSON cast on one malformed snapshot would fail the entire page.
+        let (provider, metadata) = if include_context_band {
+            (
+                "models_dev_provider",
+                r#"CASE WHEN source = 'models_dev' AND models_dev_provider IS NOT NULL AND raw_json LIKE '%"overrides"%' THEN raw_json END"#,
+            )
         } else {
-            r#"CASE WHEN source = 'models_dev' THEN json_extract(raw_json, '$.providers."' || models_dev_provider || '".cost.text.input.overrides') END"#
+            ("NULL", "NULL")
         };
         for page in ids.chunks(500) {
             let rows = Entity::find()
@@ -97,7 +98,8 @@ impl ModelRegistryStore {
                     Column::MaxOutputTokens,
                     Column::MaxTokens,
                 ])
-                .column_as(sea_orm::sea_query::Expr::cust(overrides), "input_overrides")
+                .column_as(sea_orm::sea_query::Expr::cust(provider), "band_provider")
+                .column_as(sea_orm::sea_query::Expr::cust(metadata), "band_metadata")
                 .filter(Column::ModelId.is_in(page.iter().copied()))
                 .into_tuple::<(
                     String,
@@ -105,16 +107,19 @@ impl ModelRegistryStore {
                     Option<i64>,
                     Option<i64>,
                     Option<String>,
+                    Option<String>,
                 )>()
                 .all(db.read())
                 .await
                 .map_err(|e| e.to_string())?;
-            for (id, max_input_tokens, max_output_tokens, max_tokens, overrides) in rows {
-                let context_band = overrides
-                    .as_deref()
-                    .and_then(|raw| serde_json::from_str(raw).ok())
-                    .as_ref()
-                    .and_then(monoize_core::models_dev::context_band);
+            for (id, max_input_tokens, max_output_tokens, max_tokens, provider, raw) in rows {
+                let context_band = provider.zip(raw).and_then(|(provider, raw)| {
+                    let data: Value = serde_json::from_str(&raw).ok()?;
+                    let model = &data["providers"][&provider];
+                    monoize_core::models_dev::context_band(
+                        &model["cost"]["text"]["input"]["overrides"],
+                    )
+                });
                 limits.insert(
                     id,
                     ModelTokenLimits {
