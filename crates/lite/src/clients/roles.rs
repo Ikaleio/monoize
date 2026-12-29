@@ -221,17 +221,6 @@ impl Rules {
         for id in &detached {
             settings.options.remove(id);
         }
-        let mut redirects = key.map(|k| k.config.redirects.clone()).unwrap_or_default();
-        if let Some(lease) = prior.and_then(|r| r.key.as_ref()) {
-            redirects.retain(|r| {
-                !lease
-                    .roles
-                    .owned
-                    .iter()
-                    .any(|(id, old)| !detached.contains(id) && r == old)
-            });
-        }
-        let manual = redirects.len();
         let roles = table(kind);
         let mut selected = Vec::new();
         for conditional in [true, false] {
@@ -240,15 +229,15 @@ impl Rules {
                     continue;
                 }
                 if let Some(rule) = role.rule(settings) {
-                    redirects.push(rule);
-                    selected.push(role);
+                    selected.push((role, rule));
                 }
             }
         }
+        let previous = prior.and_then(|r| r.key.as_ref()).map(|lease| &lease.roles);
+        let redirects = merge(key, previous, &detached, &selected);
         let compiled = compile_model_redirects(&redirects).map_err(invalid)?;
         let mut owned = Vec::with_capacity(selected.len());
-        for (i, role) in selected.into_iter().enumerate() {
-            let rule = &redirects[manual + i];
+        for (role, rule) in selected {
             if key.is_some_and(|k| !k.auth.allows_model(&rule.replace)) {
                 return Err(invalid(format!(
                     "This client's API key does not allow {} for {}.",
@@ -256,9 +245,13 @@ impl Rules {
                 )));
             }
             if rule.request_kind.is_none() {
-                check_conflict(roles, settings, &compiled[manual + i], role, &rule.replace)?;
+                let i = redirects
+                    .iter()
+                    .position(|r| r == &rule)
+                    .expect("merged rule");
+                check_conflict(roles, settings, &compiled[i], role, &rule.replace)?;
             }
-            owned.push((role.id.to_owned(), rule.clone()));
+            owned.push((role.id.to_owned(), rule));
         }
         Ok(Self {
             ownership: Ownership { owned, detached },
@@ -291,6 +284,34 @@ impl Rules {
         })
         .map(Some)
     }
+}
+
+fn merge(
+    key: Option<&Key>,
+    previous: Option<&Ownership>,
+    detached: &BTreeSet<String>,
+    selected: &[(&Role, ModelRedirectRule)],
+) -> Vec<ModelRedirectRule> {
+    let previous = previous.map_or(&[][..], |p| p.owned.as_slice());
+    // A launch or an unset must not change the priority of an edited rule. Only
+    // a new choice needs the generated rules placed after the user's rules.
+    let rebuild = key.is_none()
+        || selected.iter().any(|(role, rule)| {
+            !previous
+                .iter()
+                .any(|(id, old)| role.id == id && rule == old)
+        });
+    let mut result = key.map(|k| k.config.redirects.clone()).unwrap_or_default();
+    result.retain(|rule| {
+        let managed = previous
+            .iter()
+            .any(|(id, old)| !detached.contains(id) && old == rule);
+        !managed || (!rebuild && selected.iter().any(|(_, keep)| rule == keep))
+    });
+    if rebuild {
+        result.extend(selected.iter().map(|(_, rule)| rule.clone()));
+    }
+    result
 }
 
 fn check_conflict(
