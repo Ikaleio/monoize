@@ -30,7 +30,7 @@ export default function (pi) {
     models: models.map(model => model.api === 'anthropic-messages' ? {...model, api} : model),
     streamSimple(model, context, options) {
       const source = models.find(m => m.id === model.id);
-      const native = buildModel({...source, provider: id, isOAuth: false});
+      const native = buildModel({cost: {}, ...source, provider: id, isOAuth: false});
       return streamSimple(native, context, {...options, isOAuth: false});
     }
   });
