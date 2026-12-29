@@ -1,15 +1,28 @@
 use serde::{Deserialize, Serialize};
 
+/// An explicit work signal from the incoming protocol, never inferred from a prompt.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RequestKind {
+    Auxiliary,
+    Subagent,
+    Compaction,
+    Title,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ModelRedirectRule {
     pub pattern: String,
     pub replace: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_kind: Option<RequestKind>,
 }
 
 #[derive(Debug, Clone)]
 pub struct CompiledModelRedirectRule {
     regex: regex::Regex,
     replace: String,
+    pub(crate) request_kind: Option<RequestKind>,
 }
 
 impl CompiledModelRedirectRule {
@@ -17,8 +30,9 @@ impl CompiledModelRedirectRule {
         self.regex.as_str()
     }
 
-    pub(crate) fn is_match(&self, model: &str) -> bool {
-        self.regex.is_match(model)
+    /// Discovery and ordinary requests have no special kind.
+    pub fn matches(&self, model: &str, kind: Option<RequestKind>) -> bool {
+        (self.request_kind.is_none() || self.request_kind == kind) && self.regex.is_match(model)
     }
 
     pub(crate) fn replace(&self) -> &str {
@@ -55,6 +69,7 @@ pub fn compile_model_redirects(
             Ok(CompiledModelRedirectRule {
                 regex,
                 replace: rule.replace.clone(),
+                request_kind: rule.request_kind,
             })
         })
         .collect()

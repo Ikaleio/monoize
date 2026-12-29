@@ -53,6 +53,8 @@ A client can also send an `X-Max-Multiplier` header with a single request. The s
 
 **Model redirects** swaps the model name a client asks for with another one, which helps with clients that don't let you change the model. [Rename models](./model-names.mdx) explains the syntax.
 
+In the API, a `model_redirects` rule can add `request_kind` (`auxiliary`, `subagent`, `title` or `compaction`) to `pattern` and `replace`. Both the model name and the client's explicit work marker must match. Leave it out to match by name alone.
+
 Leave **Reasoning envelope guard** on. Some models encrypt their reasoning and hand it to the client, which sends it back on the next turn, and only the original model can decrypt it. If you switch models in the middle of a conversation, the new model receives content it can't read and may return an error. With the guard on, Monoize remembers which model each piece came from and removes the ones that don't match before forwarding. The text of the conversation isn't affected.
 
 **Request capture** is for troubleshooting. It saves the full content of requests and responses on the server, and only works if an admin has turned on the system-wide switch. To read what was captured, see [Look up a request](./request-logs.mdx).

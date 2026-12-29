@@ -1,4 +1,5 @@
-//! Downstream log correlation only. Do not derive routing identity from these hints.
+//! Read downstream turn metadata once. Session identifiers are for log correlation only.
+use crate::monoize_routing::redirects::RequestKind;
 use axum::http::HeaderMap;
 use serde_json::{Map, Value};
 use std::borrow::Cow;
@@ -36,7 +37,12 @@ fn object(value: &Value) -> Option<Cow<'_, Map<String, Value>>> {
     serde_json::from_str(text).ok().map(Cow::Owned)
 }
 
-pub(crate) fn collect(headers: &HeaderMap, body: Option<&Map<String, Value>>) -> Vec<String> {
+pub(crate) struct Hints {
+    pub ids: Vec<String>,
+    pub responses_kind: Option<RequestKind>,
+}
+
+pub(crate) fn collect(headers: &HeaderMap, body: Option<&Map<String, Value>>) -> Hints {
     let mut ids = Vec::new();
     let mut add = |value: &str| {
         if ids.len() < MAX_IDS
@@ -125,5 +131,21 @@ pub(crate) fn collect(headers: &HeaderMap, body: Option<&Map<String, Value>>) ->
             add(id);
         }
     }
-    ids
+    // WebSocket metadata belongs to one turn, not the lifetime of the connection.
+    let turn = client_turn.as_deref().or(header_turn.as_ref());
+    let responses_kind = match turn.and_then(|t| t.get("thread_source")?.as_str()) {
+        Some("thread_title") => Some(RequestKind::Title),
+        Some("subagent") => Some(RequestKind::Subagent),
+        _ if headers
+            .get("x-openai-subagent")
+            .is_some_and(|v| v == "collab_spawn") =>
+        {
+            Some(RequestKind::Subagent)
+        }
+        _ => None,
+    };
+    Hints {
+        ids,
+        responses_kind,
+    }
 }

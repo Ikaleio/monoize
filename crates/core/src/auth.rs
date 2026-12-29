@@ -9,6 +9,8 @@ use crate::urp::compat::wire::DownstreamWireOptions;
 pub struct AuthResult {
     /// Untrusted client identifiers for request logs only. Never used for authorization or routing.
     pub client_session_ids: Vec<String>,
+    /// Original model for request logs, only when a redirect changed its name.
+    pub requested_model: Option<String>,
     pub tenant_id: String,
     pub user_id: Option<String>,
     pub username: Option<String>,

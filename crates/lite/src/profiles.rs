@@ -34,7 +34,11 @@ pub(super) fn deserialize_redirects<'de, D: Deserializer<'de>>(
                 let pattern = regex::escape(&glob)
                     .replace(r"\*", ".*")
                     .replace(r"\?", ".");
-                Ok(ModelRedirectRule { pattern, replace })
+                Ok(ModelRedirectRule {
+                    pattern,
+                    replace,
+                    request_kind: None,
+                })
             })
             .collect(),
     }

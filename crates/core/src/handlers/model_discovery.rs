@@ -46,8 +46,12 @@ pub async fn model_profiles(
         .collect())
 }
 
-/// One visible model, or a concrete name served by a wildcard. Do not enumerate wildcard names.
-pub async fn model_profile(state: &Gateway, auth: AuthResult, id: &str) -> AppResult<ModelProfile> {
+/// One visible model, or a concrete name served by a wildcard or redirect.
+pub async fn model_profile(
+    state: &Gateway,
+    mut auth: AuthResult,
+    id: &str,
+) -> AppResult<ModelProfile> {
     let state = state.clone().for_request().await;
     let headers = HeaderMap::new();
     let access = Access::new(&auth, &headers);
@@ -58,15 +62,15 @@ pub async fn model_profile(state: &Gateway, auth: AuthResult, id: &str) -> AppRe
         models = visible_models(&state, &headers, auth).await?;
         visible_model(&models, id)?
     } else {
-        if id.trim().is_empty() || id.contains(['*', '?']) || !routes.contains_model(id) {
+        if id.trim().is_empty() || id.contains(['*', '?']) {
             return Err(model_not_found());
         }
         let mut request = urp::Request {
             model: id.to_owned(),
             ..Default::default()
         };
-        apply_configured_model_redirects_to_model(&state, &mut request.model, &auth);
-        if !auth.allows_model(&request.model) {
+        apply_configured_model_redirects_to_model(&state, &mut request.model, &mut auth, None);
+        if !auth.allows_model(&request.model) || !routes.contains_model(&request.model) {
             return Err(model_not_found());
         }
         resolve_model_suffix(&state, &mut request).await?;

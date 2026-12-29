@@ -274,6 +274,8 @@ At the top level, these fields apply to every request. They can also go in a pro
 
 In the table form, the left side can use `*` and `?`. In the array form, `pattern` is a regular expression that has to match the whole name, and `replace` is a fixed name.
 
+The array form also accepts `request_kind = "auxiliary"`, `"subagent"`, `"title"` or `"compaction"`. The client must explicitly mark that kind of work and the name must still match. Token counts and hosted search aren't background work. Native checkpoints stay with their model.
+
 ```toml tab="Table"
 [redirects]
 "gpt-5*" = "gpt-6.2-sol"

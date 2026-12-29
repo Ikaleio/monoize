@@ -88,6 +88,7 @@ impl History {
                     name: key.name.clone(),
                 }),
                 model: pending.model.clone(),
+                usage: pending.usage.clone(),
                 is_stream: pending.is_stream,
                 created_at: pending.created_at.clone(),
                 ..Default::default()
@@ -195,6 +196,7 @@ fn base(
         id,
         created_at: timestamps::rfc3339(Timestamp::now() - context.started_at.elapsed()),
         model: bounded(context.model),
+        usage: redirect_metadata(auth.requested_model.as_deref()),
         status: REQUEST_LOG_STATUS_PENDING.into(),
         is_stream: context.is_stream,
         request_ip: context.request_ip.map(str::to_owned),
@@ -243,7 +245,7 @@ fn apply_usage(row: &mut RequestLogRow, usage: &Usage) {
         accepted_prediction: used(counts.accepted_prediction),
         rejected_prediction: used(counts.rejected_prediction),
     };
-    row.usage = Some(build_usage_breakdown(usage, &counts));
+    update_usage_breakdown(&mut row.usage, usage, &counts);
 }
 
 fn redact(row: &mut RequestLogRow, snapshot: &CompiledLiteSnapshot, passthrough: Option<&str>) {

@@ -274,6 +274,8 @@ forwarding = { allowed = ["provider"], blocked = ["metadata"] }
 
 写成表时，左边支持 `*` 和 `?`。写成数组时，`pattern` 是正则表达式，要匹配整个名字，`replace` 是固定的名字。
 
+数组形式还可以加 `request_kind = "auxiliary"`（后台工作）、`"subagent"`（子代理）、`"title"`（会话标题）或 `"compaction"`（压缩）。客户端明确标记了这类用途、模型名也匹配时才改名。计数和托管搜索不算后台工作，原生压缩检查点仍由原模型处理。
+
 ```toml tab="表"
 [redirects]
 "gpt-5*" = "gpt-6.2-sol"

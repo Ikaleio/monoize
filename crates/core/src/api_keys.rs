@@ -87,7 +87,7 @@ pub struct CreateApiKeyInput {
 }
 
 /// Input for updating an existing API key
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct UpdateApiKeyInput {
     pub name: Option<String>,
     pub enabled: Option<bool>,

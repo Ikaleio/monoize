@@ -1,7 +1,7 @@
 use super::types::MonoizeModelEntry;
 use crate::auth::AuthResult;
 use crate::exact_decimal::Multiplier;
-use crate::monoize_routing::redirects::CompiledModelRedirectRule;
+use crate::monoize_routing::redirects::{CompiledModelRedirectRule, RequestKind};
 use dashmap::DashMap;
 use dashmap::mapref::entry::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -11,10 +11,11 @@ use std::sync::Arc;
 pub(crate) fn redirect_target<'a>(
     model: &str,
     rules: &'a [CompiledModelRedirectRule],
+    kind: Option<RequestKind>,
 ) -> Option<&'a str> {
     rules
         .iter()
-        .find(|rule| rule.is_match(model))
+        .find(|rule| rule.matches(model, kind))
         .map(|rule| rule.replace())
 }
 
@@ -145,6 +146,7 @@ impl ModelIndex {
                 .model_redirects
                 .iter()
                 .chain(global)
+                .filter(|rule| rule.request_kind.is_none())
                 .map(|rule| (rule.pattern().to_owned(), rule.replace().to_owned()))
                 .collect(),
             ratio_key,
@@ -158,8 +160,8 @@ impl ModelIndex {
             self.models
                 .iter()
                 .filter_map(|source| {
-                    let redirect = redirect_target(&source.id, &auth.model_redirects)
-                        .or_else(|| redirect_target(&source.id, global));
+                    let redirect = redirect_target(&source.id, &auth.model_redirects, None)
+                        .or_else(|| redirect_target(&source.id, global, None));
                     let target = match redirect {
                         // A catch-all redirect must not enumerate names from unrelated groups.
                         Some(id) if source.eligible(groups, None, group_ratios) => self.get(id)?,

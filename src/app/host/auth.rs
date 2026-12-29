@@ -47,6 +47,7 @@ async fn authenticate_token(token: &str, store: &UserStore) -> Option<AuthResult
     ));
     Some(AuthResult {
         client_session_ids: Vec::new(),
+        requested_model: None,
         tenant_id: user.id.clone(),
         user_id: Some(user.id),
         username: Some(user.username),
@@ -189,6 +190,7 @@ async fn authenticate_playground_session(
 
     Ok(AuthResult {
         client_session_ids: Vec::new(),
+        requested_model: None,
         tenant_id: user.id.clone(),
         user_id: Some(user.id),
         username: Some(user.username),

@@ -174,8 +174,13 @@ impl RequestLogRow {
     }
 }
 
+/// Record the requested name even if this request ends before we get token counts.
+pub fn redirect_metadata(requested: Option<&str>) -> Option<Value> {
+    requested.map(|model| json!({"requested_model": &model[..model.floor_char_boundary(4096)]}))
+}
+
 /// `usage_breakdown_json` version 1. `counts` holds the [`Usage::total`] of `usage`.
-pub fn build_usage_breakdown(usage: &Usage, counts: &TokenCounts) -> Value {
+pub fn update_usage_breakdown(slot: &mut Option<Value>, usage: &Usage, counts: &TokenCounts) {
     let used = |count: Option<u64>| count.filter(|count| *count > 0);
     let input = counts.input_by_medium.clone().unwrap_or_default();
     let cached = counts.cache_read_by_medium.clone().unwrap_or_default();
@@ -190,7 +195,7 @@ pub fn build_usage_breakdown(usage: &Usage, counts: &TokenCounts) -> Value {
         .flat_map(|native| native.unknown())
         .map(|(path, value)| (path, value.clone()))
         .collect();
-    json!({
+    let mut breakdown = json!({
         "version": 1,
         "input": {
             "total_tokens": counts.input,
@@ -219,7 +224,11 @@ pub fn build_usage_breakdown(usage: &Usage, counts: &TokenCounts) -> Value {
             "image_tokens": output.image
         },
         "raw_usage_extra": unknown
-    })
+    });
+    if let Some(model) = slot.as_mut().and_then(|v| v.get_mut("requested_model")) {
+        breakdown["requested_model"] = model.take();
+    }
+    *slot = Some(breakdown);
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug, serde::Deserialize)]

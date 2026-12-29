@@ -11,7 +11,7 @@ use monoize_core::gateway::host::{
     LoggedError, RequestLogContext, RequestLogStreamError, RequestLogSuccess,
 };
 use monoize_core::handlers::{CLIENT_GONE, MonoizeAttempt, TriedProvider};
-use monoize_core::request_log::build_usage_breakdown;
+use monoize_core::request_log::{redirect_metadata, update_usage_breakdown};
 use monoize_core::upstream::reader::{Ending, Meter};
 use monoize_core::urp::ApiError;
 use monoize_core::urp::Usage;
@@ -153,7 +153,7 @@ pub(crate) fn apply_usage_fields(log: &mut InsertRequestLog, usage: Option<&Usag
     log.reasoning_tokens = used(counts.reasoning);
     log.accepted_prediction_tokens = used(counts.accepted_prediction);
     log.rejected_prediction_tokens = used(counts.rejected_prediction);
-    log.usage_breakdown_json = Some(build_usage_breakdown(usage, &counts));
+    update_usage_breakdown(&mut log.usage_breakdown_json, usage, &counts);
 }
 
 struct ClaimedRequestLogTerminal {
@@ -293,7 +293,7 @@ fn base_request_log(
         provider_multiplier: None,
         charge_nano_usd: None,
         status: REQUEST_LOG_STATUS_ERROR.to_string(),
-        usage_breakdown_json: None,
+        usage_breakdown_json: redirect_metadata(auth.requested_model.as_deref()),
         billing_breakdown_json: None,
         error_code: None,
         error_message: None,

@@ -89,7 +89,7 @@ async fn create_decision(
     downstream: DecisionFormat,
 ) -> AppResult<Response> {
     let state = state.for_request().await;
-    auth.client_session_ids = crate::client_sessions::collect(&headers, body.as_object());
+    auth.client_session_ids = crate::client_sessions::collect(&headers, body.as_object()).ids;
     let object = body
         .as_object()
         .ok_or_else(|| invalid_request("body must be object"))?;
@@ -99,7 +99,7 @@ async fn create_decision(
         .filter(|model| !model.trim().is_empty())
         .ok_or_else(|| invalid_request("missing model"))?
         .to_string();
-    apply_configured_model_redirects_to_model(&state, &mut logical_model, &auth);
+    apply_configured_model_redirects_to_model(&state, &mut logical_model, &mut auth, None);
     ensure_model_allowed(&auth, &logical_model)?;
     let max_multiplier = resolve_max_multiplier_header(&headers, &auth);
     let started_at = Instant::now();

@@ -103,6 +103,7 @@ impl KeyConfig {
             username: None,
             internal_source: None,
             client_session_ids: Vec::new(),
+            requested_model: None,
             max_multiplier: None,
             effective_groups: None,
             model_limits: self.allowed_models.clone(),

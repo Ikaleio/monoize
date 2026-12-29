@@ -82,15 +82,15 @@ fn ensure_model_allowed(auth: &crate::auth::AuthResult, logical_model: &str) -> 
 fn apply_configured_model_redirects_to_model(
     state: &Gateway,
     model: &mut String,
-    auth: &crate::auth::AuthResult,
+    auth: &mut crate::auth::AuthResult,
+    kind: Option<crate::monoize_routing::redirects::RequestKind>,
 ) {
-    if let Some(target) = redirect_target(model, &auth.model_redirects) {
-        target.clone_into(model);
-        return;
-    }
-    let runtime = &state.request_config().runtime;
-    if let Some(target) = redirect_target(model, &runtime.compiled_global_model_redirects) {
-        target.clone_into(model);
+    let target = redirect_target(model, &auth.model_redirects, kind).or_else(|| {
+        let runtime = &state.request_config().runtime;
+        redirect_target(model, &runtime.compiled_global_model_redirects, kind)
+    });
+    if let Some(target) = target.filter(|target| *target != model.as_str()) {
+        auth.requested_model = Some(std::mem::replace(model, target.to_owned()));
     }
 }
 
