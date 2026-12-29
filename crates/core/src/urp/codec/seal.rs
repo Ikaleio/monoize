@@ -55,7 +55,9 @@ fn legacy(sealed: Sealed, model: &str) -> io::Result<String> {
 /// carry it. Such a field can escape the text without attributing it to a model.
 pub(super) fn close(sealed: Sealed, carrier: Protocol, model: Option<&str>) -> Option<String> {
     let model = model.filter(|_| sealed.origin != carrier || sealed.model.is_some());
-    if model.is_none() && (carrier != Protocol::Gemini || bytes::is_base64(&sealed.value)) {
+    if model.is_none()
+        && (!WRITE_V3 || carrier != Protocol::Gemini || bytes::is_base64(&sealed.value))
+    {
         return Some(sealed.value);
     }
     let encoded = match model {
