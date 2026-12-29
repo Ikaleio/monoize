@@ -112,6 +112,10 @@ fn configure(plan: &mut Plan<'_>) -> Result<(), Error> {
         provider["rules"] = json!({"supports-websockets":true});
     }
     agent::register(plan, &home, &id, provider, "omp", REGISTER)?;
+    preferences(plan, &home, &id)
+}
+
+fn preferences(plan: &mut Plan<'_>, home: &Path, id: &str) -> Result<(), Error> {
     let mut roles = json!({});
     for (key, model) in &plan.settings.options {
         if let Some(role) = key.strip_prefix("role_") {
@@ -120,17 +124,41 @@ fn configure(plan: &mut Plan<'_>) -> Result<(), Error> {
     }
     if plan.default_mode() {
         roles["default"] = plan.launch.args.last().unwrap().as_str().into();
-        let target = plan.target(&yaml(&home, "config"), Format::Yaml)?;
+        let target = plan.target(&yaml(home, "config"), Format::Yaml)?;
         plan.add(target, json!({"modelRoles":roles}))?;
-    } else if roles.as_object().is_some_and(|o| !o.is_empty()) {
+        roles = json!({});
+    }
+    let mut overlay = json!({});
+    // Scope transport and tool choices to our process, never to the user's other providers.
+    if plan.profile.websocket == Some(true) {
+        overlay["providers"]["openaiResponsesWebsockets"] = true.into();
+    }
+    if plan.option("role_web").is_none()
+        && plan.profile.web_search == Some(true)
+        && matches!(
+            plan.profile.protocol,
+            Some(ProviderType::Responses | ProviderType::Gemini)
+        )
+    {
+        roles["web"] = "web/hosted".into();
+        overlay["retry"]["fallbackChains"]["web"] = json!([]);
+    }
+    if plan.profile.image_generation == Some(true)
+        && let Some(image) = plan.catalog.images.first()
+    {
+        roles["image"] = format!("{id}/{image}").into();
+        overlay["generate_image"]["enabled"] = true.into();
+        overlay["retry"]["fallbackChains"]["image"] = json!([]);
+    }
+    if roles.as_object().is_some_and(|o| !o.is_empty()) {
+        overlay["modelRoles"] = roles;
+    }
+    if overlay.as_object().is_some_and(|o| !o.is_empty()) {
         let path = files::private("omp-roles.yml")?;
         plan.launch
             .args
             .extend(["--config".into(), path.display().to_string()]);
-        plan.add(
-            plan.target(&path, Format::Yaml)?,
-            json!({"modelRoles":roles}),
-        )?;
+        plan.add(plan.target(&path, Format::Json)?, overlay)?;
     }
     Ok(())
 }
