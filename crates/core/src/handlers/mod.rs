@@ -51,6 +51,7 @@ use attempts::*;
 pub use auth_preflight::auth_tenant;
 use auth_preflight::auth_tenant_with_gemini_key;
 use caller::Caller;
+pub use codex_models::codex_catalog;
 use helpers::*;
 use json_forward::*;
 pub use model_discovery::{ModelProfile, model_profile, model_profiles};

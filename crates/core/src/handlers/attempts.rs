@@ -486,14 +486,17 @@ impl MonoizeAttempt {
             let provider = self.snapshot.providers.get(self.provider_index);
             let overrides =
                 provider.map_or(&[][..], |provider| provider.capability_overrides.as_slice());
-            self.snapshot.catalog.resolve_for_channel(
-                protocol,
-                Some(self.chat_dialect),
-                &self.upstream_model,
-                &self.logical_model,
-                [&self.runtime().global_capability_overrides, overrides],
-                self.channel_capability_patch.as_ref(),
-            )
+            self.snapshot
+                .catalog
+                .resolve_for_channel(
+                    protocol,
+                    Some(self.chat_dialect),
+                    &self.upstream_model,
+                    &self.logical_model,
+                    [&self.runtime().global_capability_overrides, overrides],
+                    self.channel_capability_patch.as_ref(),
+                )
+                .capabilities
         }))
     }
 

@@ -62,15 +62,16 @@ impl CapabilityCatalog {
         logical: &str,
         overrides: [&[ScopedCapabilityOverride]; 2],
         channel: Option<&CapabilityPatch>,
-    ) -> ResolvedModelCapabilities {
-        let mut caps = self.resolve(protocol, dialect, upstream, None).capabilities;
+    ) -> CapabilityResolution {
+        let mut resolution = self.resolve(protocol, dialect, upstream, None);
+        let caps = &mut resolution.capabilities;
         for rules in overrides {
             caps.apply_scoped_overrides(rules, logical);
         }
         if let Some(patch) = channel {
             caps.apply_patch(patch);
         }
-        caps
+        resolution
     }
 
     pub fn resolve(

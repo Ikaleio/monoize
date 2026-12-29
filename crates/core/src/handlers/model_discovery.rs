@@ -9,7 +9,8 @@ use crate::monoize_routing::{
 use crate::urp::{
     Effort,
     capabilities::{
-        COMMON_REASONING_EFFORTS, CapabilityCatalog, ReasoningStyle, ResolvedModelCapabilities,
+        COMMON_REASONING_EFFORTS, CapabilityCatalog, ParsedModelId, ReasoningStyle,
+        ResolvedModelCapabilities,
     },
 };
 
@@ -21,6 +22,13 @@ pub struct ModelProfile {
     pub input_limit: Option<i64>,
     pub output_limit: Option<i64>,
     pub image_input: Option<bool>,
+    /// The channel accepts image requests but not conversations with client tools.
+    pub image_only: bool,
+    pub(crate) canonical: String,
+    pub(crate) tool_search: Option<bool>,
+    pub(crate) priority: Option<bool>,
+    pub(crate) original_detail: bool,
+    pub(crate) restrict_efforts: bool,
     /// An empty list means that the model does not support reasoning levels.
     pub reasoning_levels: Option<Vec<Effort>>,
     pub websocket: Option<bool>,
@@ -195,8 +203,8 @@ impl ModelProfile {
     fn apply_limits(&mut self, metadata: &ModelTokenLimits) {
         let input = metadata.max_input_tokens.filter(|&limit| limit > 0);
         let context = metadata.max_tokens.filter(|&limit| limit > 0);
-        self.input_limit = input.or(context);
-        self.context_window = context.or(input);
+        self.input_limit = input.or(context).or(self.input_limit);
+        self.context_window = context.or(input).or(self.context_window);
         self.output_limit = metadata
             .max_output_tokens
             .filter(|&limit| limit > 0)
@@ -224,7 +232,7 @@ impl Upstream<'_> {
         use ProviderType::*;
         let protocol = self.protocol;
         let patch = self.channel.model_capability_patch(target);
-        let caps = catalog.resolve_for_channel(
+        let resolution = catalog.resolve_for_channel(
             protocol.wire(),
             self.dialect,
             upstream,
@@ -235,6 +243,23 @@ impl Upstream<'_> {
             ],
             patch.as_ref(),
         );
+        let caps = resolution.capabilities;
+        let model = resolution.parsed;
+        let overrides = &state.request_config().runtime.global_capability_overrides;
+        let mut restrict_efforts = caps.reasoning_style == ReasoningStyle::Unsupported;
+        let mut tool_search = caps.supports_tool_search.then_some(true);
+        let mut priority = caps.supports_priority.then_some(true);
+        for rule in overrides
+            .iter()
+            .chain(&self.provider.capability_overrides)
+            .filter(|rule| rule.matches_model(target))
+            .map(|rule| &rule.patch)
+            .chain(&patch)
+        {
+            restrict_efforts |= rule.supported_efforts.is_some();
+            tool_search = rule.supports_tool_search.or(tool_search);
+            priority = rule.supports_priority.or(priority);
+        }
         let websocket = match protocol {
             Responses if self.responses.transport != ResponsesTransport::Http => {
                 effective_websocket_supported(state, self.channel)
@@ -247,9 +272,16 @@ impl Upstream<'_> {
             Responses | Messages | Urp => None,
             _ => Some(false),
         };
-        let image_input = (caps.supports_media_resolution
-            || matches!(protocol, OpenaiImage | OpenrouterImage))
-        .then_some(true);
+        let image_only = matches!(protocol, OpenaiImage | OpenrouterImage | Replicate)
+            || caps.responses_image_tool_model_passthrough
+            || (protocol == Gemini && caps.image_output);
+        let vision = match model.family.as_str() {
+            "gpt" => model.version >= Some((5, 0)) || model.canonical.starts_with("gpt-4o"),
+            "gpt-daybreak-blue" | "gpt-daybreak-red" | "codex-auto-review" => true,
+            "gemini-pro" | "gemini-flash" | "gemini-flash-lite" => true,
+            family if family.starts_with("claude-") => model.version >= Some((3, 0)),
+            _ => false,
+        };
         let image_generation = match protocol {
             OpenaiImage | OpenrouterImage => Some(true),
             Messages => Some(false),
@@ -263,16 +295,30 @@ impl Upstream<'_> {
             };
             urp::compat::supports_web_search(wire, upstream)
         });
+        let context_window = context_window(&model);
         ModelProfile {
             protocol: Some(protocol),
-            output_limit: caps.default_max_tokens.and_then(|n| i64::try_from(n).ok()),
+            context_window,
+            input_limit: context_window,
+            output_limit: caps
+                .default_max_tokens
+                .and_then(|n| i64::try_from(n).ok())
+                .or_else(|| output_limit(&model)),
             reasoning_levels: (protocol != Urp).then(|| reasoning_levels(&caps)),
-            image_input,
+            image_input: (vision || image_only || caps.supports_media_resolution).then_some(true),
+            image_only,
+            original_detail: caps.supports_media_resolution
+                || (protocol == Responses
+                    && model.family == "gpt"
+                    && model.version >= Some((5, 4))),
+            restrict_efforts,
+            tool_search: tool_search.or(matches!(protocol, Messages | Gemini).then_some(true)),
+            priority,
+            canonical: model.canonical,
             websocket,
             native_compaction,
             image_generation,
             web_search,
-            ..ModelProfile::default()
         }
     }
 }
@@ -360,6 +406,50 @@ fn select_primary_channel<'a>(
     }
 
     best.map(|(.., upstream)| upstream)
+}
+
+fn long_context_gpt(model: &ParsedModelId) -> bool {
+    matches!(
+        model.canonical.as_str(),
+        "gpt-5.4"
+            | "gpt-5.5"
+            | "gpt-5.6-luna"
+            | "gpt-5.6-terra"
+            | "gpt-5.6-sol"
+            | "gpt-6-luna"
+            | "gpt-6-sol"
+            | "gpt-6-astra"
+            | "gpt-6.1-terra"
+            | "gpt-6.1-sol"
+            | "gpt-6.2-astra"
+            | "gpt-6.2-sol"
+            | "gpt-6.3-astra"
+    )
+}
+
+fn output_limit(model: &ParsedModelId) -> Option<i64> {
+    if long_context_gpt(model) {
+        return Some(128_000);
+    }
+    match model.family.as_str() {
+        "gemini-pro" | "gemini-flash" | "gemini-flash-lite" if model.version >= Some((2, 5)) => {
+            Some(65_536)
+        }
+        _ => None,
+    }
+}
+
+/// Published model limits, used only when the host has no more specific route metadata.
+fn context_window(model: &ParsedModelId) -> Option<i64> {
+    let version = model.version?;
+    match model.family.as_str() {
+        "gpt" if long_context_gpt(model) => Some(1_050_000),
+        "claude-sonnet" | "claude-opus" if version >= (4, 6) => Some(1_000_000),
+        "claude-fable" | "claude-mythos" | "claude-haiku" if version >= (5, 0) => Some(1_000_000),
+        "claude-sonnet" | "claude-opus" | "claude-haiku" if version >= (3, 0) => Some(200_000),
+        "gemini-pro" | "gemini-flash" | "gemini-flash-lite" if version >= (2, 5) => Some(1_048_576),
+        _ => None,
+    }
 }
 
 fn reasoning_levels(caps: &ResolvedModelCapabilities) -> Vec<Effort> {
