@@ -60,7 +60,9 @@ impl Default for Settings {
 
 impl Settings {
     pub(crate) fn timeout(&self) -> u64 {
-        self.editable.monoize_request_timeout_ms.unwrap()
+        self.editable
+            .monoize_request_timeout_ms
+            .unwrap_or(crate::config::DEFAULT_REQUEST_MS)
     }
     // The editor changes the root policy. Showing a profile overlay here would
     // save its redirects and transforms a second time into the global list.
@@ -125,21 +127,35 @@ impl SettingsPatch {
         {
             *timeout = (*timeout).max(1);
         }
+        let defaults = Settings::default().editable;
+        if let Some(ids) = self.codex_model_ids {
+            field(
+                doc.as_table_mut(),
+                "codex_models",
+                &ids,
+                old.codex_model_ids.as_ref(),
+            )?;
+        }
         macro_rules! update {
-            ($($name:ident => $key:literal),+ $(,)?)=>{$(
-                if let Some(value)=self.$name { field(doc.as_table_mut(),$key,&value,old.$name.as_ref())?; }
+            ($($name:ident => $key:literal),+ $(,)?) => {$(
+                if let Some(value) = self.$name && old.$name.as_ref() != Some(&value) {
+                    if defaults.$name.as_ref() == Some(&value) {
+                        doc.remove($key);
+                    } else {
+                        field(doc.as_table_mut(), $key, &value, old.$name.as_ref())?;
+                    }
+                }
             )+};
         }
         update!(
-            global_model_redirects=>"redirects",
-            codex_model_ids=>"codex_models",
-            global_transforms=>"transforms",
-            global_media_policy=>"media_policy",
-            global_downstream_wire=>"downstream_wire",
-            global_capability_overrides=>"capability_overrides",
-            monoize_request_timeout_ms=>"request_timeout_ms",
-            monoize_stream_idle_timeout_ms=>"stream_idle_timeout_ms",
-            monoize_mask_sensitive_info=>"mask_sensitive_info",
+            global_model_redirects => "redirects",
+            global_transforms => "transforms",
+            global_media_policy => "media_policy",
+            global_downstream_wire => "downstream_wire",
+            global_capability_overrides => "capability_overrides",
+            monoize_request_timeout_ms => "request_timeout_ms",
+            monoize_stream_idle_timeout_ms => "stream_idle_timeout_ms",
+            monoize_mask_sensitive_info => "mask_sensitive_info",
         );
         if self
             .monoize_ssrf_protection_enabled
@@ -153,17 +169,28 @@ impl SettingsPatch {
                 .entry("ssrf")
                 .or_insert_with(|| Item::Table(Table::new()))
                 .as_table_like_mut()
-                .unwrap();
+                .ok_or_else(|| super::invalid("ssrf must be a table."))?;
             if let Some(v) = self.monoize_ssrf_protection_enabled {
-                field(
-                    ssrf,
-                    "enabled",
-                    &v,
-                    old.monoize_ssrf_protection_enabled.as_ref(),
-                )?;
+                if v {
+                    ssrf.remove("enabled");
+                } else {
+                    field(
+                        ssrf,
+                        "enabled",
+                        &v,
+                        old.monoize_ssrf_protection_enabled.as_ref(),
+                    )?;
+                }
             }
             if let Some(v) = self.monoize_ssrf_allowlist {
-                field(ssrf, "allowlist", &v, old.monoize_ssrf_allowlist.as_ref())?;
+                if v.is_empty() {
+                    ssrf.remove("allowlist");
+                } else {
+                    field(ssrf, "allowlist", &v, old.monoize_ssrf_allowlist.as_ref())?;
+                }
+            }
+            if ssrf.is_empty() {
+                doc.remove("ssrf");
             }
         }
         Ok(())

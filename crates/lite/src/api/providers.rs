@@ -1,12 +1,12 @@
 use super::{Control, View, api_error, console_error};
-use crate::edit;
+use crate::edit::ErrorCode;
+use crate::{config, edit, secrets::Secrets};
 use axum::{
     Json, Router,
     extract::{Path, State},
     http::StatusCode,
     routing::{get, post, put},
 };
-use monoize_control::ErrorCode;
 use monoize_core::{
     error::{AppError, AppResult},
     http_clients::HttpClients,
@@ -43,7 +43,7 @@ pub(super) fn routes() -> Router<Control> {
         )
 }
 
-fn write_error(error: monoize_control::Error) -> AppError {
+fn write_error(error: edit::Error) -> AppError {
     if error.code == ErrorCode::ConfigConflict {
         api_error(edit::conflict())
     } else {
@@ -51,18 +51,9 @@ fn write_error(error: monoize_control::Error) -> AppError {
     }
 }
 
-// The dialog has a single model mapping. Preserve the ordered glob list in the
-// routing catalog and include those names only in the console's projection.
-fn project(mut provider: MonoizeProvider) -> MonoizeProvider {
-    for c in &mut provider.channels {
-        c.models.extend(c.wildcard_models.drain(..));
-    }
-    provider
-}
-
 async fn list(State(c): State<Control>) -> Json<Vec<ProviderListEntry>> {
     let v = c.view();
-    let mut providers: Vec<_> = v.providers.iter().cloned().map(project).collect();
+    let mut providers: Vec<_> = v.providers.clone();
     let health = match &v.gateway {
         Some(g) => HealthSnapshot::capture(g, &providers).await,
         None => HealthSnapshot::default(),
@@ -89,7 +80,7 @@ async fn list(State(c): State<Control>) -> Json<Vec<ProviderListEntry>> {
 }
 
 async fn reply(view: Arc<View>, id: &str) -> AppResult<Json<MonoizeProvider>> {
-    let mut p = project(view.provider(id).map_err(api_error)?.clone());
+    let mut p = view.provider(id).map_err(api_error)?.clone();
     if let Some(gateway) = &view.gateway {
         p = provider_with_runtime(gateway, p).await;
     }
@@ -107,17 +98,33 @@ fn invalid(message: String) -> AppError {
     AppError::new(StatusCode::BAD_REQUEST, "invalid_request", message)
 }
 
+fn validate_proxies(channels: &[CreateMonoizeChannelInput]) -> AppResult<()> {
+    // Resolve placeholders only for the selected routes, during compilation.
+    for (index, channel) in channels.iter().enumerate() {
+        if channel
+            .proxy_url
+            .as_deref()
+            .is_some_and(|url| url.contains("${"))
+        {
+            continue;
+        }
+        validate_channel_proxy_urls(std::slice::from_ref(channel))
+            .map_err(|e| e.with_param(format!("channels[{index}].proxy_url")))?;
+    }
+    Ok(())
+}
+
 async fn create(
     State(c): State<Control>,
     Json(body): Json<CreateMonoizeProviderInput>,
 ) -> AppResult<(StatusCode, Json<MonoizeProvider>)> {
-    validate_channel_proxy_urls(&body.channels)?;
+    validate_proxies(&body.channels)?;
     validate_channel_protocols(&body.channels)?;
     validation::validate_create_provider_input(&body).map_err(invalid)?;
     let id = uuid::Uuid::new_v4().simple().to_string();
     let key = id.clone();
     let view = c
-        .save(move |doc, _| edit::create(doc, &key, body))
+        .save_providers(move |doc, _| edit::create(doc, &key, body))
         .await
         .map_err(write_error)?;
     Ok((StatusCode::CREATED, reply(view, &id).await?))
@@ -128,14 +135,22 @@ async fn update(
     Path(id): Path<String>,
     Json(body): Json<UpdateMonoizeProviderInput>,
 ) -> AppResult<Json<MonoizeProvider>> {
+    if body.expected_updated_at.is_none()
+        && body
+            .channels
+            .as_ref()
+            .is_some_and(|v| v.is_empty() || v.iter().any(|ch| ch.id.is_some()))
+    {
+        return Err(api_error(edit::conflict()));
+    }
     if let Some(channels) = &body.channels {
-        validate_channel_proxy_urls(channels)?;
+        validate_proxies(channels)?;
         validate_channel_protocols(channels)?;
     }
     validation::validate_update_provider_input(&body).map_err(invalid)?;
     let key = id.clone();
     let view = c
-        .save(move |doc, v| edit::update(doc, v, &key, body))
+        .save_providers(move |doc, v| edit::update(doc, v, &key, body))
         .await
         .map_err(write_error)?;
     reply(view, &id).await
@@ -148,7 +163,7 @@ async fn enable(
 ) -> AppResult<Json<MonoizeProvider>> {
     let key = id.clone();
     let view = c
-        .save(move |doc, v| {
+        .save_providers(move |doc, v| {
             edit::enable(
                 doc,
                 v,
@@ -164,7 +179,7 @@ async fn enable(
 }
 
 async fn remove(State(c): State<Control>, Path(id): Path<String>) -> AppResult<Json<Value>> {
-    c.save(move |doc, v| {
+    c.save_providers(move |doc, v| {
         v.provider(&id)?;
         edit::remove_upstream(doc, &id)
     })
@@ -178,7 +193,7 @@ async fn reorder(
     Json(input): Json<ReorderProvidersInput>,
 ) -> AppResult<Json<Value>> {
     let view = c
-        .save(move |doc, v| edit::reorder(doc, v, input))
+        .save_providers(move |doc, v| edit::reorder(doc, v, input))
         .await
         .map_err(write_error)?;
     let updated_at = view
@@ -195,16 +210,45 @@ impl View {
         &self,
         p: &Option<String>,
         c: &Option<String>,
-    ) -> Option<(&MonoizeProvider, &MonoizeChannel)> {
-        let provider = self.provider(p.as_deref()?.trim()).ok()?;
-        let id = c.as_deref()?.trim();
-        Some((provider, provider.channels.iter().find(|ch| ch.id == id)?))
+        secrets: &mut Secrets,
+    ) -> AppResult<Option<(&MonoizeProvider, MonoizeChannel)>> {
+        let (Some(p), Some(c)) = (p, c) else {
+            return Ok(None);
+        };
+        let Ok(provider) = self.provider(p.trim()) else {
+            return Ok(None);
+        };
+        let Some(mut channel) = provider
+            .channels
+            .iter()
+            .find(|ch| ch.id == c.trim())
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        secrets.resolve(&mut channel).map_err(invalid)?;
+        Ok(Some((provider, channel)))
     }
-    fn clients(&self) -> AppResult<HttpClients> {
+
+    fn prepare(
+        &self,
+        secrets: &mut Secrets,
+        url: &mut String,
+        proxy: &mut Option<Option<String>>,
+        key: &Option<String>,
+    ) -> AppResult<HttpClients> {
+        if let Some(key) = key {
+            secrets.add(key.trim());
+        }
+        *url = config::expand(std::mem::take(url), secrets).map_err(invalid)?;
+        if let Some(Some(proxy)) = proxy {
+            *proxy = config::expand(std::mem::take(proxy), secrets).map_err(invalid)?;
+        }
         if let Some(g) = &self.gateway {
             return Ok(g.http_clients.clone());
         }
-        HttpClients::new(self.proxy.as_deref()).map_err(invalid)
+        let global = config::proxy_url(self.proxy.clone(), secrets).map_err(invalid)?;
+        HttpClients::new(global.as_deref()).map_err(invalid)
     }
 }
 
@@ -214,30 +258,57 @@ async fn test(
     body: Option<Json<TestChannelRequest>>,
 ) -> AppResult<Json<Value>> {
     let view = c.view();
-    let provider = view.provider(&id).map_err(api_error)?;
+    let mut provider = view.provider(&id).map_err(api_error)?.clone();
+    let mut secrets = Secrets::default();
+    if let Some(target) = provider.channels.iter_mut().find(|ch| ch.id == channel) {
+        secrets.resolve(target).map_err(invalid)?;
+    }
     let gateway = view
         .gateway
         .as_ref()
         .ok_or_else(|| invalid("The gateway is not running.".into()))?;
     let revision = gateway.routing_config_revision.load(Ordering::Acquire);
-    probes::test_channel(gateway, provider, &channel, body, revision).await
+    secrets.reply(probes::test_channel(gateway, &provider, &channel, body, revision).await)
 }
 
 async fn fetch(
     State(c): State<Control>,
-    Json(body): Json<FetchChannelModelsRequest>,
+    Json(mut body): Json<FetchChannelModelsRequest>,
 ) -> AppResult<Json<Value>> {
     let view = c.view();
-    let channel = view
-        .stored(&body.provider_id, &body.channel_id)
-        .map(|(_, c)| c);
-    probes::fetch_channel_models(&view.clients()?, body, channel).await
+    let mut secrets = Secrets::default();
+    let clients = view.prepare(
+        &mut secrets,
+        &mut body.base_url,
+        &mut body.proxy_url,
+        &body.api_key,
+    )?;
+    let stored = view.stored(&body.provider_id, &body.channel_id, &mut secrets)?;
+    secrets.reply(
+        probes::fetch_channel_models(&clients, body, stored.as_ref().map(|(_, channel)| channel))
+            .await,
+    )
 }
 async fn probe(
     State(c): State<Control>,
-    Json(body): Json<ProbeChannelWebsocketRequest>,
+    Json(mut body): Json<ProbeChannelWebsocketRequest>,
 ) -> AppResult<Json<Value>> {
     let view = c.view();
-    let stored = view.stored(&body.provider_id, &body.channel_id);
-    probes::probe_channel_websocket(&view.clients()?, view.settings.timeout(), body, stored).await
+    let mut secrets = Secrets::default();
+    let clients = view.prepare(
+        &mut secrets,
+        &mut body.base_url,
+        &mut body.proxy_url,
+        &body.api_key,
+    )?;
+    let stored = view.stored(&body.provider_id, &body.channel_id, &mut secrets)?;
+    secrets.reply(
+        probes::probe_channel_websocket(
+            &clients,
+            view.settings.timeout(),
+            body,
+            stored.as_ref().map(|(p, c)| (*p, c)),
+        )
+        .await,
+    )
 }

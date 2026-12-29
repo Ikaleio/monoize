@@ -1,6 +1,7 @@
 use super::super::files::resolve;
 use super::{Journal, invalid};
-use monoize_control::{ClientKind, Error, ErrorCode, config_dir};
+use crate::edit::{Error, ErrorCode};
+use monoize_control::{ClientKind, config_dir};
 use std::io::{self, Write};
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;

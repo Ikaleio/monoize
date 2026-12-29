@@ -187,7 +187,7 @@ pub fn switch_active_profile(path: &Path, profile: &str) -> Result<(), String> {
     let current = edit::load(path);
     edit::save(path, &current.view, |doc, _| {
         edit::activate(doc, Some(profile));
-        Ok(())
+        Ok(edit::Expected::Other)
     })
     .map(|_| ())
     .map_err(|e| e.message)
@@ -201,13 +201,10 @@ pub(super) fn write_checked(
     path: &Path,
     source: &str,
     replace: bool,
-    check: impl FnOnce() -> Result<(), monoize_control::Error>,
-) -> Result<(), monoize_control::Error> {
+    check: impl FnOnce() -> Result<(), edit::Error>,
+) -> Result<(), edit::Error> {
     let failed = |e: std::io::Error| {
-        super::edit::error(
-            monoize_control::ErrorCode::File,
-            format!("{}: {e}", path.display()),
-        )
+        super::edit::error(edit::ErrorCode::File, format!("{}: {e}", path.display()))
     };
     let path =
         super::files::resolve(&std::path::absolute(path).map_err(failed)?).map_err(failed)?;

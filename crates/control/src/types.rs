@@ -1,26 +1,6 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Error {
-    pub code: ErrorCode,
-    /// English detail for the log and for text the controller cannot translate.
-    pub message: String,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ErrorCode {
-    /// The file changed after the controller read it.
-    ConfigConflict,
-    ProviderConflict,
-    Invalid,
-    NotFound,
-    AlreadyExists,
-    /// A file could not be read or written.
-    File,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Service {
     pub version: String,
     /// Identifies the file content this state was read from.
@@ -96,32 +76,9 @@ pub enum ClientConnection {
     },
 }
 
-/// Change the TCP bind address.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Listen {
-    pub listen: String,
-}
-
 /// A null name returns to the top-level configuration.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SelectProfile {
     pub name: Option<String>,
-}
-
-/// Ordered selection of configured providers.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SaveProfile {
-    pub name: String,
-    pub providers: Vec<String>,
-}
-
-/// Models written into the selected client's own settings.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ConnectClient {
-    pub model: String,
-    pub small_model: Option<String>,
 }

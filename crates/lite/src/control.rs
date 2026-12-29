@@ -100,7 +100,12 @@ impl Listener {
     }
 }
 
-pub(super) async fn serve(listener: Listener, control: Control) {
+pub(super) async fn serve(listener: Listener, mut control: Control) {
+    // The installer must see the first real load, not the placeholder used
+    // to create the watch channel before the gateway runtime starts.
+    if control.state.changed().await.is_err() {
+        return;
+    }
     let calls = control.calls.clone();
     let router = Router::new().nest("/api/dashboard", super::api::routes().with_state(control));
     let slots = Arc::new(Semaphore::new(64));

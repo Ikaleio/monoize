@@ -221,13 +221,9 @@ impl LiteChannelConfig {
             .unwrap_or_else(|| format!("{provider}:{}", index + 1));
         let name = self.name.unwrap_or_else(|| id.clone());
         let provider_type = protocol(self.protocol.as_deref().unwrap_or("responses"))?;
-        let base_url = expand_env(self.base_url.ok_or("missing base_url")?)?;
-        let url = reqwest::Url::parse(&base_url).map_err(|e| format!("invalid base_url: {e}"))?;
-        if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
-            return Err("base_url must be an absolute http(s) URL".into());
-        }
+        let base_url = self.base_url.ok_or("missing base_url")?;
         let forward_client_key = self.forward_client_key.unwrap_or(false);
-        let api_key = credential(self.api_key, self.api_key_env)?;
+        let api_key = credential_text(self.api_key, self.api_key_env)?;
         if forward_client_key && api_key.is_some() {
             return Err("forward_client_key cannot be combined with api_key or api_key_env".into());
         }
@@ -235,13 +231,7 @@ impl LiteChannelConfig {
         if weight < 0 {
             return Err("weight must not be negative".into());
         }
-        let mut extra_headers = self.extra_headers;
-        if let Some(headers) = &mut extra_headers {
-            for value in headers.values_mut() {
-                *value = expand_env(std::mem::take(value))?;
-            }
-            validate_channel_extra_headers(&name, headers)?;
-        }
+        let extra_headers = self.extra_headers;
         let model_overrides = self.model_overrides.unwrap_or_default();
         validate_channel_policies(index, provider_type, self.responses, &model_overrides)
             .map_err(|(field, message)| format!("{field}: {message}"))?;
@@ -276,7 +266,7 @@ impl LiteChannelConfig {
             weight,
             enabled: self.enabled.unwrap_or(true),
             forward_client_key,
-            proxy_url: proxy_url(self.proxy_url)?,
+            proxy_url: self.proxy_url.filter(|u| !u.trim().is_empty()),
             ip_version: self.ip_version,
             extra_headers,
             responses: self.responses,

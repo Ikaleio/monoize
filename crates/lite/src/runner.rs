@@ -139,6 +139,23 @@ impl Gateway {
         self.lite
             .capabilities
             .replace(next.capability_rules.clone(), next.model_aliases.clone());
+        let unchanged: std::collections::HashSet<&str> = next
+            .providers
+            .iter()
+            .filter(|p| p.enabled)
+            .flat_map(|p| {
+                let previous = old.providers.iter().find(|v| v.id == p.id);
+                p.channels
+                    .iter()
+                    .filter(move |c| c.enabled && previous.is_some_and(|v| v.channels.contains(c)))
+                    .map(|c| c.id.as_str())
+            })
+            .collect();
+        state
+            .channel_affinity
+            .lock()
+            .unwrap()
+            .retain(|_, binding| unchanged.contains(binding.channel_id.as_ref()));
         {
             let mut health = state.channel_health.lock().unwrap();
             state.routing_config_revision.fetch_add(1, Ordering::AcqRel);

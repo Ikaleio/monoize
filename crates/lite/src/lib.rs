@@ -15,6 +15,7 @@ mod profiles;
 mod recovery;
 mod reload;
 mod runner;
+mod secrets;
 mod service;
 pub mod term;
 
@@ -178,8 +179,7 @@ impl RequestRecord for LiteRecord {
         outcome: Outcome<'_>,
     ) {
         if let Some(history) = &self.0.history {
-            history.finish(auth, context, &outcome, &self.0.snapshot());
-            self.1 = None;
+            history.finish(auth, context, &outcome, &self.0.snapshot(), self.1.take());
         }
         let (attempt, error) = match outcome {
             Outcome::Success(attempt, success) => {

@@ -18,7 +18,7 @@ pub enum TransformScope {
     ApiKey,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TransformRuleConfig {
     pub transform: String,
     #[serde(default = "default_enabled")]

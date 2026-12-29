@@ -2,7 +2,11 @@ mod claude;
 mod codex;
 mod files;
 
-use monoize_control::{ClientConnection, ClientKind, ClientState, Error, ErrorCode};
+use crate::{
+    edit::{Error, ErrorCode},
+    files::{body, formatted},
+};
+use monoize_control::{ClientConnection, ClientKind, ClientState};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -38,27 +42,6 @@ fn invalid(message: &str) -> Error {
         code: ErrorCode::Invalid,
         message: message.into(),
     }
-}
-
-// Normalize before parsing so that restoring CRLF never doubles a carriage return
-// inside a multiline TOML value. The journal always holds the untouched bytes.
-fn body(source: &str) -> Cow<'_, str> {
-    let text = source.strip_prefix('\u{feff}').unwrap_or(source);
-    if text.contains("\r\n") {
-        text.replace("\r\n", "\n").into()
-    } else {
-        text.into()
-    }
-}
-
-fn formatted(source: &str, mut text: String) -> String {
-    if source.contains("\r\n") {
-        text = text.replace('\n', "\r\n");
-    }
-    if source.starts_with('\u{feff}') {
-        text.insert(0, '\u{feff}');
-    }
-    text
 }
 
 fn journal() -> Result<Journal, Error> {

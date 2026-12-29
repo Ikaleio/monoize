@@ -2,12 +2,13 @@ mod upstreams;
 use super::auth::{CompiledLiteInbound, LiteInboundConfig};
 use super::cli::LiteRunArgs;
 use super::profiles::{LitePolicy, LiteProfileConfig};
+use crate::secrets::Secrets;
 use jiff::Timestamp;
 use monoize_core::egress::IpVersion;
 use monoize_core::monoize_routing::{
     ChannelModelOverride, DisconnectMode, Forwarding, MonoizeChannel, MonoizeModelEntry,
     MonoizeProvider, MonoizeProviderType, MonoizeRuntimeConfig, ResponsesOptions,
-    validate_channel_extra_headers, validate_channel_policies, validate_forwarding,
+    validate_channel_policies, validate_forwarding,
 };
 use monoize_core::runtime_settings::Options;
 use monoize_core::ssrf::SsrfPolicy;
@@ -20,8 +21,8 @@ use std::collections::{BTreeMap, HashSet};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use upstreams::LiteChannelConfig;
+pub(super) use upstreams::exact_models;
 pub(super) use upstreams::{LiteUpstreamConfig, compile_providers, ordered_pairs};
-pub(super) use upstreams::{exact_models, protocol};
 
 pub struct CompiledLiteSnapshot {
     pub listen: String,
@@ -37,6 +38,7 @@ pub struct CompiledLiteSnapshot {
     pub capability_rules: Vec<ModelCapabilityRule>,
     pub model_aliases: Vec<ModelAliasRule>,
     pub inbound: CompiledLiteInbound,
+    pub(crate) secrets: Secrets,
 }
 
 #[derive(Default, Deserialize)]
@@ -81,7 +83,7 @@ pub(super) struct LiteConfig {
     image_transform_max_pixels: Option<usize>,
     cache_dir: Option<PathBuf>,
     watch: Option<bool>,
-    proxy_url: Option<String>,
+    pub(crate) proxy_url: Option<String>,
     request_timeout_ms: Option<u64>,
     stream_idle_timeout_ms: Option<u64>,
     metrics_path: Option<String>,
@@ -277,7 +279,15 @@ impl LiteConfig {
                 self.policy.advertise_models.as_deref().unwrap_or_default(),
             )
         });
-        let providers = compile_providers(self.upstreams)?;
+        let mut providers = compile_providers(self.upstreams)?;
+        let mut secrets = Secrets::default();
+        for provider in &mut providers {
+            for channel in &mut provider.channels {
+                secrets
+                    .resolve(channel)
+                    .map_err(|e| format!("upstream '{}': {e}", provider.id))?;
+            }
+        }
         let inbound = self.inbound.compile(address.ip(), &providers)?;
         let metrics_path = self.metrics_path.unwrap_or_else(|| "/metrics".into());
         monoize_core::runtime_settings::validate_metrics_path(&metrics_path)?;
@@ -307,7 +317,11 @@ impl LiteConfig {
             codex_model_ids,
             ..Default::default()
         };
-        let proxy_url = proxy_url(self.proxy_url)?;
+        let proxy_url = proxy_url(self.proxy_url, &mut secrets)?;
+        for secret in &inbound.secrets {
+            secrets.add(secret);
+        }
+        secrets.finish();
         let model_list = super::ModelListUpstream::compile(
             &providers,
             &runtime_config,
@@ -328,6 +342,7 @@ impl LiteConfig {
             capability_rules: policy.capability_rules.unwrap_or_default(),
             model_aliases: policy.model_aliases.unwrap_or_default(),
             inbound,
+            secrets,
         })
     }
 }
@@ -336,10 +351,15 @@ pub(super) const DEFAULT_REQUEST_MS: u64 = 300_000;
 pub(super) const DEFAULT_IDLE_MS: u64 = 120_000;
 pub(super) const DEFAULT_LISTEN: &str = "127.0.0.1:40550";
 
-fn variable(name: &str, fallback: Option<&str>) -> Result<String, String> {
+fn validate_variable(name: &str) -> Result<(), String> {
     if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
         return Err("invalid environment variable name".into());
     }
+    Ok(())
+}
+
+fn variable(name: &str, fallback: Option<&str>) -> Result<String, String> {
+    validate_variable(name)?;
     match std::env::var(name) {
         Ok(value) if !value.is_empty() || fallback.is_none() => Ok(value),
         Ok(_) | Err(std::env::VarError::NotPresent) => fallback
@@ -350,6 +370,10 @@ fn variable(name: &str, fallback: Option<&str>) -> Result<String, String> {
 }
 
 pub(super) fn expand_env(value: String) -> Result<String, String> {
+    expand(value, &mut Secrets::default())
+}
+
+pub(super) fn expand(value: String, secrets: &mut Secrets) -> Result<String, String> {
     if !value.contains("${") {
         return Ok(value);
     }
@@ -363,7 +387,9 @@ pub(super) fn expand_env(value: String) -> Result<String, String> {
         let (name, fallback) = expr
             .split_once(":-")
             .map_or((expr, None), |(k, v)| (k, Some(v)));
-        result.push_str(&variable(name, fallback)?);
+        let part = variable(name, fallback)?;
+        secrets.add(&part);
+        result.push_str(&part);
         rest = suffix;
     }
     result.push_str(rest);
@@ -374,18 +400,28 @@ pub(super) fn credential(
     key: Option<String>,
     env: Option<String>,
 ) -> Result<Option<String>, String> {
+    credential_text(key, env)?.map(expand_env).transpose()
+}
+
+// Keep the reference in the editor. Only forwarding and explicit probes resolve it.
+fn credential_text(key: Option<String>, env: Option<String>) -> Result<Option<String>, String> {
     match (key, env) {
         (Some(_), Some(_)) => Err("choose either an inline key or its _env field".into()),
-        (Some(value), None) => expand_env(value).map(Some),
-        (None, Some(name)) if name.contains("${") => expand_env(name).map(Some),
-        (None, Some(name)) => variable(&name, None).map(Some),
-        (None, None) => Ok(None),
+        (key, None) => Ok(key),
+        (None, Some(name)) if name.contains("${") => Ok(Some(name)),
+        (None, Some(name)) => {
+            validate_variable(&name)?;
+            Ok(Some(format!("${{{name}}}")))
+        }
     }
 }
 
-fn proxy_url(raw: Option<String>) -> Result<Option<String>, String> {
+pub(super) fn proxy_url(
+    raw: Option<String>,
+    secrets: &mut Secrets,
+) -> Result<Option<String>, String> {
     let proxy = raw
-        .map(expand_env)
+        .map(|url| expand(url, secrets))
         .transpose()?
         .filter(|url| !url.is_empty());
     if let Some(url) = &proxy {

@@ -1,11 +1,12 @@
 use super::{array_items, invalid, settings::Settings, string_field};
+use crate::edit::Error;
 use crate::{
     CompiledLiteSnapshot,
     config::{DEFAULT_LISTEN, LiteConfig, compile_providers},
     listener::Access,
 };
 use jiff::{SignedDuration, Timestamp};
-use monoize_control::{Error, Health, Profile, Service};
+use monoize_control::{Health, Profile, Service};
 use monoize_core::monoize_routing::MonoizeProvider;
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, path::Path, sync::Arc};
@@ -106,16 +107,13 @@ fn keep_anonymous_ids(
         if now[i].is_none() {
             continue;
         }
-        let slot = slots[i].unwrap_or_else(|| {
-            if !used[i] {
-                i
-            } else {
-                old.iter()
-                    .enumerate()
-                    .position(|(j, h)| h.is_some() && !used[j])
-                    .unwrap()
-            }
-        });
+        let Some(slot) = slots[i].or_else(|| (!used[i]).then_some(i)).or_else(|| {
+            old.iter()
+                .enumerate()
+                .position(|(j, h)| h.is_some() && !used[j])
+        }) else {
+            return;
+        };
         used[slot] = true;
         let id = &previous.channels[slot].id;
         if channel.name == channel.id {
@@ -207,23 +205,32 @@ impl Prepared {
                 }
             }
         }
-        view.proxy.clone_from(&snapshot.proxy_url);
         view.settings = Settings::new(&snapshot.runtime_config, allowlist);
-        view.providers = snapshot.providers.clone();
+        self.snapshot = Some(snapshot);
+        // Only the selected routes need a usable environment. Project the
+        // literal input for editing, including unselected providers.
+        let mut raw = LiteConfig::parse(source).map_err(invalid)?;
+        view.proxy = raw.proxy_url.take();
         if let Some(active) = profile {
-            let root = LiteConfig::parse(source).map_err(invalid)?;
-            view.settings.global(&root);
-            if active.get("use_upstreams").is_some() {
-                let mut all = root.upstreams;
-                all.retain(|u| !view.providers.iter().any(|p| p.id == u.id));
-                let first = view.providers.len() as i32;
-                for mut p in compile_providers(all).map_err(invalid)? {
-                    p.priority += first;
-                    view.providers.push(p);
-                }
+            view.settings.global(&raw);
+            if active.get("upstreams").is_some() {
+                raw.apply_profile().map_err(invalid)?;
+            } else if let Some(ids) = active.get("use_upstreams").and_then(Item::as_array) {
+                let order: HashMap<_, _> = ids
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .enumerate()
+                    .map(|(i, id)| (id, i))
+                    .collect();
+                raw.upstreams
+                    .sort_by_key(|u| order.get(u.id.as_str()).copied().unwrap_or(usize::MAX));
             }
         }
-        self.snapshot = Some(snapshot);
+        view.providers = compile_providers(raw.upstreams).map_err(invalid)?;
+        // The dialog edits exact and wildcard names in one map.
+        for channel in view.providers.iter_mut().flat_map(|p| &mut p.channels) {
+            channel.models.extend(channel.wildcard_models.drain(..));
+        }
         Ok(())
     }
 }

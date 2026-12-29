@@ -47,7 +47,7 @@ impl History {
                 continue;
             };
             let ms = timestamps::parse(&row.created_at).unwrap().as_millisecond();
-            if !(now - LIVE_USAGE_WINDOW_SECONDS * 1000..now).contains(&ms) {
+            if !(now - LIVE_USAGE_WINDOW_SECONDS * 1000..=now).contains(&ms) {
                 continue;
             }
             let rate = result.entry(id.clone()).or_default();
@@ -66,15 +66,15 @@ impl History {
         context: RequestLogContext<'_>,
         attempt: Option<&MonoizeAttempt>,
     ) -> Option<String> {
-        let id = context.request_id?;
-        let row = Arc::new(base(auth, context, attempt));
+        let id = uuid::Uuid::new_v4().to_string();
+        let row = Arc::new(base(id.clone(), auth, context, attempt));
         let mut rows = self.rows.lock().unwrap();
         if rows.pending.len() >= LIMIT {
             return None;
         }
-        rows.pending.insert(id.into(), row.clone());
+        rows.pending.insert(id.clone(), row.clone());
         let _ = self.events.send(row);
-        Some(id.into())
+        Some(id)
     }
 
     pub(super) fn cancel(&self, id: &str) {
@@ -99,6 +99,7 @@ impl History {
         context: RequestLogContext<'_>,
         outcome: &Outcome<'_>,
         snapshot: &CompiledLiteSnapshot,
+        pending: Option<String>,
     ) {
         let (attempt, usage, ttfb, ttft, tried, error) = match outcome {
             Outcome::Success(a, s) => (
@@ -121,7 +122,12 @@ impl History {
                 Some(LoggedError::from(s.error)),
             ),
         };
-        let mut row = base(auth, context, attempt);
+        let mut row = base(
+            pending.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+            auth,
+            context,
+            attempt,
+        );
         row.timing = RequestLogTiming::new(
             Some(context.started_at.elapsed().as_millis() as i64),
             ttfb.map(|n| n as i64),
@@ -175,16 +181,13 @@ fn bounded(value: &str) -> String {
 }
 
 fn base(
+    id: String,
     auth: &AuthResult,
     context: RequestLogContext<'_>,
     attempt: Option<&MonoizeAttempt>,
 ) -> RequestLogRow {
-    let id = context
-        .request_id
-        .map(str::to_owned)
-        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let mut row = RequestLogRow {
-        request_id: Some(id.clone()),
+        request_id: Some(context.request_id.unwrap_or(&id).to_owned()),
         id,
         created_at: timestamps::rfc3339(Timestamp::now() - context.started_at.elapsed()),
         model: bounded(context.model),
@@ -232,30 +235,8 @@ fn apply_usage(row: &mut RequestLogRow, usage: &Usage) {
 }
 
 fn redact(row: &mut RequestLogRow, snapshot: &CompiledLiteSnapshot, passthrough: Option<&str>) {
-    // Upstreams sometimes echo their credentials in errors, usage or model names.
-    let outgoing = snapshot
-        .providers
-        .iter()
-        .flat_map(|p| &p.channels)
-        .flat_map(|c| {
-            std::iter::once(&c.api_key).chain(c.extra_headers.iter().flat_map(|h| h.values()))
-        });
-    let mut keys: Vec<_> = snapshot
-        .inbound
-        .secrets
-        .iter()
-        .chain(outgoing)
-        .map(String::as_str)
-        .chain(passthrough)
-        .filter(|k| !k.is_empty())
-        .collect();
-    keys.sort_unstable_by_key(|k| std::cmp::Reverse(k.len()));
     let sanitize = |s: &mut String| {
-        for key in &keys {
-            if s.contains(*key) {
-                *s = s.replace(*key, "***");
-            }
-        }
+        snapshot.secrets.redact(s, passthrough);
         if s.len() > 2048 {
             *s = monoize_core::error_sanitize::truncate_error_detail(s);
         }
@@ -285,8 +266,8 @@ fn redact(row: &mut RequestLogRow, snapshot: &CompiledLiteSnapshot, passthrough:
         .and_then(|v| v.get_mut("raw_usage_extra"))
         && extra.as_object().is_some_and(|m| !m.is_empty())
     {
-        let text = extra.to_string();
-        if text.len() > 8192 || keys.iter().any(|k| text.contains(*k)) {
+        snapshot.secrets.scrub(extra, passthrough);
+        if extra.to_string().len() > 8192 {
             *extra = serde_json::json!({});
         }
     }

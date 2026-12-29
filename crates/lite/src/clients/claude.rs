@@ -1,5 +1,6 @@
 use super::{Gateway, body, formatted, invalid};
-use monoize_control::{ClientConnection, Error};
+use crate::edit::Error;
+use monoize_control::ClientConnection;
 use serde::Serialize;
 use serde_json::{Map, Serializer, Value, json, ser::PrettyFormatter};
 

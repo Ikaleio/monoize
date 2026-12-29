@@ -386,7 +386,7 @@ pub struct Forwarding {
     pub fallback: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MonoizeProvider {
     pub id: String,
     pub name: String,

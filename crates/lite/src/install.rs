@@ -92,17 +92,17 @@ pub(super) fn install(config: &Path, standalone: bool) -> Result<(), String> {
                 );
                 return show(&state);
             }
-            Ok(state) if state.config_path == config && Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(100))
-            }
-            Ok(state) => {
+            Ok(state) if Instant::now() >= deadline => {
                 return Err(format!(
-                    "A different Lite service is running with {}.",
+                    "Timed out waiting for Lite {} with {}. Lite {} is still serving {}.",
+                    env!("CARGO_PKG_VERSION"),
+                    config.display(),
+                    state.version,
                     state.config_path.display()
                 ));
             }
             Err(error) if Instant::now() >= deadline => return Err(error),
-            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+            _ => std::thread::sleep(Duration::from_millis(100)),
         }
     }
 }
@@ -202,7 +202,14 @@ mod platform {
     fn bootout(domain: &str) -> Result<(), String> {
         let target = format!("{domain}/{LABEL}");
         if command("/bin/launchctl", &["print", &target]).is_ok() {
-            command("/bin/launchctl", &["bootout", "--wait", &target])?;
+            command("/bin/launchctl", &["bootout", &target])?;
+            let deadline = Instant::now() + Duration::from_secs(35);
+            while command("/bin/launchctl", &["print", &target]).is_ok() {
+                if Instant::now() >= deadline {
+                    return Err(format!("Timed out waiting for launchd to unload {target}."));
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
         }
         Ok(())
     }

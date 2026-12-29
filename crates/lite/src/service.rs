@@ -5,7 +5,8 @@ use super::{
     listener::{Listeners, Serve},
     reload::{Trigger, Watcher},
 };
-use monoize_control::{ClientConnection, Error, ErrorCode};
+use crate::edit::{Error, ErrorCode};
+use monoize_control::ClientConnection;
 use monoize_core::resources::Workers;
 use std::{
     path::{Path, PathBuf},
@@ -14,7 +15,7 @@ use std::{
 use tokio::sync::{mpsc, oneshot, watch};
 use toml_edit::DocumentMut;
 
-type Change = Box<dyn FnOnce(&mut DocumentMut, &View) -> Result<(), Error> + Send>;
+type Change = Box<dyn FnOnce(&mut DocumentMut, &View) -> Result<edit::Expected, Error> + Send>;
 
 pub(super) enum Call {
     Edit(Change, oneshot::Sender<Result<Arc<View>, Error>>),
@@ -35,6 +36,13 @@ impl Control {
     pub async fn save(
         &self,
         change: impl FnOnce(&mut DocumentMut, &View) -> Result<(), Error> + Send + 'static,
+    ) -> Result<Arc<View>, Error> {
+        self.save_providers(move |doc, v| change(doc, v).map(|()| edit::Expected::Other))
+            .await
+    }
+    pub async fn save_providers(
+        &self,
+        change: impl FnOnce(&mut DocumentMut, &View) -> Result<edit::Expected, Error> + Send + 'static,
     ) -> Result<Arc<View>, Error> {
         let (tx, rx) = oneshot::channel();
         let offline = || edit::invalid("Lite is stopping.");
@@ -187,11 +195,12 @@ impl Manager<'_> {
 
     async fn reload(&mut self, trigger: Trigger) {
         let path = self.path.clone();
-        let next = blocking(move || edit::load(&path)).await;
+        let mut next = blocking(move || edit::load(&path)).await;
         if trigger == Trigger::Forced
             || next.view.service.revision != self.updates.borrow().service.revision
             || next.snapshot.is_none()
         {
+            next.view.versions(&self.current());
             self.apply(next).await;
         }
     }
@@ -199,7 +208,7 @@ impl Manager<'_> {
     async fn apply(&mut self, next: Prepared) {
         let previous = self.current();
         let mut view = next.view;
-        view.versions(&previous);
+
         let state = &mut view.service;
         let mut applied = false;
         if let Some(mut snapshot) = next.snapshot {

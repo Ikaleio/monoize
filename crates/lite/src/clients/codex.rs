@@ -1,5 +1,6 @@
 use super::{Gateway, body, formatted, invalid};
-use monoize_control::{ClientConnection, Error};
+use crate::edit::Error;
+use monoize_control::ClientConnection;
 use toml_edit::{DocumentMut, InlineTable, Item, Table, Value, value};
 
 const PROVIDER: &str = "model_provider";

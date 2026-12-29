@@ -118,13 +118,16 @@ fn matches(query: &RequestLogsQuery) -> impl Fn(&RequestLogRow) -> bool + '_ {
                 .flatten()
                 .any(|s| contains(s, term))
             })
-            && exact
-                .request_id
-                .as_deref()
-                .is_none_or(|id| id == row.id || id.strip_prefix("req_") == Some(row.id.as_str()))
+            && exact.request_id.as_deref().is_none_or(|id| {
+                row.request_id.as_deref().is_some_and(|request| {
+                    id == request || id.strip_prefix("req_") == Some(request)
+                })
+            })
             && session.as_ref().is_none_or(|s| row.session_ids.contains(s))
             && trace.as_ref().is_none_or(|s| {
-                s == &row.id || row.request_id == exact.trace_id || row.session_ids.contains(s)
+                row.request_id.as_ref() == Some(s)
+                    || row.request_id == exact.trace_id
+                    || row.session_ids.contains(s)
             })
             && usage
                 .iter()

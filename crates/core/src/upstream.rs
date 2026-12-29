@@ -103,7 +103,8 @@ pub(crate) fn client_header_parts(input: &str) -> Option<(&str, Option<&str>, &s
     None
 }
 
-pub(crate) fn is_auth_header(name: &str) -> bool {
+/// True for headers carrying upstream credentials.
+pub fn is_auth_header(name: &str) -> bool {
     [
         "authorization",
         "x-api-key",

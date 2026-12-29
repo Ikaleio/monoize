@@ -1,12 +1,31 @@
 mod channels;
 mod providers;
+mod requested;
 mod settings;
 mod view;
-pub(super) use providers::{conflict, create, enable, remove_upstream, reorder, update};
+pub(super) use providers::{Expected, conflict, create, enable, remove_upstream, reorder, update};
 pub(super) use settings::SettingsPatch;
 
 use super::config::toml_error;
-use monoize_control::{Error, ErrorCode};
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Error {
+    pub code: ErrorCode,
+    /// English detail for the log and for text the controller cannot translate.
+    pub message: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ErrorCode {
+    /// The file changed after the controller read it.
+    ConfigConflict,
+    ProviderConflict,
+    Invalid,
+    NotFound,
+    AlreadyExists,
+    /// A file could not be read or written.
+    File,
+}
+
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::Path;
@@ -23,6 +42,10 @@ pub(super) fn error(code: ErrorCode, message: impl Into<String>) -> Error {
 
 pub(super) fn invalid(message: impl Into<String>) -> Error {
     error(ErrorCode::Invalid, message)
+}
+
+fn shape() -> Error {
+    invalid("Check the tables and arrays in the Lite configuration.")
 }
 
 fn missing(kind: &str, name: &str) -> Error {
@@ -69,27 +92,25 @@ pub(super) fn load(path: &Path) -> Prepared {
 pub(super) fn save(
     path: &Path,
     current: &View,
-    change: impl FnOnce(&mut DocumentMut, &View) -> Result<(), Error>,
+    change: impl FnOnce(&mut DocumentMut, &View) -> Result<Expected, Error>,
 ) -> Result<Prepared, Error> {
     let source = read(path)?;
     if current.service.revision != view::revision(source.as_deref()) {
         return Err(stale());
     }
     let original = source.as_deref().unwrap_or_default();
-    let mut doc = document(original)?.into_mut();
-    change(&mut doc, current)?;
+    let normalized = crate::files::body(original);
+    let mut doc = document(&normalized)?.into_mut();
+    let expected = change(&mut doc, current)?;
     let mut updated = doc.to_string();
-    if original.starts_with('\u{feff}') {
-        updated.insert(0, '\u{feff}');
-    }
     if !original.is_empty() && !original.ends_with('\n') {
         updated = updated.trim_end_matches('\n').to_owned();
     }
-    if original.contains("\r\n") {
-        updated = updated.replace('\n', "\r\n");
-    }
+    let updated = crate::files::formatted(original, updated);
     let mut result = Prepared::new(path, Some(&updated));
     result.compile(&updated)?;
+    result.view.versions(current);
+    expected.verify(current, &mut result.view)?;
     if updated == original {
         return Ok(result);
     }
@@ -250,7 +271,9 @@ pub(super) fn save_profile(
             )));
         }
         if old != name {
-            let profile = profiles.remove(old).unwrap();
+            let profile = profiles
+                .remove(old)
+                .ok_or_else(|| missing("Profile", old))?;
             profiles.insert(name, profile);
         }
     } else {
@@ -263,7 +286,10 @@ pub(super) fn save_profile(
             },
         );
     }
-    let profile = profiles.get_mut(name).unwrap().as_table_like_mut().unwrap();
+    let profile = profiles
+        .get_mut(name)
+        .and_then(Item::as_table_like_mut)
+        .ok_or_else(|| invalid("Profile must be a table."))?;
     update_list(profile, "use_upstreams", ids.iter().map(String::as_str));
     if active {
         activate(doc, Some(name));
@@ -349,6 +375,23 @@ fn commented_mapping(list: &Array) -> Option<Table> {
     Some(map)
 }
 
+fn sparse<T: serde::Serialize + PartialEq>(
+    table: &mut dyn TableLike,
+    key: &str,
+    next: &T,
+    old: Option<&T>,
+    default: &T,
+) -> Result<(), Error> {
+    if old == Some(next) {
+        return Ok(());
+    }
+    if next == default {
+        table.remove(key);
+        return Ok(());
+    }
+    field(table, key, next, old)
+}
+
 // Compare against the typed value, not its spelling in the file. This preserves
 // e.g. environment references, protocol aliases and glob redirect tables.
 fn field<T: serde::Serialize + ?Sized>(
@@ -369,10 +412,25 @@ fn field<T: serde::Serialize + ?Sized>(
         table.remove(key);
         return Ok(());
     }
-    let mut value = toml::Value::try_from(value)
-        .map_err(|_| invalid(format!("{key} cannot be represented in TOML")))?;
+    let mut value = if key == "transforms" {
+        // TOML represents an absent transform config by omitting the field,
+        // whereas the console serializes it as a JSON null.
+        let mut rules = json.clone();
+        if let Some(values) = rules.as_array_mut() {
+            for rule in values
+                .iter_mut()
+                .filter_map(serde_json::Value::as_object_mut)
+            {
+                rule.retain(|_, v| !v.is_null());
+            }
+        }
+        toml::Value::try_from(rules)
+    } else {
+        toml::Value::try_from(value)
+    }
+    .map_err(|_| invalid(format!("{key} cannot be represented in TOML")))?;
     compact(key, &mut value, table.get(key));
-    write_value(table, key, value, before.as_ref());
+    write_value(table, key, value, before.as_ref(), Some(&json));
     Ok(())
 }
 
@@ -393,12 +451,12 @@ fn compact(key: &str, value: &mut toml::Value, existing: Option<&Item>) {
         return;
     };
     let defaults = match key {
-        "responses" => Some(toml::Value::try_from(ResponsesOptions::default()).unwrap()),
+        "responses" => toml::Value::try_from(ResponsesOptions::default()).ok(),
         "compress_input" | "compress_output" => {
-            Some(toml::Value::try_from(ImageCompressConfig::default()).unwrap())
+            toml::Value::try_from(ImageCompressConfig::default()).ok()
         }
         "resolve_input_urls" | "resolve_output_urls" => {
-            Some(toml::Value::try_from(UrlResolveConfig::default()).unwrap())
+            toml::Value::try_from(UrlResolveConfig::default()).ok()
         }
         "transforms"
         | "model_overrides"
@@ -444,7 +502,11 @@ fn write_value(
     key: &str,
     value: toml::Value,
     previous: Option<&serde_json::Value>,
+    current: Option<&serde_json::Value>,
 ) {
+    if previous.is_some() && previous == current && table.contains_key(key) {
+        return;
+    }
     if let toml::Value::Table(values) = &value
         && let Some(old) = table.get_mut(key).and_then(Item::as_table_like_mut)
     {
@@ -459,7 +521,13 @@ fn write_value(
             old.remove(&key);
         }
         for (k, v) in values {
-            write_value(old, k, v.clone(), previous.and_then(|p| p.get(k)));
+            write_value(
+                old,
+                k,
+                v.clone(),
+                previous.and_then(|p| p.get(k)),
+                current.and_then(|p| p.get(k)),
+            );
         }
         return;
     }
@@ -474,24 +542,78 @@ fn write_value(
         && !list.is_empty()
         && let Some(array) = table.get_mut(key).and_then(Item::as_array_of_tables_mut)
     {
-        while array.len() > list.len() {
-            array.remove(array.len() - 1);
-        }
-        for (i, t) in list.iter().enumerate() {
-            if array.len() == i {
-                array.push(Table::new());
-            }
-            let old = array.get_mut(i).unwrap();
-            let t = t.as_table().unwrap();
-            let prior = previous.and_then(|p| p.get(i));
-            old.retain(|k, _| t.contains_key(k) || !prior.is_some_and(|v| v.get(k).is_some()));
-            for (k, v) in t {
-                write_value(old, k, v.clone(), prior.and_then(|p| p.get(k)));
-            }
-        }
+        update_tables(
+            array,
+            list,
+            previous
+                .and_then(|v| v.as_array())
+                .map(Vec::as_slice)
+                .unwrap_or_default(),
+            current
+                .and_then(|v| v.as_array())
+                .map(Vec::as_slice)
+                .unwrap_or_default(),
+        );
         return;
     }
     set_field(table, key, inline(value));
+}
+
+fn update_tables(
+    array: &mut toml_edit::ArrayOfTables,
+    values: &[toml::Value],
+    before: &[serde_json::Value],
+    after: &[serde_json::Value],
+) {
+    let mut old: Vec<_> = std::mem::take(array).into_iter().map(Some).collect();
+    let position = old
+        .first()
+        .and_then(Option::as_ref)
+        .and_then(Table::position);
+    // First reserve exact matches, including duplicates. Only then reuse a
+    // remaining table for an edited rule. Its comments travel with the rule.
+    let mut used = vec![false; old.len()];
+    let mut matches = Vec::with_capacity(after.len());
+    for value in after {
+        let matched = before
+            .iter()
+            .zip(&used)
+            .position(|(v, taken)| !taken && v == value);
+        if let Some(index) = matched {
+            used[index] = true;
+        }
+        matches.push(matched);
+    }
+    let mut free = used
+        .iter()
+        .enumerate()
+        .filter_map(|(i, taken)| (!taken).then_some(i));
+    for (i, value) in values.iter().enumerate() {
+        let index = matches.get(i).copied().flatten().or_else(|| free.next());
+        let mut row = index
+            .and_then(|j| old.get_mut(j))
+            .and_then(Option::take)
+            .unwrap_or_default();
+        let previous = index.and_then(|j| before.get(j));
+        if let Some(table) = value.as_table() {
+            row.retain(|k, _| {
+                table.contains_key(k) || !previous.is_some_and(|p| p.get(k).is_some())
+            });
+            for (k, v) in table {
+                write_value(
+                    &mut row,
+                    k,
+                    v.clone(),
+                    previous.and_then(|p| p.get(k)),
+                    after.get(i).and_then(|p| p.get(k)),
+                );
+            }
+        }
+        if let Some(position) = position {
+            move_table(&mut row, position);
+        }
+        array.push(row);
+    }
 }
 
 fn move_table(table: &mut Table, position: isize) {

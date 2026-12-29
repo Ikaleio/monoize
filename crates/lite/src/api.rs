@@ -5,6 +5,7 @@ use super::{
     edit::{self, View},
     service::{Control, blocking},
 };
+use crate::edit::{Error, ErrorCode};
 use axum::{
     Extension, Json, Router,
     extract::{Path, Query, Request, State},
@@ -16,14 +17,34 @@ use axum::{
     routing::{get, post, put},
 };
 use futures_util::{StreamExt, stream};
-use monoize_control::{
-    ClientKind, ClientState, ConnectClient, Error, ErrorCode, Listen, Profile, SaveProfile,
-    SelectProfile, Service,
-};
+use monoize_control::{ClientKind, ClientState, Profile, SelectProfile, Service};
 use monoize_core::error::{AppError, AppResult};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{convert::Infallible, sync::Arc, time::Duration};
+
+/// Change the TCP bind address.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Listen {
+    listen: String,
+}
+
+/// Ordered selection of configured providers.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SaveProfile {
+    name: String,
+    providers: Vec<String>,
+}
+
+/// Models written into the selected client's own settings.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConnectClient {
+    model: String,
+    small_model: Option<String>,
+}
 
 pub(super) fn routes() -> Router<Control> {
     Router::new()
@@ -60,6 +81,15 @@ async fn json_errors(request: Request, next: axum::middleware::Next) -> Response
     if request.method() == Method::HEAD {
         return not_found().await;
     }
+    let lite = matches!(
+        request
+            .uri()
+            .path()
+            .trim_start_matches('/')
+            .split('/')
+            .next(),
+        Some("service" | "clients" | "profiles")
+    );
     let response = next.run(request).await;
     if response.status().is_client_error()
         && response
@@ -69,7 +99,7 @@ async fn json_errors(request: Request, next: axum::middleware::Next) -> Response
     {
         return AppError::new(
             response.status(),
-            "invalid_request",
+            if lite { "invalid" } else { "invalid_request" },
             "Invalid dashboard request",
         )
         .into_response();

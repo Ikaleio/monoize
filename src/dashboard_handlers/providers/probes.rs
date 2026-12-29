@@ -21,14 +21,6 @@ pub async fn fetch_channel_models(
 ) -> AppResult<impl IntoResponse> {
     require_admin(&headers, &state).await?;
 
-    let base_url = body.base_url.trim();
-    if base_url.is_empty() {
-        return Err(AppError::new(
-            StatusCode::BAD_REQUEST,
-            "invalid_input",
-            "base_url is required",
-        ));
-    }
     let stored =
         resolve_stored_provider_channel(&state, &body.provider_id, &body.channel_id).await?;
     let stored_channel = stored.as_ref().map(|(_, channel)| channel);
