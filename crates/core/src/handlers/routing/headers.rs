@@ -32,6 +32,26 @@ fn client_wire_header(provider_type: ProviderType, name: &str) -> bool {
     if name == "x-client-request-id" {
         return true;
     }
+    // These model hints span four APIs. Other headers under the same vendor
+    // prefixes can identify a workstation or carry credentials.
+    if matches!(
+        name,
+        "x-zcode-query-source"
+            | "x-zcode-session-type"
+            | "x-zcode-session-features"
+            | "x-zcode-anomaly-guard"
+            | "x-zcode-trace-id"
+            | "x-zcode-agent"
+            | "x-zcode-app-version"
+    ) {
+        return matches!(
+            provider_type,
+            ProviderType::Messages
+                | ProviderType::ChatCompletion
+                | ProviderType::Responses
+                | ProviderType::Gemini
+        );
+    }
     match provider_type {
         ProviderType::Responses => matches!(
             name,
@@ -71,6 +91,10 @@ fn client_wire_header(provider_type: ProviderType, name: &str) -> bool {
                     | "anthropic-user-profile-id"
                     | "anthropic-workspace-id"
                     | "x-app"
+                    | "x-deepseek-harness-compact"
+                    | "x-deepseek-harness-session-id"
+                    | "x-deepseek-harness-session-type"
+                    | "x-deepseek-harness-subagent-parent-session-id"
                     | "x-is-refusal-fallback"
             ) || name.starts_with("x-claude-code-")
                 || name.starts_with("x-cc-")
@@ -78,7 +102,10 @@ fn client_wire_header(provider_type: ProviderType, name: &str) -> bool {
                 || (name.starts_with("anthropic-") && name.ends_with("-extension"))
         }
         // Anthropic's OpenAI-compatible Chat endpoint also accepts workspace selection.
-        ProviderType::ChatCompletion => matches!(name, "anthropic-workspace-id" | SESSION_ID),
+        ProviderType::ChatCompletion => matches!(
+            name,
+            "anthropic-workspace-id" | "x-msh-client-metadata" | SESSION_ID
+        ),
         ProviderType::OpenrouterDecisions => name == SESSION_ID,
         _ => false,
     }

@@ -108,7 +108,9 @@ pub fn is_auth_header(name: &str) -> bool {
     [
         "authorization",
         "x-api-key",
+        "x-dsh-auth-token",
         "x-goog-api-key",
+        "x-zcode-intranet-token",
         "api-key",
         "proxy-authorization",
     ]
