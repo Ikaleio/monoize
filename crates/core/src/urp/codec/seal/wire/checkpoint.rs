@@ -18,7 +18,9 @@ pub(in crate::urp::codec) fn checkpoint(
         k: Kind::Checkpoint,
         e: Form::Json,
     };
-    encode(header, payload::contains_large(&value), |mut out| {
+    // A large summary that arrived in pieces is still in memory.
+    let large = payload::expanded_json_len(&value) > payload::CHUNK;
+    encode(header, large, |mut out| {
         payload::write_json(&mut out, &value, payload::current().as_deref())
     })
 }

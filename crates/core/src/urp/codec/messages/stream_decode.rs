@@ -382,9 +382,8 @@ fn read_signature(delta: &mut Reader) -> Vec<Delta> {
     let signature = delta.take("signature", sealed(ORIGIN));
     signature
         .map(|sealed| Delta::Sealed {
-            // An envelope of another gateway arrives whole.
-            complete: sealed.model.is_some(),
             sealed,
+            complete: false,
         })
         .into_iter()
         .collect()

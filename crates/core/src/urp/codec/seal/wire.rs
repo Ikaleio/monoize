@@ -117,29 +117,28 @@ impl Trailer {
     }
 }
 
+/// Every letter stays one byte, so the text keeps its allocation.
+fn respell(text: &mut String, change: impl Fn(u8) -> u8) {
+    let mut bytes = std::mem::take(text).into_bytes();
+    bytes.iter_mut().for_each(|byte| *byte = change(*byte));
+    *text = String::from_utf8(bytes).expect("only ASCII letters change");
+}
+
 fn normalize(text: &mut String) {
-    if text.contains(['-', '_', '=']) {
-        *text = text
-            .chars()
-            .map(|ch| match ch {
-                '-' => '+',
-                '_' => '/',
-                '=' => 'A',
-                ch => ch,
-            })
-            .collect();
-    }
+    respell(text, |byte| match byte {
+        b'-' => b'+',
+        b'_' => b'/',
+        b'=' => b'A',
+        byte => byte,
+    });
 }
 
 fn restore_url(text: &mut String) {
-    *text = text
-        .chars()
-        .map(|ch| match ch {
-            '+' => '-',
-            '/' => '_',
-            ch => ch,
-        })
-        .collect();
+    respell(text, |byte| match byte {
+        b'+' => b'-',
+        b'/' => b'_',
+        byte => byte,
+    });
 }
 
 /// Only external strings are read here. A large JSON string has exactly one spool range.
@@ -335,15 +334,10 @@ pub(super) fn write(mut sealed: Sealed, model: Option<&str>) -> io::Result<Strin
         true
     } else {
         let mut valid = true;
-        payload::read_utf8_chunks(payload::text_reader(&sealed.value)?, |piece| {
+        body = Some(payload::rewrite_large(&sealed.value, |piece, _| {
             valid &= trailer.scan(piece);
-            Ok(())
-        })?;
-        if valid {
-            body = Some(payload::rewrite_large(&sealed.value, |piece, _| {
-                normalize(piece)
-            })?);
-        }
+            normalize(piece);
+        })?);
         valid
     };
     if !alphabet {

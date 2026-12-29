@@ -221,11 +221,8 @@ fn read_state(key: &str, reader: &mut Reader) -> Option<Sealed> {
     let mut state = reader.take(key, sealed(ORIGIN))?;
     state.signs_text = key == "signature";
     let format = reader.take_spelled("format", token);
-    // An envelope of this gateway names the issuer itself.
-    if state.origin == ORIGIN && state.model.is_none() {
-        state.origin = format.as_deref().map_or(ORIGIN, issuer);
-        state.format = format.filter(|_| state.origin == ORIGIN);
-    }
+    state.origin = format.as_deref().map_or(ORIGIN, issuer);
+    state.format = format.filter(|_| state.origin == ORIGIN);
     Some(state)
 }
 

@@ -94,15 +94,15 @@ pub(super) fn part(value: Value, owner: &Role) -> Node {
     // got the state of another provider that way. Neither says anything.
     if matches!(&kind, Kind::Text(text) if text.text.is_empty())
         && !reader.has(&reader.name("audioTranscription"))
-        && let Some(sealed) = &signature
-        && (*owner == Role::Assistant || sealed.origin != ORIGIN)
+        && signature.is_some()
+        && *owner == Role::Assistant
     {
         kind = Kind::Reasoning(Reasoning::default());
     }
     if let Kind::Reasoning(reasoning) = &mut kind {
         reasoning.sealed = signature.take();
         if let Some(sealed) = &mut reasoning.sealed {
-            sealed.alone |= reasoning.summary.is_empty() && sealed.origin == ORIGIN;
+            sealed.alone = reasoning.summary.is_empty();
         }
     }
     let role = match kind {
