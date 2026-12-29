@@ -123,6 +123,27 @@ pub enum ThinkingHistory {
 }
 
 impl Request {
+    /// Only a callable client function can discover tools in a later result. A hosted
+    /// search belongs to the upstream instead and can disappear during translation.
+    pub(crate) fn client_discovery(&self) -> bool {
+        let mut callable = false;
+        for tool in &self.tools {
+            match &tool.spec {
+                ToolSpec::Builtin {
+                    tool: super::BuiltinTool::ToolSearch,
+                    ..
+                } => return false,
+                ToolSpec::Function { .. } if tool.deferred != Some(true) => callable = true,
+                _ => {}
+            }
+        }
+        callable || self.input.iter().any(|node| {
+            matches!(&node.kind, Kind::ToolResult(result) if result.output.iter().any(|part| {
+                matches!(&part.kind, Kind::ConfigUpdate(update) if update.tool_reference().is_some())
+            }))
+        })
+    }
+
     /// Messages can put a session identifier inside metadata.user_id alongside fields that
     /// change when the user resumes from a different entry point. Borrow it without changing
     /// the original identifier, which a native upstream still needs verbatim.

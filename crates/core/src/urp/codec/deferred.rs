@@ -37,6 +37,8 @@ fn reference(part: &Node) -> Option<&str> {
 /// Load in discovery order, never declaration order. This also keeps the prefix of the
 /// function declarations stable on protocols that only have one list for the whole prompt.
 pub(super) fn load(request: &mut Request, incremental: bool, losses: &mut Losses) {
+    let defer =
+        request.tools.iter().any(|tool| tool.deferred == Some(true)) && request.client_discovery();
     let choice = request.tool_choice.as_ref();
     let mut pending = HashMap::new();
     for mut tool in request.tools.extract_if(.., |tool| {
@@ -44,7 +46,7 @@ pub(super) fn load(request: &mut Request, incremental: bool, losses: &mut Losses
             return false;
         }
         tool.deferred = None;
-        !required(tool, choice)
+        defer && !required(tool, choice)
     }) {
         if let Some(name) = tool.name.take() {
             pending.insert(name, tool);

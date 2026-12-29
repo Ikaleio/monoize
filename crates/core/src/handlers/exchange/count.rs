@@ -90,6 +90,11 @@ pub(in crate::handlers) async fn count_tokens(
         let request = request.expect("only the last attempt takes the request");
         match Box::pin(call.count(&mut slot, request)).await {
             Ok(answer) => return Ok(answer),
+            // A generation-only channel has no counter to retry and must not mask a real
+            // counter's failure (including its Retry-After) from an earlier attempt.
+            Err(failure)
+                if slot.attempt.provider_type == ProviderType::Responses
+                    && matches!(failure.error.upstream_status, Some(404 | 405 | 501)) => {}
             Err(failure) => {
                 attempts
                     .count_failure(&call.state, slot, &failure.error, failure.class)
@@ -97,19 +102,7 @@ pub(in crate::handlers) async fn count_tokens(
             }
         }
     }
-    // Some Responses-compatible channels implement generation but not input_tokens. Give the
-    // client the same signal as a channel without a counter, not the vendor's endpoint error.
-    let unavailable = attempts.last_failed_attempt.as_ref().is_none_or(|attempt| {
-        attempt.provider_type == ProviderType::Responses
-            && matches!(
-                attempts
-                    .tried_providers
-                    .last()
-                    .and_then(|last| last.upstream_status),
-                Some(404 | 405 | 501)
-            )
-    });
-    if unavailable {
+    if attempts.last_failed_attempt.is_none() {
         return Err(AppError::new(
             StatusCode::NOT_FOUND,
             "not_found",

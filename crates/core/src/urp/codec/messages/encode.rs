@@ -1,6 +1,5 @@
 //! Writes a request.
 
-use super::request::COMPACT_EDIT;
 use super::write::unsupported;
 use super::{ORIGIN, conversation, tools};
 use crate::urp::{
@@ -177,8 +176,7 @@ fn write(
     write_service(service, &layout, &mut object, losses);
     write_history(history, &layout, &mut object, losses);
     write_fallback(fallback, &mut object);
-    write_compaction(compaction, &mut object);
-    super::context::write(context_edits, &layout, &mut object);
+    super::context::write(compaction, context_edits, &layout, &mut object);
     let mut body = layout.fill(object);
     body.extend(extra);
     Ok(Value::Object(body))
@@ -446,26 +444,6 @@ fn write_fallback(fallback: Option<Fallback>, object: &mut Object) {
                 Value::Object(layout.unwrap_or_default().fill(typed))
             });
             object.put("fallbacks", entries.collect::<Vec<_>>());
-        }
-        None => {}
-    }
-}
-
-fn write_compaction(compaction: Option<Compact>, object: &mut Object) {
-    match compaction {
-        Some(Compact::Window) => object.put("compaction", json!({"type":"summarize"})),
-        Some(Compact::Now { instructions }) => {
-            let mut request = Map::new();
-            request.put("type", "summarize");
-            request.put_some("instructions", instructions);
-            object.put("compaction", request);
-        }
-        Some(Compact::At { input_tokens }) => {
-            let mut edit = Map::new();
-            edit.put("type", COMPACT_EDIT);
-            let trigger = input_tokens.map(|n| json!({"type": "input_tokens", "value": n}));
-            edit.put_some("trigger", trigger);
-            object.put("context_management", json!({"edits": [edit]}));
         }
         None => {}
     }

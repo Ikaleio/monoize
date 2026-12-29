@@ -25,7 +25,6 @@ pub(super) fn fold_config_updates(
     upstream: &super::Upstream<'_>,
     losses: &mut Losses,
 ) {
-    super::context::apply(request);
     let messages = request
         .native
         .as_ref()
@@ -36,6 +35,8 @@ pub(super) fn fold_config_updates(
     if messages {
         super::deferred::load(request, incremental, losses);
     }
+    // Clearing old result bodies must not revoke the tools they made available.
+    super::context::apply(request);
 }
 
 fn fold_updates(request: &mut Request, target: Protocol, incremental: bool) {

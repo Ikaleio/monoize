@@ -3,7 +3,7 @@
 
 use super::request::COMPACT_EDIT;
 use crate::urp::{
-    ContextEdit, Layout, Reader, Slot, ThinkingHistory,
+    Compact, ContextEdit, Layout, Reader, Slot, ThinkingHistory,
     codec::value::{Object, Put, boolean, exactly, strings, unsigned},
 };
 use serde_json::{Value, json};
@@ -100,32 +100,47 @@ fn native(edit: ContextEdit) -> Value {
     Value::Object(object)
 }
 
-pub(super) fn write(edits: Vec<ContextEdit>, layout: &Layout, object: &mut Object) {
-    if edits.is_empty() {
-        return;
-    }
+pub(super) fn write(
+    compaction: Option<Compact>,
+    edits: Vec<ContextEdit>,
+    layout: &Layout,
+    object: &mut Object,
+) {
     let mut written: Vec<_> = edits.into_iter().map(native).collect();
-    // The independent compact control occupies one of the typed slots in this same list.
-    if let Some(compact) = object
-        .get_mut("context_management")
-        .and_then(|context| context.get_mut("edits"))
-        .and_then(Value::as_array_mut)
-        .and_then(Vec::pop)
-    {
-        let slots = layout
-            .nested("context_management")
-            .and_then(|l| l.get("edits"));
-        let index = match slots {
-            Some(Slot::List(slots)) => slots
-                .iter()
-                .filter_map(|slot| match slot {
-                    Slot::Object(layout) => Some(layout),
-                    _ => None,
-                })
-                .position(|l| l.token("type", |v| v == COMPACT_EDIT).is_some()),
-            _ => None,
-        };
-        written.insert(index.unwrap_or(written.len()).min(written.len()), compact);
+    match compaction {
+        Some(Compact::Window) => object.put("compaction", json!({"type":"summarize"})),
+        Some(Compact::Now { instructions }) => {
+            let mut request = Object::new();
+            request.put("type", "summarize");
+            request.put_some("instructions", instructions);
+            object.put("compaction", request);
+        }
+        Some(Compact::At { input_tokens }) => {
+            let mut edit = Object::new();
+            edit.put("type", COMPACT_EDIT);
+            let trigger = input_tokens.map(|n| json!({"type": "input_tokens", "value": n}));
+            edit.put_some("trigger", trigger);
+            let slots = layout
+                .nested("context_management")
+                .and_then(|l| l.get("edits"));
+            let index = match slots {
+                Some(Slot::List(slots)) => slots
+                    .iter()
+                    .filter_map(|slot| match slot {
+                        Slot::Object(layout) => Some(layout),
+                        _ => None,
+                    })
+                    .position(|l| l.token("type", |v| v == COMPACT_EDIT).is_some()),
+                _ => None,
+            };
+            written.insert(
+                index.unwrap_or(written.len()).min(written.len()),
+                Value::Object(edit),
+            );
+        }
+        None => {}
     }
-    object.put("context_management", json!({"edits": written}));
+    if !written.is_empty() {
+        object.put("context_management", json!({"edits": written}));
+    }
 }

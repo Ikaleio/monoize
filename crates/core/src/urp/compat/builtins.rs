@@ -393,6 +393,12 @@ fn cleanup(request: &mut Request, gone: &[BuiltinTool], losses: &mut Losses) {
     for kind in gone {
         losses.add(Owner::Tool, None, kind.as_str());
     }
+    // Without the provider's search tool there is nobody left to load its declarations.
+    if gone.contains(&BuiltinTool::ToolSearch) {
+        for tool in &mut request.tools {
+            tool.deferred = None;
+        }
+    }
     let left = |kind: &BuiltinTool| {
         let is_same =
             |tool: &Tool| matches!(&tool.spec, ToolSpec::Builtin { tool, .. } if tool == kind);

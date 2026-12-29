@@ -498,12 +498,16 @@ impl PromptKey {
             // Markers move from turn to turn, and a layout only holds spelling.
             key.add(&(&node.role, &node.kind))?;
         }
-        let messages = request
+        let client_discovery = matches!(
+            context.target.provider_type,
+            ProviderType::Responses | ProviderType::ChatCompletion
+        ) && request
             .native
             .as_ref()
-            .is_some_and(|n| n.origin() == Protocol::Messages);
+            .is_some_and(|n| n.origin() == Protocol::Messages)
+            && request.client_discovery();
         for tool in &request.tools {
-            if messages && tool.deferred == Some(true) {
+            if client_discovery && tool.deferred == Some(true) {
                 continue;
             }
             key.add(&(&tool.name, &tool.description, &tool.spec))?;
