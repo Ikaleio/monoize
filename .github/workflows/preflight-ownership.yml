@@ -1,0 +1,60 @@
+name: Check artifact ownership
+on:
+  push:
+    branches: [ci/packages]
+    paths: [.github/workflows/preflight-ownership.yml]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: artifact-ownership-proof
+  cancel-in-progress: true
+jobs:
+  build-linux-x64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      assets: ${{ steps.digest.outputs.assets }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Try an intentionally misplaced Windows-labeled file in this disposable run
+        run: |
+          mkdir misplaced
+          cd misplaced
+          name=monoize-desktop-v2.0.3-windows-x64-setup.exe
+          printf 'not an installer' > "$name"
+          sha256sum "$name" > "$name.sha256"
+      - id: upload
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-desktop-windows-x64
+          path: misplaced/
+          retention-days: 1
+      - id: digest
+        env:
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+        run: |
+          record=$(python3 scripts/release_assets.py record --artifact-id "$ARTIFACT_ID" --directory misplaced)
+          echo "assets=$record" >> "$GITHUB_OUTPUT"
+  reject:
+    needs: build-linux-x64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Reject a mismatched producer, then a mismatched hash under the correct producer
+        env:
+          BUILD_JOBS: ${{ toJSON(needs) }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          command=(python3 scripts/release_assets.py collect --tag v2.0.3 --directory received)
+          if "${command[@]}" 2>error; then exit 1; fi
+          grep -F 'wrong asset set for build-linux-x64' error
+          export ASSET_SOURCES=$(jq -c '{"desktop-windows-x64":(."build-linux-x64".outputs.assets|fromjson|.hashes[]="invalid")}' <<< "$BUILD_JOBS")
+          unset BUILD_JOBS
+          if "${command[@]}" 2>error; then exit 1; fi
+          grep -F 'asset differs from build output' error
