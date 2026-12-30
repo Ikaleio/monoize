@@ -58,17 +58,16 @@ import { MonoizeLogo } from "@/components/MonoizeLogo";
 import { ServiceMenu } from "@/components/service/service-menu";
 import { ServiceNotice } from "@/components/service/service-notice";
 import { UserCenterMenu } from "@/components/user-center-menu";
+import { DesktopVersion, ServerVersion } from "@/components/version-link";
 import { springs } from "@/components/ui/motion";
 import {
   DashboardScrollParentContext,
   MobileHeaderContext,
 } from "@/lib/dashboard-scroll";
 import { useMediaQuery } from "@/hooks/use-media-query";
-import { formatDateTime } from "@/lib/format-time";
 import { preloadRoute } from "@/lib/route-loaders";
 import { usePersonalUsage } from "@/lib/swr";
 import { readStoredUsageWindow } from "@/lib/usage-window";
-import { build } from "@/lib/version";
 
 interface NavItem {
   to: string;
@@ -146,39 +145,6 @@ function NavLink({ to, icon: Icon, label, exact = false }: NavItem) {
   );
 }
 
-function VersionLink() {
-  const { t, i18n } = useTranslation();
-  const { user } = useAuth();
-  // The server names a newer version only to administrators.
-  const update = features.accounts ? user?.available_update : undefined;
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <a
-          href={
-            update
-              ? `https://monoize.dev/${i18n.resolvedLanguage ?? "en"}/docs/upgrade`
-              : "https://github.com/Ikaleio/monoize"
-          }
-          target="_blank"
-          rel="noreferrer"
-          className={cn(
-            "mt-0.5 self-start text-xs tabular-nums underline-offset-2 hover:underline",
-            update ? "text-primary" : "text-muted-foreground",
-          )}
-        >
-          {update ? `${build.version} → ${update}` : build.version}
-        </a>
-      </TooltipTrigger>
-      <TooltipContent side="bottom" align="start">
-        {update && <p>{t("runtime.newVersion", { version: update })}</p>}
-        {build.commit && <p className="font-mono">{build.commit}</p>}
-        <p>{t("runtime.builtAt", { time: formatDateTime(build.time) })}</p>
-      </TooltipContent>
-    </Tooltip>
-  );
-}
-
 function SidebarBrandHeader({
   collapsed,
   isMobile,
@@ -225,7 +191,7 @@ function SidebarBrandHeader({
           <span className="truncate font-display text-lg font-semibold leading-5 tracking-tight">
             Monoize
           </span>
-          <VersionLink />
+          {features.shell ? <DesktopVersion /> : <ServerVersion />}
         </div>
       </div>
       {!isMobile && (
