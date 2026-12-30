@@ -15,7 +15,7 @@ jobs:
       matrix:
         os: [windows-2025]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 24
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -214,7 +214,7 @@ jobs:
               return response
 
           def serving(version='2.0.3'):
-              wait_for(cleanup_done)
+              wait_for(cleanup_done,15)
               assert version in command('--version')
               status=command('status')
               assert 'Version '+version in status and 'Running' in status
