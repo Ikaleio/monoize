@@ -55,8 +55,8 @@ import {
 import { motion } from "framer-motion";
 import { cn } from "@/lib/utils";
 import { MonoizeLogo } from "@/components/MonoizeLogo";
+import { ServiceMenu } from "@/components/service/service-menu";
 import { ServiceNotice } from "@/components/service/service-notice";
-import { ServiceStatus } from "@/components/service/service-status";
 import { UserCenterMenu } from "@/components/user-center-menu";
 import { springs } from "@/components/ui/motion";
 import {
@@ -386,7 +386,7 @@ function AppSidebar() {
         {features.accounts ? (
           <UserCenterMenu collapsed={collapsed} onNavigate={onNavigate} />
         ) : (
-          <ServiceStatus collapsed={collapsed} />
+          <ServiceMenu collapsed={collapsed} onNavigate={onNavigate} />
         )}
       </SidebarFooter>
     </Sidebar>

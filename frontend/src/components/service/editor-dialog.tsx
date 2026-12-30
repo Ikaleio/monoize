@@ -1,5 +1,6 @@
 import { useState, type FormEvent, type ReactNode } from "react";
 import type { TFunction } from "i18next";
+import { Loader2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -115,6 +116,7 @@ export function EditorDialog({
           <DialogFooter className="shrink-0 border-t px-6 py-4">
             <DialogCancel disabled={saving} />
             <Button type="submit" disabled={saving || !ready}>
+              {saving && <Loader2 className="animate-spin" aria-hidden />}
               {saving ? t("common.saving") : (submitLabel ?? t("common.save"))}
             </Button>
           </DialogFooter>

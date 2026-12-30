@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { Loader2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
@@ -26,6 +27,7 @@ import {
 } from "./clients";
 import { ClientOptionFields } from "./client-options";
 import { FileChanges } from "./file-changes";
+import { LaunchButton, type ClientWork } from "./launch-button";
 
 const ORDER: ClientMode[] = ["launch", "beside", "default"];
 
@@ -79,11 +81,13 @@ function ModeChoice({
 /** The apps beside the command line tool, each with its own start. */
 function AppLaunches({
   client,
-  disabled,
+  busy,
+  blocked,
   onLaunch,
 }: {
   client: Client;
-  disabled: boolean;
+  busy: ClientWork | null;
+  blocked: ReactNode;
   onLaunch: (app: ClientApp) => void;
 }) {
   const { t } = useTranslation();
@@ -103,18 +107,13 @@ function AppLaunches({
                 {app.version}
               </span>
             </span>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              aria-label={t("clients.launchItem", {
-                name: `${client.name}: ${appName(client, app, t)}`,
-              })}
-              disabled={disabled}
+            <LaunchButton
+              name={`${client.name}: ${appName(client, app, t)}`}
+              pending={busy === app.kind}
+              disabled={busy !== null}
+              blocked={blocked}
               onClick={() => onLaunch(app)}
-            >
-              {t("clients.launch")}
-            </Button>
+            />
           </li>
         ))}
       </ul>
@@ -173,7 +172,7 @@ function ClientKey({ client }: { client: Client }) {
 export function ClientDetails({
   client,
   busy,
-  canLaunch,
+  blocked,
   checked,
   onLaunch,
   onOption,
@@ -181,8 +180,9 @@ export function ClientDetails({
   onUndo,
 }: {
   client: Client;
-  busy: boolean;
-  canLaunch: boolean;
+  busy: ClientWork | null;
+  /** Why nothing can be launched now. */
+  blocked: ReactNode;
   checked: boolean;
   onLaunch: (app: ClientApp) => void;
   onOption: (option: ClientOption, value: string | null) => void;
@@ -204,14 +204,15 @@ export function ClientDetails({
         <>
           <ClientOptionFields
             client={client}
-            disabled={busy}
+            busy={busy}
             checked={checked}
             onChange={onOption}
           />
           <ModeChoice client={client} onChoose={onMode} />
           <AppLaunches
             client={client}
-            disabled={busy || !canLaunch}
+            busy={busy}
+            blocked={blocked}
             onLaunch={onLaunch}
           />
         </>
@@ -236,10 +237,13 @@ export function ClientDetails({
             type="button"
             variant="outline"
             size="sm"
-            disabled={busy}
+            disabled={busy !== null}
             aria-label={t("clients.undoItem", { name })}
             onClick={onUndo}
           >
+            {busy === "undo" && (
+              <Loader2 className="animate-spin" aria-hidden />
+            )}
             {t("clients.undo")}
           </Button>
         </div>

@@ -23,7 +23,6 @@
 	},
 	"service": {
 		"running": "執行中",
-		"attention": "需要處理",
 		"notRunning": "未執行",
 		"reconnecting": "正在重新連線…",
 		"connecting": "正在連線至 Lite…",
@@ -44,8 +43,16 @@
 		"missing": "Lite 讀不到 {{provider}} 的金鑰變數 {{variable}}。請在 Provider 中填入金鑰，或修改設定檔。",
 		"showProvider": "檢視 Provider",
 		"needsProvider": "Lite 還沒有可用的 Provider。",
-		"installFailed": "無法安裝 Lite。",
-		"failed": "操作沒有完成。"
+		"failed": "操作沒有完成。",
+		"noProvider": "還沒有 Provider",
+		"keyMissing": "缺少金鑰",
+		"configError": "設定檔有誤",
+		"addressFailed": "位址無法使用",
+		"restartNeeded": "需要重新啟動",
+		"restarting": "正在重新啟動…",
+		"restartingHint": "Lite 會先完成處理中的請求，然後重新啟動。",
+		"runningHint": "這台電腦上的應用程式可以向此位址傳送請求。",
+		"copyAddress": "複製 {{address}}"
 	},
 	"profiles": {
 		"name": "組合",
@@ -64,7 +71,8 @@
 		"deleteTitle": "刪除組合",
 		"deleteHint": "將從設定檔中刪除 {{name}}，其中的 Provider 不受影響。",
 		"activeOrder": "正在使用組合「{{name}}」，這裡調整的是它的順序。",
-		"skipped": "組合「{{name}}」不使用此 Provider"
+		"skipped": "組合「{{name}}」不使用此 Provider",
+		"manage": "管理組合"
 	},
 	"clients": {
 		"description": "從這裡啟動用戶端，它的請求就會經過 Monoize；除非另行設定，照常啟動時仍使用你自己的帳號。",
@@ -210,7 +218,8 @@
 		"titleHint": "標題可能仍使用你自己的帳戶產生。",
 		"appDesktop": "桌面應用程式",
 		"ruleConflict": "「{{role}}」已由 API 金鑰頁面的第 {{rule}} 條規則設定，請先在那裡修改或移除。",
-		"refused": "無法這樣設定 {{name}}。{{reason}}"
+		"refused": "無法這樣設定 {{name}}。{{reason}}",
+		"noModels": "沒有可用的模型。請檢查 Provider 和使用中的組合。"
 	},
 	"apiKeys": {
 		"requireKey": "要求 API 金鑰",

@@ -9,7 +9,12 @@ import {
 } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
-import { Link, useSearchParams } from "react-router-dom";
+import {
+  Link,
+  useLocation,
+  useNavigate,
+  useSearchParams,
+} from "react-router-dom";
 import { Plus, SearchX, Server } from "lucide-react";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import { toast } from "sonner";
@@ -154,6 +159,24 @@ function useProvidersDeepLink(params: {
   }, [deepLinkKey, setSearchParams]);
 
   return focusRequest;
+}
+
+/** Whether the dialog for a new provider is open. A link opens it with `create` in its state. */
+function useCreateOpen() {
+  const [open, setOpen] = useState(false);
+  const [answered, setAnswered] = useState<string | null>(null);
+  const { state, key, pathname, search } = useLocation();
+  const navigate = useNavigate();
+  const asked = Boolean((state as { create?: boolean } | null)?.create);
+  if (asked && answered !== key) {
+    setAnswered(key);
+    setOpen(true);
+  }
+  useEffect(() => {
+    // Going back or reloading must not open it again.
+    if (asked) void navigate(pathname + search, { replace: true, state: null });
+  }, [asked, navigate, pathname, search]);
+  return [open, setOpen] as const;
 }
 
 function useProvidersActions(
@@ -417,7 +440,7 @@ function ProvidersPageContent({ profile }: { profile: Profile | null }) {
   const [expanded, setExpanded] = useState(() => new Set<string>());
   const canDrag =
     useMediaQuery("(pointer: fine)") && usedCount > 1 && !isFiltered;
-  const [createOpen, setCreateOpen] = useState(false);
+  const [createOpen, setCreateOpen] = useCreateOpen();
   const [editProvider, setEditProvider] = useState<Provider | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Provider | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);

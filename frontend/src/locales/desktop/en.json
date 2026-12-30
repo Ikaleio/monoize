@@ -23,7 +23,6 @@
 	},
 	"service": {
 		"running": "Running",
-		"attention": "Needs attention",
 		"notRunning": "Not running",
 		"reconnecting": "Reconnecting…",
 		"connecting": "Connecting to Lite…",
@@ -44,8 +43,16 @@
 		"missing": "Lite can't read {{variable}}, the key of {{provider}}. Enter the key in the Provider, or fix the variable in the config file.",
 		"showProvider": "Show Provider",
 		"needsProvider": "Lite has no Provider to send requests to.",
-		"installFailed": "Lite could not be installed.",
-		"failed": "That did not work."
+		"failed": "That did not work.",
+		"noProvider": "No Provider yet",
+		"keyMissing": "Key missing",
+		"configError": "Config file error",
+		"addressFailed": "Address unavailable",
+		"restartNeeded": "Restart needed",
+		"restarting": "Restarting…",
+		"restartingHint": "Lite finishes the requests that are running, then starts again.",
+		"runningHint": "Apps on this computer can send requests to this address.",
+		"copyAddress": "Copy {{address}}"
 	},
 	"profiles": {
 		"name": "Profile",
@@ -64,7 +71,8 @@
 		"deleteTitle": "Delete profile",
 		"deleteHint": "{{name}} is removed from the config file. Its Providers stay.",
 		"activeOrder": "The profile {{name}} is in use. Reordering here changes its order.",
-		"skipped": "{{name}} does not use this Provider"
+		"skipped": "{{name}} does not use this Provider",
+		"manage": "Manage profiles"
 	},
 	"clients": {
 		"description": "Started here, a client uses Monoize. Started as usual, it uses your own account unless you change that.",
@@ -211,7 +219,8 @@
 		"titleHint": "Titles may still use your own account.",
 		"appDesktop": "Desktop app",
 		"ruleConflict": "\"{{role}}\" is already set by rule {{rule}} on the API Keys page. Edit or remove it there first.",
-		"refused": "{{name}} can't be set up like this. {{reason}}"
+		"refused": "{{name}} can't be set up like this. {{reason}}",
+		"noModels": "No model is available. Check the Providers and the profile in use."
 	},
 	"apiKeys": {
 		"requireKey": "Require an API key",

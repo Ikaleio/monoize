@@ -1,8 +1,9 @@
 import { useState } from "react";
 import type { TFunction } from "i18next";
-import { SquareTerminal } from "lucide-react";
+import { Loader2, SquareTerminal } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
+import { useServiceState } from "@/components/service/service-state";
 import { toastShellError } from "@/components/service/shell-error";
 import { Button } from "@/components/ui/button";
 import { ConfirmDeleteDialog } from "@/components/ui/confirm-delete-dialog";
@@ -30,6 +31,7 @@ import {
 import { useService } from "@/lib/service";
 import { launchApp, launchClient } from "@/lib/shell";
 import { ClientIcon, ClientRow, COLUMNS } from "./clients/client-row";
+import type { ClientWork } from "./clients/launch-button";
 import {
   canStart,
   choiceOf,
@@ -72,7 +74,10 @@ function useRowState() {
   const [drafts, setDrafts] = useState<
     Partial<Record<ClientKind, ClientOptions>>
   >({});
-  const [busy, setBusy] = useState<ClientKind | null>(null);
+  const [busy, setBusy] = useState<{
+    client: ClientKind;
+    work: ClientWork;
+  } | null>(null);
   const [checked, setChecked] = useState<ClientKind | null>(null);
   const [expanded, setExpanded] = useState<ReadonlySet<ClientKind>>(new Set());
   return {
@@ -91,10 +96,14 @@ function useRowState() {
         if (!next.delete(client)) next.add(client);
         return next;
       }),
-    during: async (client: ClientKind, work: () => Promise<unknown>) => {
-      setBusy(client);
+    during: async (
+      client: ClientKind,
+      work: ClientWork,
+      run: () => Promise<unknown>,
+    ) => {
+      setBusy({ client, work });
       try {
-        await work();
+        await run();
       } finally {
         setBusy(null);
       }
@@ -138,7 +147,7 @@ function useClientActions() {
   const launch = (client: Client, { kind }: Pick<ClientApp, "kind">) => {
     if (askForMissing(client)) return;
     if (!canStart(client)) return choose(client, "beside", true);
-    void during(client.client, () =>
+    void during(client.client, kind, () =>
       (kind === "cli"
         ? launchClient(client.client)
         : launchApp(client.client, kind)
@@ -171,7 +180,7 @@ function useClientActions() {
       return dialog.show({ client, mode: "beside", options });
     // The plain command would change with it, and so would running sessions of some clients.
     if (mode === "default") return dialog.show({ client, mode, options });
-    void during(client.client, async () => {
+    void during(client.client, option.id, async () => {
       try {
         await setClientMode(client.client, mode, options);
       } catch (error) {
@@ -207,7 +216,7 @@ function useClientActions() {
     change,
     finish,
     undo: (client: ClientKind) =>
-      during(client, async () => {
+      during(client, "undo", async () => {
         await undo(t, client);
         setDraft(client);
       }),
@@ -220,6 +229,7 @@ function UndoAll({ clients }: { clients: Client[] }) {
     ({ client }) => CLIENTS[client].undoNoteKey ?? [],
   );
   const [open, setOpen] = useState(false);
+  const [undoing, setUndoing] = useState(false);
   return (
     <>
       <Button type="button" variant="outline" onClick={() => setOpen(true)}>
@@ -235,8 +245,17 @@ function UndoAll({ clients }: { clients: Client[] }) {
           }),
           ...noteKeys.map((key) => t(key)),
         ].join(" ")}
-        confirmLabel={t("clients.undoAll")}
-        onConfirm={() => undo(t)}
+        confirmLabel={
+          <>
+            {undoing && <Loader2 className="animate-spin" aria-hidden />}
+            {t("clients.undoAll")}
+          </>
+        }
+        onConfirm={async () => {
+          setUndoing(true);
+          await undo(t);
+          setUndoing(false);
+        }}
       />
     </>
   );
@@ -264,6 +283,7 @@ export function ClientsPage() {
   const { t } = useTranslation();
   const { data: clients, error, mutate } = useClients();
   const { data: service } = useService();
+  const state = useServiceState();
   const actions = useClientActions();
   const { dialog } = actions;
 
@@ -285,6 +305,11 @@ export function ClientsPage() {
   const listed = clients.filter(isListed);
   const others = clients.filter((client) => !isListed(client));
   const canLaunch = Boolean(service?.serving && service.models.length);
+  const blocked = canLaunch
+    ? null
+    : state?.variant === "success"
+      ? t("clients.noModels")
+      : (state?.reason ?? t("service.connecting"));
 
   return (
     <TooltipProvider delayDuration={300}>
@@ -310,8 +335,12 @@ export function ClientsPage() {
                   key={client.client}
                   client={client}
                   expanded={actions.expanded.has(client.client)}
-                  busy={actions.busy === client.client}
-                  canLaunch={canLaunch}
+                  busy={
+                    actions.busy?.client === client.client
+                      ? actions.busy.work
+                      : null
+                  }
+                  blocked={blocked}
                   checked={actions.checked === client.client}
                   onToggle={() => actions.toggle(client.client)}
                   onLaunch={(app) => actions.launch(client, app)}

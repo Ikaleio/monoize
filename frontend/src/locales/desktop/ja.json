@@ -23,7 +23,6 @@
 	},
 	"service": {
 		"running": "稼働中",
-		"attention": "対応が必要",
 		"notRunning": "停止中",
 		"reconnecting": "再接続中…",
 		"connecting": "Lite に接続しています…",
@@ -44,8 +43,16 @@
 		"missing": "{{provider}} のキーに使う環境変数 {{variable}} を読み取れません。Provider にキーを入力するか、設定ファイルを修正してください。",
 		"showProvider": "Provider を表示",
 		"needsProvider": "リクエストの送信先となる Provider がありません。",
-		"installFailed": "Lite をインストールできませんでした。",
-		"failed": "操作を完了できませんでした。"
+		"failed": "操作を完了できませんでした。",
+		"noProvider": "Provider 未設定",
+		"keyMissing": "キーがありません",
+		"configError": "設定ファイルのエラー",
+		"addressFailed": "アドレス使用不可",
+		"restartNeeded": "再起動が必要",
+		"restarting": "再起動中…",
+		"restartingHint": "処理中のリクエストが終わってから、Lite が再起動します。",
+		"runningHint": "このコンピュータのアプリは、次のアドレスにリクエストを送信できます。",
+		"copyAddress": "{{address}} をコピー"
 	},
 	"profiles": {
 		"name": "プロファイル",
@@ -64,7 +71,8 @@
 		"deleteTitle": "プロファイルを削除",
 		"deleteHint": "{{name}} を設定ファイルから削除します。含まれる Provider はそのまま残ります。",
 		"activeOrder": "プロファイル「{{name}}」を使用中です。ここでの並べ替えは、その順序に反映されます。",
-		"skipped": "プロファイル「{{name}}」はこの Provider を使用しません"
+		"skipped": "プロファイル「{{name}}」はこの Provider を使用しません",
+		"manage": "プロファイルを管理"
 	},
 	"clients": {
 		"description": "ここから起動したクライアントは Monoize を経由します。設定を変えない限り、普段どおりに起動すれば自分のアカウントを使います。",
@@ -210,7 +218,8 @@
 		"titleHint": "タイトルには自分のアカウントが使われることがあります。",
 		"appDesktop": "デスクトップアプリ",
 		"ruleConflict": "「{{role}}」は API キーのページのルール {{rule}} で設定済みです。先にそこで変更または削除してください。",
-		"refused": "{{name}} をこのようには設定できません。{{reason}}"
+		"refused": "{{name}} をこのようには設定できません。{{reason}}",
+		"noModels": "使用できるモデルがありません。Provider と使用中のプロファイルを確認してください。"
 	},
 	"apiKeys": {
 		"requireKey": "API キーを必須にする",

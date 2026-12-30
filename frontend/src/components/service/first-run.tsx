@@ -11,14 +11,13 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { motion } from "@/components/ui/motion";
-import { useShell } from "@/lib/shell";
-import { useInstall } from "./use-install";
+import { installService, useShell } from "@/lib/shell";
+import { shellErrorMessage } from "./shell-error";
 
 /** The whole window until a service answers for the first time. Laid out like the sign-in card. */
 export function FirstRun() {
   const { t } = useTranslation();
-  const { service } = useShell();
-  const { installing, error, install } = useInstall();
+  const { service, installing, installError: error } = useShell();
   if (service !== "missing" && !installing) {
     return (
       <div
@@ -52,14 +51,14 @@ export function FirstRun() {
           {error && (
             <Alert variant="destructive">
               <AlertDescription className="[overflow-wrap:anywhere]">
-                {error}
+                {shellErrorMessage(error, t)}
               </AlertDescription>
             </Alert>
           )}
           <Button
             className="w-full"
             disabled={installing}
-            onClick={() => void install()}
+            onClick={() => void installService()}
           >
             {installing && <Loader2 className="animate-spin" aria-hidden />}
             {t(installing ? "service.installing" : "service.install")}

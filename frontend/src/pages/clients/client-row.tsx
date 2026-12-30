@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { useId, type ReactNode } from "react";
 import { AnimatePresence } from "framer-motion";
 import { Check, ChevronRight, Copy } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -32,6 +32,8 @@ import {
   mainApp,
   needsTask,
 } from "./clients";
+
+import { LaunchButton, type ClientWork } from "./launch-button";
 
 export const COLUMNS =
   "minmax(10rem,1.4fr) minmax(0,1fr) minmax(7.5rem,0.6fr) 9.5rem";
@@ -198,9 +200,9 @@ export type ClientRowProps = {
   client: Client;
   expanded: boolean;
   /** A write is on its way, or the folder chooser of this client is open. */
-  busy: boolean;
-  /** False while the gateway has no address or no model to offer. */
-  canLaunch: boolean;
+  busy: ClientWork | null;
+  /** Why nothing can be launched, while the gateway has no address or no model to offer. */
+  blocked: ReactNode;
   checked: boolean;
   onToggle: () => void;
   onLaunch: (app: ClientApp) => void;
@@ -261,16 +263,13 @@ export function ClientRow(props: ClientRowProps) {
         >
           {app?.kind === "cli" && <CopyCommand client={client} />}
           {app && !needsTask(client) && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              aria-label={t("clients.launchItem", { name: client.name })}
-              disabled={busy || !props.canLaunch}
+            <LaunchButton
+              name={client.name}
+              pending={busy === app.kind}
+              disabled={busy !== null}
+              blocked={props.blocked}
               onClick={() => props.onLaunch(app)}
-            >
-              {t("clients.launch")}
-            </Button>
+            />
           )}
           {isExport(client) && isInstalled(client) && !client.active && (
             <Button
@@ -278,7 +277,7 @@ export function ClientRow(props: ClientRowProps) {
               variant="outline"
               size="sm"
               aria-label={t("clients.exportTitle", { name: client.name })}
-              disabled={busy || !props.canLaunch}
+              disabled={busy !== null || Boolean(props.blocked)}
               onClick={() => props.onMode("export")}
             >
               {t("clients.setUp")}
@@ -299,7 +298,7 @@ export function ClientRow(props: ClientRowProps) {
             <ClientDetails
               client={client}
               busy={busy}
-              canLaunch={props.canLaunch}
+              blocked={props.blocked}
               checked={props.checked}
               onLaunch={props.onLaunch}
               onOption={props.onOption}

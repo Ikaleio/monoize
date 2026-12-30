@@ -23,7 +23,6 @@
 	},
 	"service": {
 		"running": "运行中",
-		"attention": "需要处理",
 		"notRunning": "未运行",
 		"reconnecting": "正在重连…",
 		"connecting": "正在连接 Lite…",
@@ -44,8 +43,16 @@
 		"missing": "Lite 读不到 {{provider}} 的密钥变量 {{variable}}。请在 Provider 中填写密钥，或修改配置文件。",
 		"showProvider": "查看 Provider",
 		"needsProvider": "Lite 还没有可用的 Provider。",
-		"installFailed": "无法安装 Lite。",
-		"failed": "操作没有完成。"
+		"failed": "操作没有完成。",
+		"noProvider": "还没有 Provider",
+		"keyMissing": "缺少密钥",
+		"configError": "配置文件有误",
+		"addressFailed": "地址不可用",
+		"restartNeeded": "需要重启",
+		"restarting": "正在重启…",
+		"restartingHint": "Lite 会先完成正在处理的请求，然后重新启动。",
+		"runningHint": "这台电脑上的应用可以向此地址发送请求。",
+		"copyAddress": "复制 {{address}}"
 	},
 	"profiles": {
 		"name": "方案",
@@ -64,7 +71,8 @@
 		"deleteTitle": "删除方案",
 		"deleteHint": "将从配置文件中删除 {{name}}，其中的 Provider 不受影响。",
 		"activeOrder": "正在使用方案「{{name}}」，这里调整的是它的顺序。",
-		"skipped": "方案「{{name}}」不使用此 Provider"
+		"skipped": "方案「{{name}}」不使用此 Provider",
+		"manage": "管理方案"
 	},
 	"clients": {
 		"description": "从这里启动客户端，它的请求就会经过 Monoize；除非另行设置，照常启动时仍使用你自己的账户。",
@@ -210,7 +218,8 @@
 		"titleHint": "标题可能仍使用你自己的账户生成。",
 		"appDesktop": "桌面应用",
 		"ruleConflict": "“{{role}}”已由 API 密钥页面的第 {{rule}} 条规则设定，请先在那里修改或移除。",
-		"refused": "无法这样设置 {{name}}。{{reason}}"
+		"refused": "无法这样设置 {{name}}。{{reason}}",
+		"noModels": "没有可用的模型。请检查 Provider 和正在使用的方案。"
 	},
 	"apiKeys": {
 		"requireKey": "要求 API 密钥",

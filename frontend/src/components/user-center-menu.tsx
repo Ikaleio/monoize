@@ -1,8 +1,6 @@
 import { useLocation, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
-import { Activity, Cog, Gauge, Languages, LogOut, Monitor, Moon, RefreshCw, Sun } from "lucide-react";
-import { motion } from "framer-motion";
-import * as DropdownMenuPrimitive from "@radix-ui/react-dropdown-menu";
+import { Activity, Cog, Gauge, LogOut, RefreshCw } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { useTheme } from "@/hooks/use-theme";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -20,71 +18,13 @@ import {
   DropdownMenuContent,
   DropdownMenuGroup,
   DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuPortal,
-  DropdownMenuRadioGroup,
   DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { LanguageRadioGroup } from "@/components/preference-menus";
+import { LanguageMenuRow, LanguageRadioGroup, ThemeMenuRow } from "@/components/preference-menus";
 import { PlanUsage } from "@/components/plan-usage";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { springs } from "@/components/ui/motion";
-import type { ThemePreference } from "@/lib/theme";
-
-/** Theme pill whose options are menu radio items, so arrow keys reach them. */
-function ThemeToggle() {
-  const { theme, setTheme } = useTheme();
-  const { t } = useTranslation();
-
-  const themes = [
-    { value: "light", icon: Sun, label: t("theme.light") },
-    { value: "dark", icon: Moon, label: t("theme.dark") },
-    { value: "system", icon: Monitor, label: t("theme.system") },
-  ] as const;
-
-  return (
-    <div className="flex items-center justify-between gap-2 px-2 py-1.5">
-      <span className="text-sm text-muted-foreground">{t("theme.toggle")}</span>
-      <DropdownMenuRadioGroup
-        value={theme}
-        onValueChange={(value) => setTheme(value as ThemePreference)}
-        aria-label={t("theme.toggle")}
-        className="relative flex h-8 items-center rounded-full bg-muted p-1"
-      >
-        {themes.map((item) => {
-          const Icon = item.icon;
-          const isActive = theme === item.value;
-          return (
-            <DropdownMenuPrimitive.RadioItem
-              key={item.value}
-              value={item.value}
-              onSelect={(event) => event.preventDefault()}
-              className={`relative z-10 flex h-6 w-8 items-center justify-center rounded-full transition-colors ${
-                isActive ? "text-foreground" : "text-muted-foreground hover:text-foreground"
-              }`}
-              title={item.label}
-              aria-label={item.label}
-            >
-              {isActive && (
-                <motion.div
-                  layoutId="theme-toggle-indicator"
-                  className="absolute inset-0 rounded-full bg-background shadow-sm"
-                  transition={springs.snappy}
-                />
-              )}
-              <Icon className="relative z-10 h-3.5 w-3.5" aria-hidden="true" />
-            </DropdownMenuPrimitive.RadioItem>
-          );
-        })}
-      </DropdownMenuRadioGroup>
-    </div>
-  );
-}
 
 function QuotaRow({
   label,
@@ -283,36 +223,18 @@ function UserMenuIdentity({
   );
 }
 
+function UserMenuTheme() {
+  const { theme, setTheme } = useTheme();
+  return <ThemeMenuRow value={theme} onChange={setTheme} />;
+}
+
 function UserMenuLanguage({ isMobile }: { isMobile: boolean }) {
   const { t } = useTranslation();
-
-  if (isMobile) {
-    // The menu fills a phone's width, so a side submenu would overflow the viewport.
-    return (
-      <DropdownMenuGroup>
-        <DropdownMenuLabel className="font-normal text-muted-foreground">
-          {t("userSettings.language")}
-        </DropdownMenuLabel>
-        <LanguageRadioGroup />
-      </DropdownMenuGroup>
-    );
-  }
-
   return (
-    <DropdownMenuSub>
-      <DropdownMenuSubTrigger>
-        <Languages data-icon="inline-start" aria-hidden="true" />
-        <span className="flex-1">{t("userSettings.language")}</span>
-        <span className="text-xs text-muted-foreground">
-          {t(`language.${getCurrentLanguage()}`)}
-        </span>
-      </DropdownMenuSubTrigger>
-      <DropdownMenuPortal>
-        <DropdownMenuSubContent>
-          <LanguageRadioGroup />
-        </DropdownMenuSubContent>
-      </DropdownMenuPortal>
-    </DropdownMenuSub>
+    // The menu fills a phone's width, so a side submenu would overflow the viewport.
+    <LanguageMenuRow inline={isMobile} current={t(`language.${getCurrentLanguage()}`)}>
+      <LanguageRadioGroup />
+    </LanguageMenuRow>
   );
 }
 
@@ -426,7 +348,7 @@ export function UserCenterMenu({
           </DropdownMenuItem>
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
-        <ThemeToggle />
+        <UserMenuTheme />
         <DropdownMenuSeparator />
         <UserMenuLanguage isMobile={isMobile} />
         <DropdownMenuSeparator />

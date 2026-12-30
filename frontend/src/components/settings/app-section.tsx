@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { Loader2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { FieldError } from "@/components/ui/field";
@@ -11,17 +12,11 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { toastShellError } from "@/components/service/shell-error";
-import { useTheme } from "@/hooks/use-theme";
-import { setLanguage, SUPPORTED_LANGUAGES } from "@/i18n";
+import { usePreferences } from "@/components/service/use-preferences";
+import { SUPPORTED_LANGUAGES } from "@/i18n";
 import { apiErrorMessage } from "@/lib/api-error";
 import { saveListen, shortPath, useService, type Service } from "@/lib/service";
-import {
-  openConfigFile,
-  preferredLanguage,
-  savePreferences,
-  useShell,
-  type Preferences,
-} from "@/lib/shell";
+import { openConfigFile, type Preferences } from "@/lib/shell";
 import type { ThemePreference } from "@/lib/theme";
 import { SettingRow, SettingsGroup } from "./settings-layout";
 import { SwitchRow } from "./settings-rows";
@@ -65,6 +60,7 @@ function ListenRow({ service }: { service: Service }) {
         />
         {listen !== service.listen && (
           <Button type="submit" disabled={saving || listen === ""}>
+            {saving && <Loader2 className="animate-spin" aria-hidden />}
             {t(saving ? "common.saving" : "common.save")}
           </Button>
         )}
@@ -77,20 +73,8 @@ function ListenRow({ service }: { service: Service }) {
 /** The window and its service. Each choice applies at once, except for the address. */
 export function AppSection() {
   const { t } = useTranslation();
-  const { preferences } = useShell();
-  const { setTheme } = useTheme();
+  const { preferences, save } = usePreferences();
   const { data: service } = useService();
-
-  const save = async (patch: Partial<Preferences>) => {
-    const next = { ...preferences, ...patch };
-    try {
-      await savePreferences(next);
-      if (patch.theme) setTheme(patch.theme);
-      if (patch.language) setLanguage(preferredLanguage(next));
-    } catch (error) {
-      toastShellError(error, t);
-    }
-  };
 
   return (
     <SettingsGroup id="app">

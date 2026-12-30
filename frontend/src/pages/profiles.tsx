@@ -1,7 +1,8 @@
 import { useState } from "react";
-import { FileText, Pencil, Plus, Trash2 } from "lucide-react";
+import { FileText, Loader2, Pencil, Plus, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toastShellError } from "@/components/service/shell-error";
+import { useProfileSwitch } from "@/components/service/use-profile-switch";
 import { Button } from "@/components/ui/button";
 import { ConfirmDeleteDialog } from "@/components/ui/confirm-delete-dialog";
 import { DataTableShell } from "@/components/ui/data-table-shell";
@@ -21,7 +22,6 @@ import { StatusBadge } from "@/components/ui/status";
 import { useKeptDialog } from "@/hooks/use-kept-dialog";
 import { toastApiError } from "@/lib/api-error";
 import {
-  activateProfile,
   deleteProfile,
   saveProfile,
   useProfiles,
@@ -90,7 +90,8 @@ function ProfileRow({
   profile,
   order,
   active,
-  switching,
+  disabled,
+  pending,
   onUse,
   onEdit,
   onDelete,
@@ -99,7 +100,9 @@ function ProfileRow({
   /** The providers in words. */
   order: string;
   active: boolean;
-  switching: boolean;
+  /** Another switch is on its way. */
+  disabled: boolean;
+  pending: boolean;
   onUse: () => void;
   onEdit: () => void;
   onDelete: () => void;
@@ -121,10 +124,11 @@ function ProfileRow({
             variant="outline"
             size="sm"
             className="mr-1.5"
-            disabled={switching}
+            disabled={disabled}
             aria-label={t("profiles.useItem", { name: label })}
             onClick={onUse}
           >
+            {pending && <Loader2 className="animate-spin" aria-hidden />}
             {t("profiles.use")}
           </Button>
         )}
@@ -139,7 +143,7 @@ export function ProfilesPage() {
   const profiles = useProfiles();
   const providers = useProviders();
   const service = useService();
-  const [switching, setSwitching] = useState(false);
+  const { switching, switchTo } = useProfileSwitch();
   const [deleting, setDeleting] = useState<string | null>(null);
   const editor = useKeptDialog<Profile | null>(null);
 
@@ -174,17 +178,6 @@ export function ProfilesPage() {
       profile,
     })),
   ];
-  const use = async (name: string | null) => {
-    setSwitching(true);
-    try {
-      await activateProfile(name);
-    } catch (error) {
-      toastApiError(error, t);
-    } finally {
-      setSwitching(false);
-    }
-  };
-
   return (
     <PageWrapper className="flex min-w-0 flex-col gap-4 md:gap-6">
       <PageHeader
@@ -213,8 +206,9 @@ export function ProfilesPage() {
             profile={profile}
             order={order}
             active={name === active}
-            switching={switching}
-            onUse={() => void use(name)}
+            disabled={switching !== undefined}
+            pending={switching === name}
+            onUse={() => void switchTo(name)}
             onEdit={() => editor.show(profile)}
             onDelete={() => setDeleting(name)}
           />

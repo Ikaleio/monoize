@@ -20,7 +20,7 @@ interface ConfirmDeleteDialogProps {
   /** Names the target entity or the number of targets; must differ from `title`. */
   description: ReactNode;
   /** Defaults to "Delete". */
-  confirmLabel?: string;
+  confirmLabel?: ReactNode;
   /** Runs the deletion. It must report its own failures; the dialog closes once it settles. */
   onConfirm: () => Promise<unknown> | void;
 }

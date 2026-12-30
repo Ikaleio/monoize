@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Loader2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import {
@@ -23,6 +24,7 @@ import {
   optionFieldId,
   optionLabel,
 } from "./clients";
+import type { ClientWork } from "./launch-button";
 import { ModelSelect } from "./model-select";
 
 /** Stands for no value, which a select cannot hold. */
@@ -33,7 +35,7 @@ function OptionField({
   id,
   label,
   unset,
-  disabled,
+  busy,
   missing,
   onChange,
 }: {
@@ -42,7 +44,7 @@ function OptionField({
   label: string;
   /** Says who decides while the option has no value. */
   unset: string;
-  disabled: boolean;
+  busy: ClientWork | null;
   missing: boolean;
   onChange: (value: string | null) => void;
 }) {
@@ -60,9 +62,18 @@ function OptionField({
     return known ? t(known.labelKey) : choice;
   };
   const { required, choices } = option;
+  const disabled = busy !== null;
   return (
     <Field className="gap-2" data-invalid={missing || undefined}>
-      <FieldLabel htmlFor={id}>{label}</FieldLabel>
+      <FieldLabel htmlFor={id}>
+        {label}
+        {busy === option.id && (
+          <Loader2
+            className="size-3.5 animate-spin text-muted-foreground"
+            aria-hidden="true"
+          />
+        )}
+      </FieldLabel>
       {option.kind === "model" ? (
         <ModelSelect
           id={id}
@@ -104,7 +115,8 @@ function OptionField({
 
 type FieldsProps = {
   client: Client;
-  disabled: boolean;
+  /** What is on its way. Nothing can be changed meanwhile. */
+  busy: ClientWork | null;
   /** The user tried to go on, so an option without a value is marked. */
   checked: boolean;
   onChange: (option: ClientOption, value: string | null) => void;
@@ -113,7 +125,7 @@ type FieldsProps = {
 function OptionGrid({
   client,
   options,
-  disabled,
+  busy,
   checked,
   onChange,
 }: FieldsProps & { options: ClientOption[] }) {
@@ -131,7 +143,7 @@ function OptionGrid({
               ? t("clients.changedOnKeys")
               : t("clients.ownChoice", { name: client.name })
           }
-          disabled={disabled}
+          busy={busy}
           missing={checked && option.required && option.value === null}
           onChange={(value) => onChange(option, value)}
         />

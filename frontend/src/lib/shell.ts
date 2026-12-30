@@ -46,6 +46,8 @@ declare global {
 
 type State = {
   service: ServiceStatus;
+  installing: boolean;
+  installError: ShellError | null;
   preferences: Preferences;
 };
 
@@ -64,6 +66,8 @@ let lastId = 0;
 const current = () =>
   (state ??= {
     service: "connecting",
+    installing: false,
+    installError: null,
     preferences: window.monoize.preferences,
   });
 
@@ -77,7 +81,11 @@ const post = (message: object) =>
 
 function receive(message: Message, handlers: Handlers) {
   if ("id" in message) waiting.get(message.id)?.(message);
-  else if ("type" in message) update({ service: message.status });
+  else if ("type" in message)
+    update({
+      service: message.status,
+      ...(message.status === "online" && { installError: null }),
+    });
   else if (message.event === "settings") handlers.onSettings();
   else
     handlers.onFailure(new ShellError(message.data.code, message.data.message));
@@ -124,8 +132,17 @@ export function preferredLanguage(
   return tag.startsWith("ja") ? "ja" : "en";
 }
 
-/** Installs the service if there is none, and starts it. */
-export const installService = () => call("install");
+/** Installs the service if there is none, and starts it. `useShell` tells how it goes. */
+export async function installService() {
+  update({ installing: true, installError: null });
+  try {
+    await call("install");
+  } catch (error) {
+    update({ installError: error as ShellError });
+  } finally {
+    update({ installing: false });
+  }
+}
 
 /** Opens the service's own file, or one that belongs to a client, in the user's editor. */
 export const openConfigFile = (file?: { client: ClientKind; path: string }) =>

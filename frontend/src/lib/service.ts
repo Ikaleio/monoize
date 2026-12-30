@@ -130,8 +130,28 @@ export const saveListen = (listen: string, revision: string) =>
   writeService(basedOn("/service", revision), json("PATCH", { listen }));
 export const activateProfile = (name: string | null) =>
   writeService("/service/profile", json("PUT", { name }));
-export const restartService = () =>
-  api.request("/service/restart", json("POST"));
+
+/** Lite lets the requests that are running finish first, and has no address meanwhile. */
+export const isRestarting = ({ health, serving, restart_required }: Service) =>
+  restart_required &&
+  serving === null &&
+  (health.status === "running" || health.status === "needs_upstream");
+
+/** Resolves when the restart has begun. `isRestarting` holds until Lite reports its new state. */
+export async function restartService() {
+  void mutate(
+    SERVICE,
+    (service?: Service) =>
+      service && { ...service, serving: null, restart_required: true },
+    false,
+  );
+  try {
+    await api.request("/service/restart", json("POST"));
+  } catch (error) {
+    void mutate(SERVICE);
+    throw error;
+  }
+}
 
 async function writeProfiles(path: string, init: RequestInit) {
   try {
