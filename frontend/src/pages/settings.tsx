@@ -68,6 +68,8 @@ import { SettingsPageSkeleton } from "@/components/settings/settings-skeleton";
 import { AppSection } from "@/components/settings/app-section";
 import { SiteSection } from "@/components/settings/site-section";
 import { AccessSection } from "@/components/settings/access-section";
+import { MailSection } from "@/components/settings/mail-section";
+import { mailValidationMessage } from "@/components/settings/mail-entries";
 import { ModelsSection } from "@/components/settings/models-section";
 import { RoutingSection } from "@/components/settings/routing-section";
 import { BillingSection } from "@/components/settings/billing-section";
@@ -87,6 +89,20 @@ function servedModelIds(providers: Provider[]): string[] {
     .flatMap((provider) => provider.channels)
     .filter((channel) => channel.enabled && channel.weight > 0);
   return [...new Set(channels.flatMap((channel) => Object.keys(channel.models)))].sort();
+}
+
+function useInvalidSettings() {
+  const [invalidEntryIds, setInvalidEntryIds] = useState<ReadonlySet<string>>(new Set());
+  const reportValidity = useCallback((entryId: string, valid: boolean) => {
+    setInvalidEntryIds((previous) => {
+      if (previous.has(entryId) !== valid) return previous;
+      const next = new Set(previous);
+      if (valid) next.delete(entryId);
+      else next.add(entryId);
+      return next;
+    });
+  }, []);
+  return { invalidEntryIds, reportValidity };
 }
 
 export function SettingsPage() {
@@ -116,7 +132,7 @@ export function SettingsPage() {
   const settingParam = searchParams.get("setting");
   const [query, setQuery] = useState("");
   const [fieldError, setFieldError] = useState<SettingsFieldError | null>(null);
-  const [invalidEntryIds, setInvalidEntryIds] = useState<ReadonlySet<string>>(new Set());
+  const { invalidEntryIds, reportValidity } = useInvalidSettings();
   const [jump, setJump] = useState<{
     id: string;
     focus: boolean;
@@ -244,16 +260,6 @@ export function SettingsPage() {
     setJump({ id, focus: false, ...options });
   };
 
-  const reportValidity = useCallback((entryId: string, valid: boolean) => {
-    setInvalidEntryIds((previous) => {
-      if (previous.has(entryId) !== valid) return previous;
-      const next = new Set(previous);
-      if (valid) next.delete(entryId);
-      else next.add(entryId);
-      return next;
-    });
-  }, []);
-
   const handleSelectCategory = (id: SettingsCategoryId) => {
     setActiveCategory(id);
     if (search) {
@@ -324,11 +330,10 @@ export function SettingsPage() {
           resolved.redirectIndex === undefined ? undefined : sentRedirectRows[resolved.redirectIndex];
         const { classificationRule } = resolved;
         const message =
-          redirectIndex === undefined
-            ? t("settings.invalidSettingValue", {
-                label: settingEntryLabel(getSettingEntry(resolved.entryId), t),
-              })
-            : t("settings.invalidRedirectRule", { index: redirectIndex + 1 });
+          redirectIndex !== undefined
+            ? t("settings.invalidRedirectRule", { index: redirectIndex + 1 })
+            : (mailValidationMessage(error, currentSettings, settings.smtp_host, t) ??
+              t("settings.invalidSettingValue", { label: settingEntryLabel(getSettingEntry(resolved.entryId), t) }));
         setFieldError({ entryId: resolved.entryId, message, redirectIndex, classificationRule });
         toast.error(message);
         // The redirect editor focuses its own row.
@@ -411,6 +416,14 @@ export function SettingsPage() {
       case "access":
         return features.accounts && (
           <AccessSection settings={currentSettings} onChange={handleChange} server={server.local} />
+        );
+      case "mail":
+        return features.accounts && (
+          <MailSection
+            settings={currentSettings} storedHost={settings?.smtp_host} onChange={handleChange}
+            onFieldError={(entryId, message) => setFieldError({ entryId, message })}
+            saving={saving} invalidPort={invalidEntryIds.has("smtp_port")}
+          />
         );
       case "models":
         return (

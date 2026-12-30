@@ -12,6 +12,25 @@ description: What to turn on and off once your site is on the internet, and what
 
 With **Open** registration, anyone can sign up. Invite codes are optional and can grant credit, a plan, or access to groups. Leave **Require human verification** on and review your public groups, plans, and prices first. See [Users and groups](./users-and-groups.mdx).
 
+## Set up email
+
+Open **System Settings → Email (SMTP)**. Leave it unconfigured if you don't want Monoize to send mail.
+
+1. Enter the **Public site URL** that users open in their browser, for example `https://ai.example.com`, with no path or trailing slash. Password reset links use this address. Changing it also changes the [payment callback address](./recharge.mdx).
+2. Enter the SMTP host, port and sender address. Use the encryption mode your provider specifies. **TLS** encrypts the connection from the start (usually port 465). **STARTTLS** upgrades it before sign-in (usually port 587). If the upgrade fails, Monoize won't send the message. Enter both the SMTP username and password, or leave both blank for a relay without sign-in.
+3. Leave **Mail proxy URL** blank for a direct connection. The global proxy never applies to mail. To use a proxy, enter its full URL, for example `socks5h://user:password@proxy.example:1080`. With `http`, `https` and `socks5h`, the proxy resolves the mail server name. With `socks5`, Monoize resolves it. If the proxy fails, Monoize never retries directly.
+4. Enter your own address as the test recipient and click **Send test email**. This uses the values on screen before you save. Check your inbox, then save. When changing the SMTP host, enter its password again. To change a proxy with a saved password, enter the full URL again.
+
+Use **None** only with a trusted local relay: the SMTP password and messages travel in plain text. **Accept invalid certificates** keeps encryption but skips checks of the SMTP certificate chain, host name and expiry. Someone between Monoize and the mail server could then read the SMTP password. The proxy's own certificate checks stay on.
+
+### Verify email addresses
+
+Turn on **Require email verification at sign-up** to require a six-digit code for new accounts. Keep SMTP and the public URL configured while this is on. The first account doesn't need a code. If an invite code is required or entered, it is checked before the email is sent. An address already verified on another account receives that account's username and sign-in instructions instead of a code.
+
+Existing addresses, including those used for Gravatar, start unverified. In **Account Settings**, save your address and click **Verify**. Only one account can verify an address. Changing it clears verification, even if an admin makes the change. An admin who has confirmed ownership can mark the address verified in **Users**.
+
+Codes expire after 10 minutes or 5 wrong attempts. A new code replaces the old one. Wait at least 60 seconds between requests. Sign-up and address verification share a limit of 5 emails per address and 20 per client IP per hour. Password reset requests have the same limits, counted separately.
+
 ## Human verification
 
 This is on by default and asks for one click before signing in, registering, or using a passkey. The browser solves a small puzzle, and no external service is involved.
@@ -46,9 +65,11 @@ A passkey only works on the domain where you added it. If you move to a new doma
 
 If you lost your phone or your authenticator, try a recovery code first. Type it where you'd normally enter the authenticator code. If you've added a passkey, you can also sign in with that, with no code needed.
 
-Regular users can ask an admin. The admin edits the user in **Users**, turns on **Disable two-factor authentication**, and saves. A forgotten password is replaced in the same place. For an admin account, the super admin has to do this.
+If you forgot your password, choose **Forgot password?** and enter your verified address. The email includes your username and a link good for 30 minutes. For privacy, the page gives the same answer even if the address isn't verified on any account. Opening the link doesn't use it up. Submitting a new password signs out all sessions and invalidates all other reset links. Two-factor authentication stays on. Passkeys and access tokens still work, so review them after signing in.
 
-If the super admin is locked out, the only way back in is to edit the database on the server. Stop Monoize, make a [backup](./upgrade.mdx), and then run this with your own username:
+If the site doesn't send email or you haven't verified an address, contact an admin. After checking your identity, the admin can open your account in **Users**, choose **Create reset link** and send the one-time link privately. It expires after 24 hours and is shown only once. To remove a lost authenticator, the admin can select **Disable two-factor authentication** and save. Only the super admin can do this for another admin.
+
+If none of these options works for the super admin, you can recover access on the server. Stop Monoize, make a [backup](./upgrade.mdx), and then run this with your own username:
 
 ```sql
 DELETE FROM user_two_factor
@@ -63,13 +84,14 @@ SET password_hash = (SELECT password_hash FROM users WHERE username = 'helper')
 WHERE username = 'root_admin';
 ```
 
-If registration is closed or requires an invite, restrict access to the site and run this statement while Monoize is stopped. Start Monoize, register `helper`, stop it again, and run the statement above:
+If registration is closed, requires an invite or requires an email code you cannot receive, restrict access to the site and run these statements while Monoize is stopped. Note the current values first. Start Monoize, register `helper`, stop it again, and run the statement above:
 
 ```sql
 UPDATE system_settings SET value = 'open' WHERE key = 'registration_mode';
+UPDATE system_settings SET value = 'false' WHERE key = 'email_verification_required';
 ```
 
-Open the database with `sqlite3 data/monoize.db` for SQLite, or with `psql` for PostgreSQL. As soon as you're signed in, change the password, delete `helper`, and restore your registration setting before reopening the site.
+Open the database with `sqlite3 data/monoize.db` for SQLite, or with `psql` for PostgreSQL. As soon as you're signed in, change the password, delete `helper`, and restore both registration settings before reopening the site.
 
 ## Upstream details in error messages
 

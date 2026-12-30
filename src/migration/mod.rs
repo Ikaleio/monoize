@@ -97,6 +97,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261230_000088_request_log_arrived_at_once::Migration),
             Box::new(m20261230_000089_access_tokens::Migration),
             Box::new(m20261230_000090_codes::Migration),
+            Box::new(m20261230_000091_email::Migration),
         ]
     }
 }
@@ -329,3 +330,4 @@ mod m20261230_000086_recharge_queries;
 mod m20261230_000088_request_log_arrived_at_once;
 mod m20261230_000089_access_tokens;
 mod m20261230_000090_codes;
+mod m20261230_000091_email;

@@ -53,6 +53,9 @@ const loginRoute = createPreloadable(
       default: (await import("@/pages/login")).LoginPage,
     })),
 );
+const resetPasswordRoute = createPreloadable(
+  features.accounts && (() => import("@/pages/reset-password")),
+);
 const adminDashboardRoute = createPreloadable(
   features.usage &&
     (async () => ({
@@ -169,6 +172,7 @@ const notFoundRoute = createPreloadable(async () => ({
 }));
 
 export const LoginPage = loginRoute.Component;
+export const ResetPasswordPage = resetPasswordRoute.Component;
 export const AdminDashboardPage = adminDashboardRoute.Component;
 export const ProvidersPage = providersRoute.Component;
 export const ApiKeysPage = apiKeysRoute.Component;

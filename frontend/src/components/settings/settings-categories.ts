@@ -1,4 +1,5 @@
 import * as features from "@/features";
+import { MAIL_ENTRIES } from "./mail-entries";
 import { SERVER_ENTRIES, type ServerSettingId } from "./server-entries";
 
 /**
@@ -83,6 +84,12 @@ const ALL_CATEGORIES = [
     descriptionKey: "settings.categoryAccessDescription",
   },
   {
+    id: "mail",
+    section: "site",
+    titleKey: "mail.title",
+    descriptionKey: "mail.description",
+  },
+  {
     id: "models",
     section: "site",
     titleKey: "settings.categoryModels",
@@ -164,6 +171,7 @@ const SERVER_ROW_GROUPS = {
 
 export const SETTINGS_GROUPS = {
   app: { category: "app" },
+  mail: { category: "mail", descriptionKey: "mail.description" },
   site: { category: "site" },
   "site.dashboard": {
     category: "site",
@@ -305,6 +313,7 @@ const APP_ENTRIES = features.shell
   : [];
 
 const SITE_ENTRIES = [
+  ...MAIL_ENTRIES,
   {
     id: "site_name",
     group: "site",

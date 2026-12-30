@@ -7,6 +7,7 @@ pub mod db_cache;
 pub mod entity;
 pub mod frontend;
 pub mod legacy_transform_migration;
+mod mail;
 pub mod migration;
 pub mod model_capability_store;
 pub mod model_price_store;

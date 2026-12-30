@@ -1,5 +1,6 @@
 use super::*;
 use crate::resources::memory::{Charge, Kind};
+type BoxedIo = Box<dyn crate::tunnel::Stream>;
 
 use futures_util::{SinkExt, StreamExt};
 use std::io;
@@ -17,10 +18,6 @@ use tokio_tungstenite::tungstenite::protocol::{
 pub(crate) fn message_max_bytes() -> usize {
     crate::runtime_settings::current().responses_ws_message_max_bytes
 }
-
-pub(super) trait WsIo: AsyncRead + AsyncWrite + Unpin + Send {}
-impl<T> WsIo for T where T: AsyncRead + AsyncWrite + Unpin + Send {}
-pub(super) type BoxedIo = Box<dyn WsIo>;
 
 // Tungstenite retains its peak read and write Vec capacities for the life of a
 // socket. Keep read-ahead in a small outer BufReader capped at WS frame

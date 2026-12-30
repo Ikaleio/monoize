@@ -8,6 +8,7 @@ export const LOCAL_USER: User = {
   created_at: "",
   enabled: true,
   two_factor_enabled: false,
+  email_verified: false,
   balance_nano_usd: "0",
   balance_usd: "0",
   balance_unlimited: true,

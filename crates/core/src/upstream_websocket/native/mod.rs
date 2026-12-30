@@ -6,12 +6,12 @@
 //! would be lost with the next break.
 
 use super::connect;
-use super::wire::BoxedIo;
 use super::{HandshakeError, UpstreamWsTarget, policy_digest, queue_credit};
 use crate::config::ProviderType;
 use crate::egress::Egress;
 use crate::keyed_hash::Digest;
 use crate::monoize_routing::{MonoizeProvider, MonoizeRuntimeConfig};
+use crate::tunnel::BoxedIo;
 use crate::urp::{
     remote::draft::{Draft, Known},
     remote::frame::{

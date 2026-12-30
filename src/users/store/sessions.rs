@@ -97,7 +97,7 @@ impl UserStore {
         ))
         .await
         .map_err(|e| e.to_string())?;
-        self.delete_user_sessions_tx(&tx, user_id).await?;
+        self.revoke_sign_in_tx(&tx, user_id).await?;
         tx.execute_raw(self.db.stmt(
             r#"INSERT INTO sessions (id, user_id, token, created_at, expires_at)
                VALUES ($1, $2, $3, $4, $5)"#,
@@ -180,11 +180,17 @@ impl UserStore {
         Ok(())
     }
 
-    pub(super) async fn delete_user_sessions_tx(
+    pub(super) async fn revoke_sign_in_tx(
         &self,
         tx: &DatabaseTransaction,
         user_id: &str,
     ) -> Result<(), String> {
+        tx.execute_raw(self.db.stmt(
+            "DELETE FROM password_resets WHERE user_id = $1",
+            vec![user_id.into()],
+        ))
+        .await
+        .map_err(|e| e.to_string())?;
         tx.execute_raw(self.db.stmt(
             "DELETE FROM sessions WHERE user_id = $1",
             vec![user_id.into()],

@@ -32,9 +32,10 @@ impl TrustedProxyConfig {
     }
 
     pub fn contains(&self, address: IpAddr) -> bool {
+        let canonical = address.to_canonical();
         self.networks
             .iter()
-            .any(|network| network.contains(&address))
+            .any(|network| network.contains(&address) || network.contains(&canonical))
     }
 }
 
@@ -61,7 +62,7 @@ pub(crate) async fn canonical_client_ip_middleware(
     next.run(request).await
 }
 
-pub(crate) fn canonical_client_ip_from_headers(headers: &HeaderMap) -> Option<IpAddr> {
+pub fn canonical_client_ip_from_headers(headers: &HeaderMap) -> Option<IpAddr> {
     headers
         .get(&CANONICAL_CLIENT_IP_HEADER)
         .and_then(|value| value.to_str().ok())
@@ -73,6 +74,7 @@ fn canonical_client_ip(
     headers: &HeaderMap,
     trusted_proxies: &TrustedProxyConfig,
 ) -> IpAddr {
+    let peer = peer.to_canonical();
     if !trusted_proxies.contains(peer) {
         return peer;
     }
@@ -89,7 +91,13 @@ fn canonical_client_ip(
         .iter()
         .rev()
         .flat_map(|line| line.to_str().unwrap_or_default().rsplit(','))
-        .map_while(|address| address.trim().parse().ok())
+        .map_while(|address| {
+            address
+                .trim()
+                .parse::<IpAddr>()
+                .ok()
+                .map(|ip| ip.to_canonical())
+        })
         .find(|address| !trusted_proxies.contains(*address))
         .unwrap_or(peer)
 }

@@ -1,4 +1,10 @@
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import { useLocation } from "react-router-dom";
+import { mutate } from "swr";
+import { EmailCodeField } from "@/components/email-code-field";
+import { StatusBadge } from "@/components/ui/status";
+import { useEmailCode } from "@/hooks/use-email-code";
+import { sendVerificationCode, verifyEmail } from "@/lib/api-mail";
 import { useTranslation } from "react-i18next";
 import { Save } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -31,8 +37,9 @@ import {
 } from "@/components/ui/motion";
 import { PageHeader } from "@/components/ui/page-header";
 import type { User } from "@/lib/api";
-import { apiErrorParam, toastApiError } from "@/lib/api-error";
-import { updateMeOptimistic } from "@/lib/swr";
+import { isValidEmail } from "@/lib/email";
+import { apiErrorMessage, apiErrorParam, toastApiError } from "@/lib/api-error";
+import { updateMeOptimistic, usePublicSettings, SWR_KEYS } from "@/lib/swr";
 import { getGravatarUrl } from "@/lib/utils";
 import { UserGroupAccessBadge } from "@/components/GroupsBadge";
 import { TwoFactorSettings } from "@/components/two-factor-settings";
@@ -41,15 +48,6 @@ import { AccessTokenSettings } from "@/components/access-token-settings";
 
 const MIN_PASSWORD_LENGTH = 8;
 const SAVED_FEEDBACK_MS = 2000;
-
-/** Same rule as the backend `normalize_email` (dashboard-ui-layout.spec.md US6). */
-function isValidEmail(email: string): boolean {
-  if (email.length > 254 || /\s/.test(email)) return false;
-  const at = email.indexOf("@");
-  if (at <= 0 || email.indexOf("@", at + 1) !== -1) return false;
-  const domain = email.slice(at + 1);
-  return domain.includes(".") && domain.split(".").every(Boolean);
-}
 
 interface PasswordErrors {
   current?: string;
@@ -229,7 +227,63 @@ function usePasswordForm(
   };
 }
 
-function ProfileCard({
+function useEmailVerification(
+  user: User | null,
+  emailDirty: boolean,
+  savingEmail: boolean,
+) {
+  const { t } = useTranslation();
+  const { data: settings } = usePublicSettings();
+  const [busy, setBusy] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState("");
+  const emailCode = useEmailCode(
+    user?.email ?? "",
+    user ? `monoize:verify-email:${user.id}` : undefined,
+  );
+  const enabled = !!settings?.email_enabled;
+  const saved = Boolean(enabled && user?.email && !emailDirty && !savingEmail);
+  const verify = saved && !user?.email_verified;
+  const enterCode = verify && emailCode.sent;
+
+  async function verifyAddress(send: boolean) {
+    if (busy || !verify || (!send && !emailCode.validate())) return;
+    setError("");
+    setBusy(true);
+    setSending(send);
+    try {
+      if (send) {
+        const result = await sendVerificationCode();
+        emailCode.sentCode(result.retry_after_seconds);
+      } else {
+        const updated = await verifyEmail(emailCode.code.trim());
+        emailCode.clearStored();
+        await mutate(SWR_KEYS.ME, updated, false);
+        void mutate(SWR_KEYS.USERS);
+      }
+    } catch (err) {
+      if (!emailCode.handleError(err)) setError(apiErrorMessage(err, t));
+    } finally {
+      setBusy(false);
+      setSending(false);
+    }
+  }
+
+  return {
+    enabled,
+    saved,
+    verify,
+    enterCode,
+    busy,
+    sending,
+    error,
+    setError,
+    emailCode,
+    verifyAddress,
+  };
+}
+
+function ProfileEmail({
   user,
   form,
 }: {
@@ -239,6 +293,107 @@ function ProfileCard({
   const { t } = useTranslation();
   const emailId = useId();
   const emailRef = useRef<HTMLInputElement>(null);
+  const {
+    enabled,
+    saved,
+    verify,
+    enterCode,
+    busy,
+    sending,
+    error,
+    setError,
+    emailCode,
+    verifyAddress,
+  } = useEmailVerification(user, form.emailDirty, form.savingEmail);
+
+  function submit(event: React.FormEvent) {
+    event.preventDefault();
+    if (verify) void verifyAddress(!enterCode);
+    else if (form.emailDirty && !form.savingEmail) {
+      emailCode.clearStored();
+      void form.handleSaveEmail(event, emailRef.current);
+    }
+  }
+
+  return (
+    <form noValidate onSubmit={submit} className="space-y-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <Label htmlFor={emailId}>{t("userSettings.email")}</Label>
+        {saved && user && (
+          <StatusBadge
+            role="status"
+            variant={user.email_verified ? "success" : "warning"}
+          >
+            {t(user.email_verified ? "mail.verified" : "mail.unverified")}
+          </StatusBadge>
+        )}
+      </div>
+      <div className="flex items-center gap-2">
+        <Input
+          ref={emailRef}
+          id={emailId}
+          type="email"
+          autoComplete="email"
+          className="min-w-0"
+          value={form.email}
+          readOnly={busy || form.savingEmail}
+          aria-invalid={!!form.emailError}
+          onChange={(event) => {
+            form.setEmail(event.target.value);
+            form.setSavedEmail(false);
+            form.setEmailError("");
+            setError("");
+          }}
+        />
+        {!saved && (
+          <Button type="submit" disabled={form.savingEmail || !form.emailDirty}>
+            <Save aria-hidden />
+            {t(
+              form.savingEmail
+                ? "common.saving"
+                : form.savedEmail
+                  ? "common.saved"
+                  : "common.save",
+            )}
+          </Button>
+        )}
+        {verify && !enterCode && (
+          <Button type="submit" disabled={busy}>
+            {t(busy ? "mail.sending" : "mail.verify")}
+          </Button>
+        )}
+      </div>
+      <FieldDescription>
+        {t(enabled ? "mail.profileHint" : "userSettings.emailDescription")}
+      </FieldDescription>
+      {form.emailError && <FieldError>{form.emailError}</FieldError>}
+      {enterCode && (
+        <div className="max-w-md space-y-3 pt-2">
+          <EmailCodeField
+            state={emailCode}
+            busy={busy}
+            resending={sending}
+            resend={() => void verifyAddress(true)}
+            onCodeChange={() => setError("")}
+          />
+          <Button type="submit" disabled={busy}>
+            {t(busy && !sending ? "common.loading" : "mail.confirm")}
+          </Button>
+        </div>
+      )}
+      {error && <FieldError>{error}</FieldError>}
+    </form>
+  );
+}
+
+function ProfileCard({
+  user,
+  form,
+}: {
+  user: User | null;
+  form: ProfileEmailForm;
+}) {
+  const { t } = useTranslation();
   const gravatarUrl = getGravatarUrl(user?.email, 96);
   return (
     <Card>
@@ -261,49 +416,7 @@ function ProfileCard({
           </div>
         </div>
         <Separator />
-        <form
-          onSubmit={(event) =>
-            void form.handleSaveEmail(event, emailRef.current)
-          }
-          noValidate
-          className="max-md:grid max-md:grid-cols-[minmax(0,1fr)_auto] max-md:gap-2 md:space-y-2"
-        >
-          <Label htmlFor={emailId} className="col-span-2">
-            {t("userSettings.email")}
-          </Label>
-          <Input
-            ref={emailRef}
-            id={emailId}
-            type="email"
-            autoComplete="email"
-            value={form.email}
-            onChange={(e) => {
-              form.setEmail(e.target.value);
-              form.setSavedEmail(false);
-              form.setEmailError("");
-            }}
-            aria-invalid={form.emailError ? true : undefined}
-          />
-          <FieldDescription className="col-span-2">
-            {t("userSettings.emailDescription")}
-          </FieldDescription>
-          {form.emailError && (
-            <FieldError className="col-span-2">{form.emailError}</FieldError>
-          )}
-          <Button
-            type="submit"
-            disabled={form.savingEmail || !form.emailDirty}
-            size="sm"
-            className="max-md:col-start-2 max-md:row-start-2 max-md:h-9"
-          >
-            <Save data-icon="inline-start" aria-hidden="true" />
-            {form.savingEmail
-              ? t("common.saving")
-              : form.savedEmail
-                ? t("common.saved")
-                : t("common.save")}
-          </Button>
-        </form>
+        <ProfileEmail user={user} form={form} />
       </CardContent>
     </Card>
   );
@@ -438,7 +551,9 @@ function SecurityCard({
         <CardTitle>{t("userSettings.security")}</CardTitle>
       </CardHeader>
       <CardContent className="space-y-5 max-md:space-y-3 max-md:p-4 max-md:pt-0">
-        <PasskeySettings key={`passkeys-${user?.id}`} />
+        <div id="passkeys" tabIndex={-1} className="scroll-mt-4">
+          <PasskeySettings key={`passkeys-${user?.id}`} />
+        </div>
         <Separator />
         <TwoFactorSettings key={user?.id} />
         <Separator />
@@ -453,6 +568,13 @@ export function UserSettingsPage() {
   const { user, changePassword } = useAuth();
   const emailForm = useProfileEmail(user);
   const passwordForm = usePasswordForm(changePassword);
+  const { hash } = useLocation();
+  useEffect(() => {
+    if (hash !== "#access-tokens" && hash !== "#passkeys") return;
+    const target = document.getElementById(hash.slice(1));
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: "start" });
+  }, [hash]);
   const guard = useUnsavedChangesGuard(
     emailForm.emailDirty || passwordForm.dirty,
   );
@@ -480,7 +602,9 @@ export function UserSettingsPage() {
 
         {user && (
           <StaggerItem>
-            <AccessTokenSettings key={user.id} user={user} />
+            <div id="access-tokens" tabIndex={-1} className="scroll-mt-4">
+              <AccessTokenSettings key={user.id} user={user} />
+            </div>
           </StaggerItem>
         )}
       </StaggerList>

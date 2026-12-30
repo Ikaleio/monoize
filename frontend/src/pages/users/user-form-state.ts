@@ -27,6 +27,7 @@ export interface UserForm {
   disableTwoFactor: boolean;
   role: User["role"];
   email: string;
+  emailVerified: boolean;
   includePublicGroups: boolean;
   groupIds: string[];
   balanceMode: "set" | "add";
@@ -42,6 +43,7 @@ export const EMPTY_USER_FORM: UserForm = {
   disableTwoFactor: false,
   role: "user",
   email: "",
+  emailVerified: false,
   includePublicGroups: true,
   groupIds: [],
   balanceMode: "set",
@@ -67,6 +69,7 @@ const USER_FIELD_BY_PARAM: Record<string, UserFormField> = {
   username: "username",
   password: "password",
   email: "email",
+  email_verified: "email",
   balance: "balance",
   balance_note: "balanceNote",
 };
@@ -96,6 +99,7 @@ export function draftFromTarget(target: UserDialogTarget | null): UserForm {
     username: target.user.username,
     role: target.user.role,
     email: target.user.email ?? "",
+    emailVerified: target.user.email_verified,
     includePublicGroups: target.user.include_public_groups,
     groupIds: target.user.group_ids ?? [],
     balanceUsd: target.user.balance_usd,
@@ -169,6 +173,12 @@ export function buildUserUpdate(
   if (form.role !== user.role) updates.role = form.role;
   const email = form.email.trim() || null;
   if (email !== (user.email ?? null)) updates.email = email;
+  if (
+    email &&
+    form.emailVerified !== (updates.email === undefined && user.email_verified)
+  ) {
+    updates.email_verified = form.emailVerified;
+  }
   if (form.includePublicGroups !== user.include_public_groups) {
     updates.include_public_groups = form.includePublicGroups;
   }
@@ -336,7 +346,13 @@ export function useUserFormController({
   const setNano = usdDecimalToNano(form.balanceUsd, true);
 
   const patch = (next: Partial<UserForm>, clear: UserFormField[] = []) => {
-    setForm((prev) => ({ ...prev, ...next }));
+    setForm((prev) => {
+      if (next.email === undefined || next.email.trim() === prev.email.trim())
+        return { ...prev, ...next };
+      const emailVerified =
+        next.email.trim() === initialForm.email && initialForm.emailVerified;
+      return { ...prev, ...next, emailVerified };
+    });
     if (clear.length > 0) {
       setErrors((prev) => {
         const copy = { ...prev };

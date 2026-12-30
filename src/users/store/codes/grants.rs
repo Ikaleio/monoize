@@ -27,17 +27,18 @@ impl UserStore {
         self.api_key_cache.invalidate_by_user_id(user_id);
     }
 
-    async fn lock_code_tx(
+    async fn query_code_on(
         &self,
-        tx: &DatabaseTransaction,
+        conn: &impl ConnectionTrait,
         kind: CodeKind,
         code: &str,
+        for_update: bool,
     ) -> Result<QueryResult, CodeError> {
         let code = code.trim();
         if code.is_empty() || code.len() > 64 {
             return Err(CodeError::Invalid);
         }
-        let lock = if self.db.is_postgres() {
+        let lock = if for_update && self.db.is_postgres() {
             " FOR UPDATE"
         } else {
             ""
@@ -46,7 +47,7 @@ impl UserStore {
             "SELECT * FROM {} WHERE code = $1 OR replace(code, '-', '') = $1{lock}",
             kind.table()
         );
-        let row = tx
+        let row = conn
             .query_one_raw(self.db.stmt(&sql, vec![code.to_ascii_uppercase().into()]))
             .await?
             .ok_or(CodeError::Invalid)?;
@@ -56,12 +57,24 @@ impl UserStore {
         Ok(row)
     }
 
-    pub(in crate::users::store) async fn lock_usable_invite_tx(
+    async fn lock_code_tx(
         &self,
         tx: &DatabaseTransaction,
+        kind: CodeKind,
         code: &str,
+    ) -> Result<QueryResult, CodeError> {
+        self.query_code_on(tx, kind, code, true).await
+    }
+
+    pub(in crate::users::store) async fn check_usable_invite_on(
+        &self,
+        conn: &impl ConnectionTrait,
+        code: &str,
+        for_update: bool,
     ) -> Result<(QueryResult, Timestamp), CodeError> {
-        let row = self.lock_code_tx(tx, CodeKind::Invite, code).await?;
+        let row = self
+            .query_code_on(conn, CodeKind::Invite, code, for_update)
+            .await?;
         let now = Timestamp::now();
         let now_raw = crate::timestamps::rfc3339(now);
         let expires: Option<String> = row.try_get("", "expires_at")?;
@@ -74,6 +87,14 @@ impl UserStore {
             return Err(CodeError::Exhausted);
         }
         Ok((row, now))
+    }
+
+    pub(in crate::users::store) async fn lock_usable_invite_tx(
+        &self,
+        tx: &DatabaseTransaction,
+        code: &str,
+    ) -> Result<(QueryResult, Timestamp), CodeError> {
+        self.check_usable_invite_on(tx, code, true).await
     }
 
     async fn take_code_use_tx(

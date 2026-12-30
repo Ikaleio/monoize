@@ -40,6 +40,7 @@ import {
   ProvidersPage,
   RequestCapturePage,
   RequestLogsPage,
+  ResetPasswordPage,
   SettingsPage,
   UserSettingsPage,
   UsersPage,
@@ -187,6 +188,7 @@ export const router = createBrowserRouter([
     children: routes([
       { index: true, element: <Navigate to="/dashboard" replace /> },
       features.accounts && { path: "login", ...page("auth.signIn", <LoginPage />, { skeleton: "login" }) },
+      features.accounts && { path: "reset-password", ...page("mail.reset", <ResetPasswordPage />, { skeleton: "login" }) },
       {
         element: <DashboardLayout />,
         children: [

@@ -78,6 +78,9 @@ pub struct UpdateSettingsRequest {
     pub price_sync_new_api_base_url: Option<String>,
     pub price_sync_new_api_token: Option<String>,
     pub recharge_public_origin: Option<String>,
+    #[serde(flatten)]
+    pub smtp: crate::settings::smtp::SmtpUpdate,
+    pub email_verification_required: Option<bool>,
 }
 
 /// SSU-27: reports the offending rule through `param` so the console can jump to its row.
@@ -107,7 +110,8 @@ fn validate_global_model_redirects(rules: &[ModelRedirectRule]) -> AppResult<()>
 }
 
 /// MP-Y2: read APIs never return a stored token; `""` = unset, `"__set__"` = set.
-fn mask_price_sync_token(settings: &mut crate::settings::SystemSettings) {
+fn mask_secrets(settings: &mut crate::settings::SystemSettings) {
+    settings.smtp.mask();
     if !settings.price_sync_new_api_token.is_empty() {
         settings.price_sync_new_api_token = "__set__".to_string();
     }
@@ -126,7 +130,7 @@ pub async fn get_settings(
         .get_all()
         .await
         .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
-    mask_price_sync_token(&mut settings);
+    mask_secrets(&mut settings);
     if TokenAccess::is_read_only(access) {
         settings.price_sync_new_api_base_url =
             super::access_tokens::public_origin(&settings.price_sync_new_api_base_url);
@@ -177,7 +181,7 @@ pub async fn update_settings(
         state.update_settings_changed.notify_one();
     }
 
-    mask_price_sync_token(&mut updated);
+    mask_secrets(&mut updated);
     Ok(Json(updated))
 }
 
@@ -247,12 +251,23 @@ pub async fn get_config_overview(
 }
 
 pub async fn get_public_settings(State(state): State<AppState>) -> AppResult<impl IntoResponse> {
-    let mut settings = state
-        .full_db()
+    let db = state.full_db();
+    let mut settings = db
         .settings_store
         .get_public_settings()
         .await
         .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
+    if settings.email_verification_required
+        && !db
+            .user_store
+            .has_registered_users(db.db_pool.read())
+            .await
+            .map_err(|error| {
+                AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", error)
+            })?
+    {
+        settings.email_verification_required = false;
+    }
     settings.cap_api_endpoint = settings
         .captcha_enabled
         .then(|| state.cap_verifier.public_api_endpoint().to_string());
@@ -542,6 +557,13 @@ fn apply_settings_update(
                 .with_param("recharge_public_origin")
         })?;
         settings.recharge_public_origin = trimmed;
+    }
+    settings.smtp.apply(body.smtp)?;
+    if let Some(required) = body.email_verification_required {
+        settings.email_verification_required = required;
+    }
+    if settings.email_verification_required {
+        settings.require_email()?;
     }
     Ok(())
 }

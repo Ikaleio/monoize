@@ -16,6 +16,7 @@ import { Label } from "@/components/ui/label";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Textarea } from "@/components/ui/textarea";
 import type { Group, User } from "@/lib/api";
+import { usePublicSettings } from "@/lib/swr";
 import { formatNanoUsd } from "@/lib/exact-decimal";
 import {
   useUserFormController,
@@ -201,6 +202,47 @@ function UserGroupAccessSection({
   );
 }
 
+function UserEmailField({
+  form,
+  errors,
+  patch,
+}: Pick<
+  ReturnType<typeof useUserFormController>,
+  "form" | "errors" | "patch"
+>) {
+  const { t } = useTranslation();
+  const { data: settings } = usePublicSettings();
+  return (
+    <div className="space-y-2">
+      <Label htmlFor="user-email">{t("userSettings.email")}</Label>
+      <Input
+        id="user-email"
+        type="email"
+        autoComplete="off"
+        value={form.email}
+        onChange={(event) => patch({ email: event.target.value }, ["email"])}
+        aria-invalid={!!errors.email}
+      />
+      {errors.email && <FieldError>{errors.email}</FieldError>}
+      {settings?.email_enabled && form.email.trim() ? (
+        <SwitchField
+          id="user-email-verified"
+          label={t("mail.addressVerified")}
+          description={t("mail.adminVerifyHint")}
+          checked={form.emailVerified}
+          onCheckedChange={(emailVerified) =>
+            patch({ emailVerified }, ["email"])
+          }
+        />
+      ) : (
+        <FieldDescription>
+          {t("userSettings.emailDescription")}
+        </FieldDescription>
+      )}
+    </div>
+  );
+}
+
 function UserFormFields({
   isEdit,
   form,
@@ -256,24 +298,7 @@ function UserFormFields({
         />
         {errors.password ? <FieldError>{errors.password}</FieldError> : null}
       </div>
-      {isEdit ? (
-        <div className="space-y-1.5">
-          <Label htmlFor="user-email">{t("userSettings.email")}</Label>
-          <Input
-            id="user-email"
-            type="email"
-            value={form.email}
-            onChange={(event) =>
-              patch({ email: event.target.value }, ["email"])
-            }
-            aria-invalid={errors.email ? true : undefined}
-          />
-          <FieldDescription>
-            {t("userSettings.emailDescription")}
-          </FieldDescription>
-          {errors.email ? <FieldError>{errors.email}</FieldError> : null}
-        </div>
-      ) : null}
+      {isEdit && <UserEmailField form={form} errors={errors} patch={patch} />}
       {canChooseRole ? (
         <SectionCard
           title={t("users.role")}

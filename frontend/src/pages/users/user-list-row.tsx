@@ -1,8 +1,10 @@
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   CalendarClock,
   Ellipsis,
   KeyRound,
+  Link2,
   Pencil,
   ScrollText,
   Shield,
@@ -28,6 +30,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { RowAction } from "@/components/ui/row-action";
 import { Switch } from "@/components/ui/switch";
+import { StatusBadge } from "@/components/ui/status";
+import { ResetLinkDialog } from "./reset-link-dialog";
 import { SelfDisableSwitch } from "./self-disable-switch";
 import type { User } from "@/lib/api";
 import { formatNanoUsd, formatUsdDecimal } from "@/lib/exact-decimal";
@@ -50,6 +54,7 @@ const roleVariants = {
 export interface UserListRowProps {
   user: User;
   isSelf: boolean;
+  emailEnabled: boolean;
   editable: boolean;
   deletable: boolean;
   onEdit: (user: User) => void;
@@ -70,7 +75,13 @@ function UserRowActions({
   onViewKeys,
   onManagePlan,
   onDelete,
-}: Omit<UserListRowProps, "isSelf" | "onEnable" | "onRequestDisable">) {
+}: Omit<
+  UserListRowProps,
+  "isSelf" | "emailEnabled" | "onEnable" | "onRequestDisable"
+>) {
+  const [resetOpen, setResetOpen] = useState(false);
+  const openingReset = useRef(false);
+  const trigger = useRef<HTMLButtonElement>(null);
   const { t } = useTranslation();
   return (
     <DataListActions>
@@ -85,6 +96,7 @@ function UserRowActions({
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button
+            ref={trigger}
             type="button"
             variant="ghost"
             size="icon"
@@ -93,7 +105,15 @@ function UserRowActions({
             <Ellipsis />
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end">
+        <DropdownMenuContent
+          align="end"
+          onCloseAutoFocus={(event) => {
+            if (openingReset.current) {
+              openingReset.current = false;
+              event.preventDefault();
+            }
+          }}
+        >
           <DropdownMenuItem onSelect={() => onViewLogs(user)}>
             <ScrollText />
             {t("users.viewLogs")}
@@ -108,6 +128,17 @@ function UserRowActions({
               {t("users.managePlan")}
             </DropdownMenuItem>
           ) : null}
+          {editable && (
+            <DropdownMenuItem
+              onSelect={() => {
+                openingReset.current = true;
+                setResetOpen(true);
+              }}
+            >
+              <Link2 />
+              {t("mail.resetLink")}
+            </DropdownMenuItem>
+          )}
           {deletable ? (
             <>
               <DropdownMenuSeparator />
@@ -122,11 +153,22 @@ function UserRowActions({
           ) : null}
         </DropdownMenuContent>
       </DropdownMenu>
+      {resetOpen && (
+        <ResetLinkDialog
+          user={user}
+          trigger={trigger}
+          onClose={() => setResetOpen(false)}
+        />
+      )}
     </DataListActions>
   );
 }
 
-function UserIdentityCell({ user }: { user: User }) {
+function UserIdentityCell({
+  user,
+  emailEnabled,
+}: Pick<UserListRowProps, "user" | "emailEnabled">) {
+  const { t } = useTranslation();
   return (
     <DataListCell primary>
       <div className="flex min-w-0 items-center gap-2.5 whitespace-nowrap">
@@ -151,6 +193,17 @@ function UserIdentityCell({ user }: { user: User }) {
           </span>
           <div className="flex max-w-full flex-wrap items-center gap-1">
             <UserGroupAccessBadge user={user} />
+            {emailEnabled && user.email && (
+              <StatusBadge
+                variant={user.email_verified ? "success" : "warning"}
+              >
+                {t(
+                  user.email_verified
+                    ? "mail.addressVerified"
+                    : "mail.addressUnverified",
+                )}
+              </StatusBadge>
+            )}
           </div>
         </div>
       </div>
@@ -190,7 +243,7 @@ export function UserListRow(props: UserListRowProps) {
         </>
       }
     >
-      <UserIdentityCell user={user} />
+      <UserIdentityCell user={user} emailEnabled={props.emailEnabled} />
       <DataListCell label={t("users.role")}>
         <Badge variant={roleVariants[user.role]} className="gap-1 px-2">
           <RoleIcon className="size-3 shrink-0" aria-hidden="true" />

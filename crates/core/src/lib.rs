@@ -31,6 +31,7 @@ pub mod runtime_settings;
 pub mod ssrf;
 pub mod timestamps;
 pub mod transforms;
+pub mod tunnel;
 pub mod upstream;
 pub mod upstream_websocket;
 pub mod urp;

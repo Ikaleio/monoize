@@ -15,7 +15,7 @@ pub struct UpdateUserInput<'a> {
 }
 
 pub(super) const USER_SELECT_COLUMNS: &str = "id, username, password_hash, role, created_at, updated_at, \
-     last_login_at, enabled, balance_nano_usd, balance_unlimited, email, include_public_groups";
+     last_login_at, enabled, balance_nano_usd, balance_unlimited, email, email_verified_at, include_public_groups";
 
 impl UserStore {
     pub fn hash_password(password: &str) -> Result<String, String> {
@@ -133,6 +133,7 @@ impl UserStore {
             balance_nano_usd: "0".to_string(),
             balance_unlimited: false,
             email: None,
+            email_verified: false,
             include_public_groups,
             group_ids,
         }))
@@ -238,24 +239,12 @@ impl UserStore {
             values.push(SeaValue::Int(Some(if unlimited { 1 } else { 0 })));
             idx += 1;
         }
-        if let Some(email_opt) = email {
-            match email_opt {
-                Some(e) if !e.trim().is_empty() => {
-                    set_clauses.push(format!("email = ${idx}"));
-                    values.push(e.trim().into());
-                    idx += 1;
-                }
-                _ => {
-                    set_clauses.push("email = NULL".to_string());
-                }
-            }
-        }
         if let Some(include_public) = include_public_groups {
             set_clauses.push(format!("include_public_groups = ${idx}"));
             values.push(SeaValue::Int(Some(if include_public { 1 } else { 0 })));
             idx += 1;
         }
-        if set_clauses.is_empty() && validated_groups.is_none() {
+        if set_clauses.is_empty() && email.is_none() && validated_groups.is_none() {
             return Ok(());
         }
 
@@ -274,11 +263,14 @@ impl UserStore {
                 .await
                 .map_err(|e| e.to_string())?;
         }
+        if let Some(email) = email {
+            self.set_email_tx(&tx, id, email).await?;
+        }
         if let Some(ids) = &validated_groups {
             self.replace_user_groups_tx(&tx, id, ids).await?;
         }
         if revokes_sessions {
-            self.delete_user_sessions_tx(&tx, id).await?;
+            self.revoke_sign_in_tx(&tx, id).await?;
         }
 
         tx.commit().await.map_err(|e| e.to_string())?;
@@ -291,12 +283,12 @@ impl UserStore {
         Ok(())
     }
 
-    pub async fn admin_update_user_atomic(
+    pub(crate) async fn admin_update_user_atomic(
         &self,
         id: &str,
         input: AdminUpdateUserInput,
         actor_user_id: &str,
-    ) -> Result<(), BalanceMutationError> {
+    ) -> Result<(), AdminUpdateError> {
         let Some(parsed) = parse_admin_user_update(input)? else {
             return Ok(());
         };
@@ -324,7 +316,7 @@ impl UserStore {
             .expected_balance
             .is_some_and(|expected| expected != current.balance)
         {
-            return Err(BalanceMutationError::BalanceChanged);
+            return Err(AdminUpdateError::BalanceChanged);
         }
         let new_balance = match (parsed.balance, parsed.delta) {
             (Some(balance), _) => balance,
@@ -345,7 +337,6 @@ impl UserStore {
             enabled: parsed.enabled,
             new_balance: writes_balance.then_some(new_balance),
             new_unlimited: parsed.balance_unlimited.map(|_| new_unlimited),
-            email: parsed.email,
             include_public_groups: parsed.include_public_groups,
             now: &now,
         });
@@ -356,8 +347,16 @@ impl UserStore {
         if let Some(ids) = &validated_groups {
             self.replace_user_groups_tx(&tx, id, ids).await?;
         }
+        if let Some(email) = parsed.email {
+            self.set_email_tx(&tx, id, email.as_deref()).await?;
+        }
+        if let Some(verified) = parsed.email_verified {
+            self.set_verified_tx(&tx, id, verified)
+                .await
+                .map_err(AdminUpdateError::Email)?;
+        }
         if parsed.revokes_sessions {
-            self.delete_user_sessions_tx(&tx, id).await?;
+            self.revoke_sign_in_tx(&tx, id).await?;
         }
         if parsed.disable_two_factor {
             tx.execute_raw(self.db.stmt(
@@ -394,7 +393,7 @@ impl UserStore {
         &self,
         tx: &DatabaseTransaction,
         adj: AdminBalanceAdjustment<'_>,
-    ) -> Result<(), BalanceMutationError> {
+    ) -> Result<(), AdminUpdateError> {
         let delta = adj
             .new_balance
             .checked_sub(adj.current.balance)
@@ -526,6 +525,10 @@ impl UserStore {
                 .try_get::<i32>("", "balance_unlimited")
                 .map_err(|e| e.to_string())?
                 == 1,
+            email_verified: row
+                .try_get::<Option<String>>("", "email_verified_at")
+                .map_err(|e| e.to_string())?
+                .is_some(),
             email: row
                 .try_get::<Option<String>>("", "email")
                 .map_err(|e| e.to_string())?,
@@ -547,6 +550,7 @@ struct ParsedAdminUserUpdate {
     balance_note: Option<String>,
     balance_unlimited: Option<bool>,
     email: Option<Option<String>>,
+    email_verified: Option<bool>,
     include_public_groups: Option<bool>,
     group_ids: Option<Vec<String>>,
     has_balance_change: bool,
@@ -561,7 +565,6 @@ struct AdminUserUpdateRow<'a> {
     enabled: Option<bool>,
     new_balance: Option<i128>,
     new_unlimited: Option<bool>,
-    email: Option<Option<String>>,
     include_public_groups: Option<bool>,
     now: &'a str,
 }
@@ -578,7 +581,7 @@ struct AdminBalanceAdjustment<'a> {
 
 fn parse_admin_user_update(
     input: AdminUpdateUserInput,
-) -> Result<Option<ParsedAdminUserUpdate>, BalanceMutationError> {
+) -> Result<Option<ParsedAdminUserUpdate>, AdminUpdateError> {
     let AdminUpdateUserInput {
         disable_two_factor,
         username,
@@ -591,6 +594,7 @@ fn parse_admin_user_update(
         balance_note,
         balance_unlimited,
         email,
+        email_verified,
         include_public_groups,
         group_ids,
     } = input;
@@ -615,6 +619,7 @@ fn parse_admin_user_update(
         && !has_balance_change
         && !disable_two_factor
         && email.is_none()
+        && email_verified.is_none()
         && include_public_groups.is_none()
         && group_ids.is_none()
     {
@@ -641,6 +646,7 @@ fn parse_admin_user_update(
         balance_note,
         balance_unlimited,
         email,
+        email_verified,
         include_public_groups,
         group_ids,
         has_balance_change,
@@ -682,20 +688,6 @@ fn build_admin_user_update_sql(row: AdminUserUpdateRow<'_>) -> (String, Vec<SeaV
         set_clauses.push(format!("balance_unlimited = ${idx}"));
         values.push(SeaValue::Int(Some(if new_unlimited { 1 } else { 0 })));
         idx += 1;
-    }
-    if let Some(email) = row.email {
-        match email
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            Some(email) => {
-                set_clauses.push(format!("email = ${idx}"));
-                values.push(email.into());
-                idx += 1;
-            }
-            None => set_clauses.push("email = NULL".to_string()),
-        }
     }
     if let Some(include_public_groups) = row.include_public_groups {
         set_clauses.push(format!("include_public_groups = ${idx}"));

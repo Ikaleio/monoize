@@ -347,7 +347,7 @@ impl UserStore {
                             u.last_login_at AS owner_last_login_at, u.enabled AS owner_enabled,
                             u.balance_nano_usd AS owner_balance_nano_usd,
                             u.balance_unlimited AS owner_balance_unlimited,
-                            u.email AS owner_email,
+                            u.email AS owner_email, u.email_verified_at,
                             u.include_public_groups AS owner_include_public_groups
                      FROM api_keys a
                      JOIN users u ON u.id = a.user_id
@@ -404,6 +404,10 @@ impl UserStore {
                 .try_get::<i32>("", "owner_balance_unlimited")
                 .map_err(|e| e.to_string())?
                 == 1,
+            email_verified: row
+                .try_get::<Option<String>>("", "email_verified_at")
+                .map_err(|e| e.to_string())?
+                .is_some(),
             email: row
                 .try_get::<Option<String>>("", "owner_email")
                 .map_err(|e| e.to_string())?,

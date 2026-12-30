@@ -50,6 +50,8 @@ impl RegistrationMode {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PublicSettings {
+    pub email_enabled: bool,
+    pub email_verification_required: bool,
     pub registration_mode: RegistrationMode,
     pub captcha_enabled: bool,
     pub site_name: String,
@@ -60,6 +62,9 @@ pub struct PublicSettings {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SystemSettings {
+    #[serde(flatten)]
+    pub smtp: smtp::SmtpSettings,
+    pub email_verification_required: bool,
     pub registration_mode: RegistrationMode,
     pub captcha_enabled: bool,
     pub session_ttl_days: i64,
@@ -134,7 +139,7 @@ pub struct SystemSettings {
     pub price_sync_auto_enabled: bool,
     #[serde(default = "default_true")]
     pub check_updates: bool,
-    /// RC-G1 (`recharge-system.spec.md`): public origin for payment callbacks.
+    /// Public origin for payment callbacks and account recovery.
     #[serde(default)]
     pub recharge_public_origin: String,
     pub updated_at: Timestamp,
@@ -464,6 +469,8 @@ impl Default for SystemSettings {
             price_sync_auto_enabled: true,
             check_updates: true,
             recharge_public_origin: String::new(),
+            smtp: Default::default(),
+            email_verification_required: false,
             updated_at: Timestamp::now(),
         }
     }
@@ -488,7 +495,9 @@ pub fn validate_recharge_public_origin(raw: &str) -> Result<(), String> {
         || rest.contains('?')
         || rest.contains('#')
         || rest.contains('@')
+        || rest.contains(['\\', '\0'])
         || rest.contains(char::is_whitespace)
+        || reqwest::Url::parse(raw).is_err()
     {
         return Err(error());
     }
@@ -501,6 +510,7 @@ pub struct SettingsStore {
 }
 
 mod migration;
+pub(crate) mod smtp;
 mod store;
 
 pub(crate) const CONFIG_EPOCH_TENANT: &str = "monoize";

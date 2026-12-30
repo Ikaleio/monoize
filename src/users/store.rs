@@ -1,8 +1,8 @@
 use super::{
-    AdminUpdateUserInput, ApiKey, BalanceMutationError, BillingError, BillingErrorKind,
-    CreateApiKeyInput, CreateApiKeyWithLimitError, PlanChargeAllocation, PlanChargeRequest,
-    RESERVED_INTERNAL_USER_PREFIX, RegisterUserError, Session, UpdateApiKeyInput, User,
-    UserBalance, UserRole, UserStore,
+    AdminUpdateError, AdminUpdateUserInput, ApiKey, BalanceMutationError, BillingError,
+    BillingErrorKind, CreateApiKeyInput, CreateApiKeyWithLimitError, PlanChargeAllocation,
+    PlanChargeRequest, RESERVED_INTERNAL_USER_PREFIX, RegisterUserError, Session,
+    UpdateApiKeyInput, User, UserBalance, UserRole, UserStore,
 };
 use crate::legacy_transform_migration::policy_column;
 use crate::users::currency::parse_nano_usd;
@@ -301,9 +301,11 @@ pub(crate) mod balance_adjustments;
 mod balances;
 pub(crate) mod charges;
 pub(crate) mod codes;
+pub(crate) mod email;
 mod lifecycle;
 mod listing;
 mod migration;
+mod password_resets;
 mod registration;
 mod sessions;
 mod sub_accounts;

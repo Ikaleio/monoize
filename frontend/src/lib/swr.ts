@@ -542,7 +542,7 @@ export async function updateMeOptimistic(
   onError?: (error: Error) => void,
 ) {
   if (currentUser) {
-    mutate(SWR_KEYS.ME, { ...currentUser, ...updates }, false);
+    mutate(SWR_KEYS.ME, { ...currentUser, ...updates, email_verified: false }, false);
   }
 
   try {
@@ -578,15 +578,14 @@ export async function createUserOptimistic(
   currentUsers: User[],
   onError?: (error: Error) => void,
 ) {
-  // Optimistic update with placeholder
   const tempUser: User = {
     id: `temp-${Date.now()}`,
     two_factor_enabled: false,
+    email_verified: false,
     username,
     role: role as User["role"],
     enabled: true,
     created_at: new Date().toISOString(),
-    last_login_at: undefined,
     balance_nano_usd: "0",
     balance_usd: "0",
     balance_unlimited: false,
@@ -600,12 +599,10 @@ export async function createUserOptimistic(
 
   try {
     await api.createUser(username, password, role, includePublicGroups, groupIds);
-    // Revalidate to get the real user data
     mutate(SWR_KEYS.USERS);
     mutate(SWR_KEYS.DASHBOARD_GROUPS);
     mutate(SWR_KEYS.STATS);
   } catch (error) {
-    // Rollback on error
     mutate(SWR_KEYS.USERS, currentUsers, false);
     if (onError && error instanceof Error) {
       onError(error);
@@ -631,6 +628,8 @@ export async function updateUserOptimistic(
     optimisticFields.balance_unlimited = updates.balance_unlimited;
   }
   if (updates.email !== undefined) optimisticFields.email = updates.email;
+  if (updates.email !== undefined || updates.email_verified !== undefined)
+    optimisticFields.email_verified = updates.email_verified ?? false;
   if (updates.include_public_groups !== undefined) {
     optimisticFields.include_public_groups = updates.include_public_groups;
   }
@@ -648,14 +647,12 @@ export async function updateUserOptimistic(
         users?.map((u) => (u.id === userId ? { ...u, ...updated } : u)),
       false,
     );
-    // Revalidate to get the real data
     mutate(SWR_KEYS.USERS);
     mutate(SWR_KEYS.DASHBOARD_GROUPS);
     mutate(SWR_KEYS.ME);
     mutate(SWR_KEYS.STATS);
     return updated;
   } catch (error) {
-    // Rollback on error
     mutate(SWR_KEYS.USERS, currentUsers, false);
     if (onError && error instanceof Error) {
       onError(error);
@@ -1265,11 +1262,11 @@ export async function patchPricingSettingsOptimistic(
   patch: Partial<SystemSettings>,
   onError?: (error: Error) => void,
 ) {
-  mutate(
-    SWR_KEYS.SETTINGS,
-    (current: SystemSettings | undefined) => (current ? { ...current, ...patch } : current),
-    false,
-  );
+  // Write-only credentials must never enter the shared settings cache.
+  if (patch.smtp_password === undefined && patch.smtp_proxy_url === undefined) {
+    mutate(SWR_KEYS.SETTINGS, (current: SystemSettings | undefined) =>
+      current ? { ...current, ...patch } : current, false);
+  }
   try {
     const updated = await api.updateSettings(patch);
     mutate(SWR_KEYS.SETTINGS, updated, false);

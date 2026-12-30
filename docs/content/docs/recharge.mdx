@@ -7,7 +7,7 @@ When a user pays, the payment platform sends Monoize a notification. Monoize che
 
 ## Set the public address
 
-In **Payments**, on the **Settings** tab, find **Recharge Public Origin** and enter an address like `https://api.example.com`, with no path and no trailing slash. Users can't place orders until this is set.
+In **Payments**, on the **Settings** tab, find **Public site URL** and enter an address like `https://api.example.com`, with no path and no trailing slash. Users can't place orders until this is set. [Password reset emails](./security.mdx) use this address too.
 
 The payment platform calls `/api/pay/notify/` on this address, and users return to `/dashboard/wallet` after paying. If there's a firewall, a login wall, or a bot check in front of the site, let paths that start with `/api/pay/notify/` through.
 
@@ -103,7 +103,7 @@ Look up the notification history on the payment platform and match what Monoize 
 
 | What the platform shows | Cause |
 | --- | --- |
-| Connection failed, timeout | The public origin is wrong, or a firewall blocked the call |
+| Connection failed, timeout | The public site URL is wrong, or a firewall blocked the call |
 | 403, or the content of a web page | Most likely blocked by a CDN or a login wall |
 | 404 | The channel was deleted, or the callback URL is wrong |
 | 400 | Check the signing key and server clock. For Alipay, also check the App ID, PID, environment, order number and amount |

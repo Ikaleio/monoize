@@ -23,6 +23,8 @@ pub struct RegisterRequest {
     pub username: String,
     pub password: String,
     pub invite_code: Option<String>,
+    pub email: Option<String>,
+    pub email_code: Option<String>,
     #[serde(default)]
     pub captcha_token: String,
 }
@@ -56,6 +58,7 @@ pub struct UserResponse {
     pub balance_unlimited: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
+    pub email_verified: bool,
     pub include_public_groups: bool,
     pub group_ids: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -104,6 +107,7 @@ impl UserResponse {
             balance_nano_usd: u.balance_nano_usd,
             balance_unlimited: u.balance_unlimited,
             email: u.email,
+            email_verified: u.email_verified,
             include_public_groups: u.include_public_groups,
             group_ids: u.group_ids,
             active_plan_group_ids: None,
@@ -251,16 +255,36 @@ pub struct ChangePasswordRequest {
     pub new_password: String,
 }
 
+pub(super) fn registration_error(error: RegisterUserError) -> AppError {
+    match error {
+        RegisterUserError::RegistrationDisabled => AppError::new(
+            StatusCode::FORBIDDEN,
+            "registration_disabled",
+            "user registration is currently disabled",
+        ),
+        RegisterUserError::InviteRequired => AppError::new(
+            StatusCode::BAD_REQUEST,
+            "invite_required",
+            "an invite code is required to register",
+        )
+        .with_param("invite_code"),
+        RegisterUserError::Invite(error) => super::codes::invite_error(error),
+        RegisterUserError::UsernameExists => AppError::new(
+            StatusCode::CONFLICT,
+            "username_exists",
+            "username already exists",
+        ),
+        RegisterUserError::Email(error) => super::email::email_error(error, "email_code"),
+        RegisterUserError::Storage(error) => {
+            AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", error)
+        }
+    }
+}
+
 pub async fn register(
     State(state): State<AppState>,
     Json(body): Json<RegisterRequest>,
 ) -> AppResult<impl IntoResponse> {
-    verify_captcha(&state, &body.captcha_token).await?;
-
-    let db = state.full_db();
-    let user_store = &db.user_store;
-    let settings_store = &db.settings_store;
-
     if !is_valid_username(&body.username) {
         return Err(AppError::new(
             StatusCode::BAD_REQUEST,
@@ -285,6 +309,11 @@ pub async fn register(
         ));
     }
 
+    let db = state.full_db();
+    let user_store = &db.user_store;
+    let settings_store = &db.settings_store;
+    let proof = super::email::registration_proof(&state, &body).await?;
+
     let session_ttl_days = settings_store
         .get_session_ttl_days()
         .await
@@ -296,30 +325,10 @@ pub async fn register(
             &body.password,
             body.invite_code.as_deref(),
             session_ttl_days,
+            proof,
         )
         .await
-        .map_err(|error| match error {
-            RegisterUserError::RegistrationDisabled => AppError::new(
-                StatusCode::FORBIDDEN,
-                "registration_disabled",
-                "user registration is currently disabled",
-            ),
-            RegisterUserError::InviteRequired => AppError::new(
-                StatusCode::BAD_REQUEST,
-                "invite_required",
-                "an invite code is required to register",
-            )
-            .with_param("invite_code"),
-            RegisterUserError::Invite(error) => super::codes::invite_error(error),
-            RegisterUserError::UsernameExists => AppError::new(
-                StatusCode::CONFLICT,
-                "username_exists",
-                "username already exists",
-            ),
-            RegisterUserError::Storage(error) => {
-                AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", error)
-            }
-        })?;
+        .map_err(registration_error)?;
 
     let mut user = UserResponse::from(registered.user);
     user.active_plan_group_ids = registered.active_plan_group_ids;
@@ -449,7 +458,8 @@ fn is_valid_email(email: &str) -> bool {
     let Some((local, domain)) = email.split_once('@') else {
         return false;
     };
-    !local.is_empty()
+    email.parse::<lettre::Address>().is_ok()
+        && !local.is_empty()
         && !domain.contains('@')
         && domain.contains('.')
         && domain.split('.').all(|label| !label.is_empty())

@@ -23,8 +23,20 @@ export interface FailureClassificationRule {
   class: FailureClass;
 }
 
-export interface SystemSettings {
+export interface SmtpSettings {
+  smtp_host: string;
+  smtp_port: number;
+  smtp_security: "tls" | "starttls" | "none";
+  smtp_accept_invalid_certs: boolean;
+  smtp_username: string;
+  smtp_password: string;
+  smtp_from: string;
+  smtp_proxy_url: string;
+}
+
+export interface SystemSettings extends SmtpSettings {
   registration_mode: "open" | "invite" | "closed";
+  email_verification_required: boolean;
   captcha_enabled: boolean;
   session_ttl_days: number;
   api_key_max_per_user: number;
@@ -78,6 +90,8 @@ export interface SystemSettings {
 
 export interface PublicSystemSettings {
   registration_mode: SystemSettings["registration_mode"];
+  email_enabled: boolean;
+  email_verification_required: boolean;
   captcha_enabled: boolean;
   site_name: string;
   site_description: string;

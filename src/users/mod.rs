@@ -96,9 +96,9 @@ pub struct User {
     pub balance_nano_usd: String,
     /// Unlimited balance bypass flag.
     pub balance_unlimited: bool,
-    /// Optional email for Gravatar display.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
+    pub email_verified: bool,
     /// When true, the user automatically inherits every public (`user_selectable`) group.
     #[serde(default = "default_true")]
     pub include_public_groups: bool,
@@ -211,6 +211,7 @@ pub(crate) enum RegisterUserError {
     InviteRequired,
     Invite(store::codes::CodeError),
     UsernameExists,
+    Email(store::email::EmailError),
     Storage(String),
 }
 
@@ -236,8 +237,22 @@ pub struct AdminUpdateUserInput {
     pub balance_note: Option<String>,
     pub balance_unlimited: Option<bool>,
     pub email: Option<Option<String>>,
+    pub email_verified: Option<bool>,
     pub include_public_groups: Option<bool>,
     pub group_ids: Option<Vec<String>>,
+}
+
+#[derive(Debug)]
+pub(crate) enum AdminUpdateError {
+    BalanceChanged,
+    Email(store::email::EmailError),
+    Other(String),
+}
+
+impl From<String> for AdminUpdateError {
+    fn from(error: String) -> Self {
+        Self::Other(error)
+    }
 }
 
 /// Failure of an admin balance mutation that carries an optimistic-concurrency guard.

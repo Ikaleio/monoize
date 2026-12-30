@@ -83,6 +83,7 @@ import {
   updateUserOptimistic,
   useBillingPlans,
   useDashboardGroups,
+  usePublicSettings,
   useUserApiKeys,
   useUserBillingPlanSubscription,
   useUsers,
@@ -485,6 +486,7 @@ export function UsersPage() {
   const navigate = useNavigate();
   const { user: currentUser } = useAuth();
   const { data, error, isLoading, isValidating, mutate } = useUsers();
+  const { data: settings } = usePublicSettings();
   const { data: groups = [] } = useDashboardGroups();
   const groupNameById = useMemo(
     () => new Map(groups.map((group) => [group.id, group.name])),
@@ -548,11 +550,8 @@ export function UsersPage() {
     }
   };
 
-  const canEdit = (user: User) => {
-    if (currentUser?.role === "super_admin") return true;
-    if (user.role === "super_admin") return false;
-    return currentUser?.role === "admin";
-  };
+  const canEdit = (user: User) =>
+    currentUser?.role === "super_admin" || user.id === currentUser?.id || user.role === "user";
 
   const canDelete = (user: User) =>
     user.id !== currentUser?.id && user.role !== "super_admin" && canEdit(user);
@@ -647,6 +646,7 @@ export function UsersPage() {
                       user={user}
                       isSelf={user.id === currentUser?.id}
                       editable={canEdit(user)}
+                      emailEnabled={!!settings?.email_enabled}
                       deletable={canDelete(user)}
                       onEdit={(target) => setDialogTarget({ mode: "edit", user: target })}
                       onEnable={(target) => void setEnabled(target, true)}

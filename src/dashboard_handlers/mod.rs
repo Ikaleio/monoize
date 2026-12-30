@@ -9,6 +9,7 @@ mod capabilities;
 mod captcha;
 pub(crate) mod codes;
 mod custom_transforms;
+pub(crate) mod email;
 pub(crate) mod extract;
 mod groups;
 pub(crate) mod home;

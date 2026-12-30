@@ -233,6 +233,7 @@ fn build_dashboard_api_router(state: &AppState) -> Router<AppState> {
         )
         .merge(dashboard_account_routes())
         .merge(crate::dashboard_handlers::codes::routes())
+        .merge(crate::dashboard_handlers::email::routes())
         .merge(dashboard_routing_routes())
         .merge(dashboard_model_routes())
         .merge(dashboard_usage_routes())

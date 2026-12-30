@@ -3,6 +3,7 @@ import React, { createContext, useContext, useEffect, useState } from "react";
 import { mutate as globalMutate } from "swr";
 import * as features from "@/features";
 import { api, subscribeDashboardUnauthorized } from "@/lib/api";
+import type { Registration } from "@/lib/api-mail";
 import type { User } from "@/lib/api";
 import { LOCAL_USER } from "@/lib/local-user";
 import { signInWithPasskey } from "@/lib/passkeys";
@@ -20,12 +21,7 @@ interface AuthContextType {
   ) => Promise<string | undefined>;
   verifyLogin: (challenge: string, code: string) => Promise<void>;
   loginWithPasskey: (captchaToken: string) => Promise<void>;
-  register: (
-    username: string,
-    password: string,
-    captchaToken: string,
-    inviteCode?: string,
-  ) => Promise<void>;
+  register: (input: Registration) => Promise<void>;
   changePassword: (
     currentPassword: string,
     newPassword: string,
@@ -87,20 +83,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await adoptSession(response.user);
   };
 
-  const register = async (
-    username: string,
-    password: string,
-    captchaToken: string,
-    inviteCode?: string,
-  ) => {
+  const register = async (input: Registration) => {
     const response = await api.request<{ user: User }>("/auth/register", {
       method: "POST",
-      body: JSON.stringify({
-        username,
-        password,
-        captcha_token: captchaToken,
-        invite_code: inviteCode,
-      }),
+      body: JSON.stringify(input),
     });
     await adoptSession(response.user);
   };

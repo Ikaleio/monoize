@@ -122,6 +122,12 @@ function formatValue(
   }
 
   const [single] = value as unknown[];
+  if (entry.id === "smtp_password" || entry.id === "smtp_proxy_url")
+    return single ? t("mail.configured") : "—";
+  if (entry.id === "smtp_security")
+    return single === "none"
+      ? t("mail.unencrypted")
+      : String(single).toUpperCase();
   if (entry.id === "registration_mode")
     return t(`settings.registrationModes.${single}`);
   if (
@@ -225,11 +231,18 @@ export function diffSettings(
       continue;
     }
     if (!isDeepEqual(before, after)) {
+      const oldValue = formatValue(entry, before, t);
+      const isSecretUpdate =
+        (entryId === "smtp_password" || entryId === "smtp_proxy_url") &&
+        Boolean((before as unknown[])[0]) &&
+        Boolean((after as unknown[])[0]);
       changes.push({
         entryId,
         label,
-        oldValue: formatValue(entry, before, t),
-        newValue: formatValue(entry, after, t),
+        oldValue,
+        newValue: isSecretUpdate
+          ? t("mail.updated")
+          : formatValue(entry, after, t),
       });
     }
   }

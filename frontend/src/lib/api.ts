@@ -21,12 +21,22 @@ export class DashboardApiError extends Error {
   readonly code: string;
   /** Request field the backend rejected, when it names one. */
   readonly param: string | null;
+  readonly retryAfterSeconds: number;
+  readonly reason?: string;
 
-  constructor(code: string, message: string, param: string | null = null) {
+  constructor(
+    code: string,
+    message: string,
+    param: string | null = null,
+    retryAfterSeconds = 0,
+    reason?: string,
+  ) {
     super(message);
     this.name = "DashboardApiError";
     this.code = code;
     this.param = param;
+    this.retryAfterSeconds = retryAfterSeconds;
+    this.reason = reason;
   }
 }
 
@@ -113,56 +123,8 @@ export interface UpdateGroupInput {
   authorized_user_ids?: string[];
 }
 
-export interface User extends Server.Notices {
-  id: string;
-  two_factor_enabled: boolean;
-  username: string;
-  role: "super_admin" | "admin" | "user";
-  created_at: string;
-  last_login_at?: string;
-  enabled: boolean;
-  balance_nano_usd: string;
-  balance_usd: string;
-  balance_unlimited: boolean;
-  email?: string | null;
-  /** When true, the user automatically inherits every public group. */
-  include_public_groups: boolean;
-  /** Private groups explicitly granted to this user. */
-  group_ids: string[];
-  /** Groups granted by the user's currently active billing plan, if any. */
-  active_plan_group_ids?: string[];
-  today_calls?: number;
-  today_cost_nano_usd?: string;
-  today_cost_usd?: string;
-  active_plan_name?: string;
-  active_plan_expires_at?: string;
-}
-
-export interface Passkey {
-  id: string;
-  name: string;
-  rp_id: string;
-}
-
-export interface UpdateUserInput {
-  disable_two_factor?: boolean;
-  username?: string;
-  password?: string;
-  role?: User["role"];
-  enabled?: boolean;
-  balance_nano_usd?: string;
-  balance_usd?: string;
-  /** Signed delta applied to the locked balance (A6). */
-  balance_delta_nano_usd?: string;
-  /** Compare-and-set guard for `balance_nano_usd` (A7). */
-  expected_balance_nano_usd?: string;
-  /** User-visible ledger note (A8). */
-  balance_note?: string;
-  balance_unlimited?: boolean;
-  email?: string | null;
-  include_public_groups?: boolean;
-  group_ids?: string[];
-}
+import type { User, UpdateUserInput, Passkey } from "./user-types";
+export type * from "./user-types";
 
 import type {
   BillingPlan,
@@ -877,6 +839,10 @@ class ApiClient {
       data.error?.code || "request_failed",
       data.error?.message || data.error?.code || "Request failed",
       typeof data.error?.param === "string" ? data.error.param : null,
+      Number(
+        data.error?.retry_after_seconds ?? response.headers.get("Retry-After"),
+      ) || 0,
+      data.error?.reason,
     );
   }
 

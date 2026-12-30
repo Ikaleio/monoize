@@ -178,7 +178,7 @@ Caddy's defaults already suit all of these, which is why the `Caddyfile` above i
 
 ## Let Monoize see real client IPs
 
-Behind a reverse proxy, every connection Monoize sees comes from the proxy. Once you tell it which networks your proxy is on, it reads the real client IP from the request headers. The IPs in the request logs and the IP allowlists on API keys both depend on this.
+Behind a reverse proxy, every connection Monoize sees comes from the proxy. Once you tell it which networks your proxy is on, it reads the real client IP from the request headers. The IPs in the request logs, email rate limits, and the IP allowlists on API keys all depend on this.
 
 If the proxy and Monoize run on the same machine and neither uses Docker, it works by default, because `127.0.0.0/8` and `::1/128` are already trusted. Otherwise, add the proxy's network:
 
@@ -284,7 +284,7 @@ The default log is chatty and writes thousands of lines on every price sync. Set
 
 ## Set the API base URL
 
-In **System Settings**, under **Site**, set **API Base URL** to `https://ai.example.com`. It appears on every user's dashboard home page, ready to copy. If you want to take payments, also fill in **Recharge Public Origin** on the **Settings** tab of **Payments**. See [Top-ups and refunds](./recharge.mdx).
+In **System Settings**, under **Site**, set **API Base URL** to `https://ai.example.com`. It appears on every user's dashboard home page, ready to copy. For [email verification and password recovery](./security.mdx) or [payments](./recharge.mdx), also set **Public site URL** to your dashboard address. You can edit it under **Email (SMTP)** or on the **Settings** tab of **Payments**.
 
 ## Monitoring
 

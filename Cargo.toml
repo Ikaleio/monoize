@@ -71,6 +71,7 @@ http-body = "1"
 include_dir = "0.7.4"
 ipnet.workspace = true
 jiff.workspace = true
+lettre = { version = "0.11.27", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls", "ring", "rustls-native-certs"] }
 md-5 = "0.10"
 memchr.workspace = true
 metrics.workspace = true
@@ -84,6 +85,7 @@ ring.workspace = true
 rquickjs = { version = "0.15.0", features = ["parallel"] }
 rsa = { version = "0.10.0", features = ["pkcs1v15"] }
 rust_decimal.workspace = true
+rustls = { version = "0.23.46", features = ["ring"] }
 sea-orm = { version = "2.0.4", default-features = false, features = ["sqlx-sqlite", "sqlx-postgres", "runtime-tokio-rustls", "macros", "stream"] }
 sea-orm-migration = { version = "2.0.4", path = "vendor/sea-orm-migration", default-features = false, features = ["sqlx-sqlite", "sqlx-postgres", "runtime-tokio-rustls"] }
 serde.workspace = true
@@ -95,7 +97,7 @@ tempfile.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-stream.workspace = true
-tokio-util = { version = "0.7.18", features = ["io-util"] }
+tokio-util = { version = "0.7.18", features = ["io-util", "compat"] }
 totp-rs = "5.7"
 tower-http.workspace = true
 tracing.workspace = true

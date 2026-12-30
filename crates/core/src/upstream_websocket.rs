@@ -21,15 +21,17 @@ use async_trait::async_trait;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
+
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, mpsc, watch};
 use tokio::time::{Duration, timeout};
 
+pub use crate::tunnel::ensure_rustls_crypto_provider;
+pub use connect::HandshakeError;
 pub use connect::connect_responses_websocket;
 use connect::connect_with_turn_state;
-pub use connect::{HandshakeError, ensure_rustls_crypto_provider};
 pub(crate) use event::{
     hot_midstream_event_static, inspect_top_level_event, is_hot_midstream_event,
 };

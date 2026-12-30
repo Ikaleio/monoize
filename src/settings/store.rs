@@ -54,7 +54,11 @@ impl SettingsStore {
     }
 
     pub async fn get_public_settings(&self) -> Result<PublicSettings, String> {
-        const PUBLIC_KEYS: [&str; 5] = [
+        const PUBLIC_KEYS: &[&str] = &[
+            "smtp_host",
+            "smtp_from",
+            "recharge_public_origin",
+            "email_verification_required",
             "registration_mode",
             "captcha_enabled",
             "site_name",
@@ -62,12 +66,17 @@ impl SettingsStore {
             "api_base_url",
         ];
         let rows = system_settings::Entity::find()
-            .filter(system_settings::Column::Key.is_in(PUBLIC_KEYS))
+            .filter(system_settings::Column::Key.is_in(PUBLIC_KEYS.iter().copied()))
             .all(self.db.read())
             .await
             .map_err(|error| error.to_string())?;
         let defaults = SystemSettings::default();
+        let mut has_host = false;
+        let mut has_from = false;
+        let mut has_origin = false;
         let mut public = PublicSettings {
+            email_enabled: false,
+            email_verification_required: false,
             registration_mode: defaults.registration_mode,
             captcha_enabled: defaults.captcha_enabled,
             site_name: defaults.site_name,
@@ -83,12 +92,19 @@ impl SettingsStore {
                 "captcha_enabled" => {
                     public.captcha_enabled = decode_captcha_enabled(&row.value)?;
                 }
+                "smtp_host" => has_host = !row.value.trim().is_empty(),
+                "smtp_from" => has_from = !row.value.trim().is_empty(),
+                "recharge_public_origin" => has_origin = !row.value.trim().is_empty(),
+                "email_verification_required" => {
+                    public.email_verification_required = row.value == "true"
+                }
                 "site_name" => public.site_name = row.value,
                 "site_description" => public.site_description = row.value,
                 "api_base_url" => public.api_base_url = row.value,
                 _ => {}
             }
         }
+        public.email_enabled = has_host && has_from && has_origin;
         Ok(public)
     }
 
@@ -126,6 +142,30 @@ impl SettingsStore {
             .await
             .map_err(|e| e.to_string())?;
 
+        Self::decode_settings(rows)
+    }
+
+    // Public email requests do not need routing policies, pricing maps or their credentials.
+    pub(crate) async fn mail_settings(&self) -> Result<SystemSettings, String> {
+        use system_settings::Column::Key;
+        let rows = system_settings::Entity::find()
+            .filter(
+                sea_orm::Condition::any()
+                    .add(Key.starts_with("smtp_"))
+                    .add(Key.is_in([
+                        "site_name",
+                        "recharge_public_origin",
+                        "email_verification_required",
+                        "registration_mode",
+                    ])),
+            )
+            .all(self.db.read())
+            .await
+            .map_err(|e| e.to_string())?;
+        Self::decode_settings(rows)
+    }
+
+    fn decode_settings(rows: Vec<system_settings::Model>) -> Result<SystemSettings, String> {
         let mut settings = SystemSettings::default();
         let mut latest_update = settings.updated_at;
 
@@ -221,6 +261,10 @@ impl SettingsStore {
                 "recharge_public_origin" => {
                     settings.recharge_public_origin = row.value.trim().to_string();
                 }
+                "email_verification_required" => {
+                    settings.email_verification_required = row.value == "true"
+                }
+                key if key.starts_with("smtp_") => settings.smtp.decode(key, row.value)?,
                 _ => decode_routing_setting(&mut settings, row)?,
             }
         }
@@ -268,10 +312,10 @@ impl SettingsStore {
 
     // Serialize first-account selection across primary processes and observe
     // registration policy changes committed while the password was being hashed.
-    pub(crate) async fn lock_registration_mode(
+    pub(crate) async fn lock_registration_policy(
         db: &DbPool,
         tx: &sea_orm::DatabaseTransaction,
-    ) -> Result<RegistrationMode, String> {
+    ) -> Result<(RegistrationMode, bool), String> {
         let lock = if db.is_postgres() { " FOR UPDATE" } else { "" };
         let select =
             format!("SELECT value FROM system_settings WHERE key = 'registration_mode'{lock}");
@@ -295,10 +339,24 @@ impl SettingsStore {
                     .ok_or_else(|| "missing registration_mode".to_string())?
             }
         };
-        RegistrationMode::decode(
+        let mode = RegistrationMode::decode(
             &row.try_get::<String>("", "value")
                 .map_err(|e| e.to_string())?,
-        )
+        )?;
+        // Query after acquiring the row lock so PostgreSQL READ COMMITTED observes updates
+        // committed alongside registration_mode in update_all.
+        let required = tx
+            .query_one_raw(db.stmt(
+                "SELECT value FROM system_settings WHERE key = 'email_verification_required'",
+                vec![],
+            ))
+            .await
+            .map_err(|e| e.to_string())?
+            .map(|row| row.try_get::<String>("", "value"))
+            .transpose()
+            .map_err(|e| e.to_string())?
+            .is_some_and(|value| value == "true");
+        Ok((mode, required))
     }
 
     pub async fn is_captcha_enabled(&self) -> Result<bool, String> {
@@ -509,6 +567,11 @@ fn settings_values(settings: &SystemSettings) -> Result<Vec<(&'static str, Strin
         ),
     ];
 
+    values.push((
+        "email_verification_required",
+        settings.email_verification_required.to_string(),
+    ));
+    values.extend(settings.smtp.values());
     values.extend(settings.policy_values()?);
     append_routing_values(&mut values, settings)?;
     Ok(values)

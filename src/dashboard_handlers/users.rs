@@ -8,7 +8,7 @@ use crate::dashboard_handlers::session_helpers::{
 use crate::users::BillingErrorKind;
 use crate::users::currency::{format_nano_to_usd, parse_nano_usd, parse_usd_to_nano};
 use crate::users::store::balance_adjustments::Adjustment;
-use crate::users::{AdminUpdateUserInput, BalanceMutationError, UserRole, UserTodayUsage};
+use crate::users::{AdminUpdateError, AdminUpdateUserInput, UserRole, UserTodayUsage};
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
@@ -87,6 +87,7 @@ pub struct UpdateUserRequest {
         deserialize_with = "monoize_core::monoize_routing::deserialize_nullable_override"
     )]
     pub email: Option<Option<String>>,
+    pub email_verified: Option<bool>,
     pub include_public_groups: Option<bool>,
     pub group_ids: Option<Vec<String>>,
 }
@@ -406,7 +407,10 @@ pub async fn update_user(
     let user_store = &state.full_db().user_store;
 
     let target_user = require_manageable_user(&state, &current_user, &user_id).await?;
-    if (body.username.is_some() || body.password.is_some() || body.disable_two_factor)
+    if (body.username.is_some()
+        || body.password.is_some()
+        || body.disable_two_factor
+        || body.email_verified.is_some())
         && access_token(&headers).is_some()
     {
         return Err(AppError::new(
@@ -488,13 +492,14 @@ pub async fn update_user(
                 balance_note,
                 balance_unlimited: body.balance_unlimited,
                 email,
+                email_verified: body.email_verified,
                 include_public_groups: body.include_public_groups,
                 group_ids: body.group_ids,
             },
             &current_user.id,
         )
         .await
-        .map_err(map_user_balance_error)?;
+        .map_err(map_user_update_error)?;
 
     let updated_user = user_store
         .get_user_by_id(&user_id)
@@ -610,15 +615,16 @@ fn validate_user_update(
     Ok(new_role)
 }
 
-fn map_user_balance_error(e: BalanceMutationError) -> AppError {
+fn map_user_update_error(e: AdminUpdateError) -> AppError {
     match e {
-        BalanceMutationError::BalanceChanged => AppError::new(
+        AdminUpdateError::BalanceChanged => AppError::new(
             StatusCode::CONFLICT,
             "balance_changed",
             "balance changed since it was read",
         )
         .with_param("balance"),
-        BalanceMutationError::Other(e) => {
+        AdminUpdateError::Email(error) => super::email::email_error(error, "email"),
+        AdminUpdateError::Other(e) => {
             if e.starts_with("unknown group id") {
                 AppError::new(StatusCode::BAD_REQUEST, "invalid_request", e)
             } else if e.contains("not found") {
