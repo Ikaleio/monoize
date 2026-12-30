@@ -39,7 +39,10 @@ impl Tray {
         // A StatusNotifier host can use a dark panel even with a light GTK theme.
         #[cfg(target_os = "linux")]
         let icon = Icon::from_rgba(include_bytes!("../assets/tray-linux.rgba").to_vec(), 42, 42)?;
-        #[cfg(not(target_os = "linux"))]
+        // The menu bar shows the image at its full size, so the margin is part of it.
+        #[cfg(target_os = "macos")]
+        let icon = Icon::from_rgba(include_bytes!("../assets/tray-macos.rgba").to_vec(), 36, 36)?;
+        #[cfg(target_os = "windows")]
         let icon = Icon::from_rgba(include_bytes!("../assets/tray.rgba").to_vec(), 36, 36)?;
         let labels = labels(language);
         #[cfg(target_os = "macos")]
