@@ -56,19 +56,20 @@ async fn check(http: &reqwest::Client, daily: bool) -> Result<Manifest, Error> {
         }
         Manifest::verify(fs::read(&path)?)
     };
-    let previous = fs::metadata(&attempts).and_then(|m| m.modified()).ok();
     let mut lock = fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(false)
         .open(&attempts)?;
-    if daily
-        && (lock.try_lock().is_err()
-            || previous.is_some_and(|t| t.elapsed().is_ok_and(|d| d < DAY)))
-    {
-        return cached().map_err(|_| Error::Unavailable);
-    }
-    if !daily {
+    if daily {
+        if lock.try_lock().is_err() {
+            return cached().map_err(|_| Error::Unavailable);
+        }
+        let meta = lock.metadata()?;
+        if meta.len() != 0 && meta.modified()?.elapsed().is_ok_and(|d| d < DAY) {
+            return cached().map_err(|_| Error::Unavailable);
+        }
+    } else {
         lock.lock()?;
     }
     lock.write_all(b"1")?;

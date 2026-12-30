@@ -145,9 +145,6 @@ fn exchange(exe: &Path, staged: &Path, backup: &Path) -> Result<(), String> {
     #[cfg(windows)]
     fs::rename(exe, backup).map_err(|e| format!("Cannot keep the previous executable: {e}"))?;
     if let Err(e) = fs::rename(staged, exe) {
-        #[cfg(windows)]
-        fs::rename(backup, exe)
-            .map_err(|rollback| format!("Could not restore {}: {rollback}", backup.display()))?;
         return Err(format!("Cannot install the new executable: {e}"));
     }
     Ok(())
@@ -178,7 +175,19 @@ pub(super) fn install(
     version(&staged, update.version)?;
     let config = crate::install::service_config(exe)?;
     let backup = work.path().join("previous");
-    exchange(exe, &staged, &backup)?;
+    if let Err(error) = exchange(exe, &staged, &backup) {
+        #[cfg(windows)]
+        if backup.exists()
+            && let Err(rollback) = fs::rename(&backup, exe)
+        {
+            let dir = work.keep();
+            return Err(format!(
+                "{error} Restore {} manually: {rollback}",
+                dir.join("previous").display()
+            ));
+        }
+        return Err(error);
+    }
     if let Err(error) = activate(exe, update.version, config.as_deref()) {
         if let Err(e) = fs::rename(&backup, exe) {
             let dir = work.keep();
@@ -190,5 +199,28 @@ pub(super) fn install(
         activate(exe, super::CURRENT, config.as_deref())?;
         return Err(format!("{error} Restored Monoize Lite {}.", super::CURRENT));
     }
+    #[cfg(windows)]
+    remove_after_exit(work);
     Ok(())
+}
+
+// The old image is still mapped by this very process. Windows can rename it,
+// but the staging directory cannot be removed until we exit.
+#[cfg(windows)]
+fn remove_after_exit(work: tempfile::TempDir) {
+    use std::os::windows::process::CommandExt;
+    let dir = work.keep();
+    let cleanup = Command::new("powershell.exe")
+        .creation_flags(0x08000000)
+        .env("MONOIZE_STAGE", &dir)
+        .env("MONOIZE_UPDATER_PID", std::process::id().to_string())
+        .args(["-NoProfile", "-NonInteractive", "-Command",
+            "Wait-Process -Id $env:MONOIZE_UPDATER_PID -ErrorAction SilentlyContinue; Remove-Item -LiteralPath $env:MONOIZE_STAGE -Force -Recurse"])
+        .spawn();
+    if cleanup.is_err() {
+        eprintln!(
+            "Remove the previous version from {} after this process exits.",
+            dir.display()
+        );
+    }
 }
