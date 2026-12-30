@@ -72,7 +72,7 @@ It also includes per-channel, per-model multiplier overrides, a high-precision b
 
 ## Quick Start
 
-For a local gateway without a database or dashboard, install [Lite](https://monoize.dev/en/docs/lite) with `npm install -g monoize-lite` or run `monoize lite` if you already have Monoize.
+For a local gateway without a database or dashboard, install [Lite](https://monoize.dev/en/docs/lite) with `curl -fsSL https://monoize.dev/install.sh | sh` on Linux or macOS, or run `monoize lite` if you already have Monoize.
 
 ### Bun / npm
 
@@ -89,6 +89,10 @@ bun add -g monoize && monoize serve
 ```
 
 Prebuilt packages cover Linux (x64 / arm64 musl), macOS (arm64), and Windows (x64). Nightly builds are published on [GitHub Releases](https://github.com/Ikaleio/monoize/releases).
+
+### Standalone server
+
+Run `curl -fsSL https://monoize.dev/install.sh | sh -s -- monoize`, then `monoize serve`. See [deployment](https://monoize.dev/en/docs/deploy) for Windows PowerShell and service setup.
 
 ### Docker
 

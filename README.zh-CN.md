@@ -72,7 +72,7 @@
 
 ## 快速开始
 
-只需要本地网关，不用数据库和网页后台？用 `npm install -g monoize-lite` 安装 [Lite](https://monoize.dev/zh/docs/lite)，已有标准版则直接运行 `monoize lite`。
+只需要本地网关，不用数据库和网页后台？Linux 或 macOS 用 `curl -fsSL https://monoize.dev/install.sh | sh` 安装 [Lite](https://monoize.dev/zh/docs/lite)，已有标准版则直接运行 `monoize lite`。
 
 ### Bun / npm
 
@@ -89,6 +89,10 @@ bun add -g monoize && monoize serve
 ```
 
 预编译包支持 Linux（x64 / arm64 musl）、macOS（arm64）和 Windows（x64），nightly 构建发布在 [GitHub Releases](https://github.com/Ikaleio/monoize/releases)。
+
+### 单独安装标准版
+
+运行 `curl -fsSL https://monoize.dev/install.sh | sh -s -- monoize`，再执行 `monoize serve`。Windows PowerShell 命令和服务配置见[正式部署](https://monoize.dev/zh/docs/deploy)。
 
 ### Docker
 
