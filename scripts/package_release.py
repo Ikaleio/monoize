@@ -237,6 +237,10 @@ def sign_manifest(root: Path, tag: str, directory: Path, output: Path, date: str
     if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
         raise ReleasePackagingError("updates require a stable release tag")
     verify_release_directory(root, tag, directory)
+    missing = sorted(name for targets in release_assets(tag).values()
+                     for name in targets.values() if not (directory / name).is_file())
+    if missing:
+        raise ReleasePackagingError(f"stable releases require every asset; missing={missing!r}")
     products = {}
     for product, targets in release_assets(tag).items():
         present = {}
@@ -248,8 +252,7 @@ def sign_manifest(root: Path, tag: str, directory: Path, output: Path, date: str
                     "size": path.stat().st_size,
                     "sha256": (directory / f"{name}.sha256").read_text()[:64],
                 }
-        if present:
-            products[product] = present
+        products[product] = present
     manifest = {
         "version": tag[1:],
         "tag": tag,

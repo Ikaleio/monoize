@@ -2,7 +2,15 @@ name: Build native target
 
 on:
   workflow_call:
+    outputs:
+      assets:
+        value: ${{ jobs.native.outputs.assets }}
+      npm:
+        value: ${{ jobs.native.outputs.npm }}
     inputs:
+      complete:
+        type: boolean
+        default: false
       runner:
         required: true
         type: string
@@ -37,16 +45,19 @@ on:
 
 permissions:
   contents: read
-  actions: write
 
 jobs:
   native:
     name: Build ${{ inputs.target }}
+    outputs:
+      assets: ${{ steps.record.outputs.assets }}
+      npm: ${{ steps.record.outputs.npm }}
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 90
     env:
       RELEASE_TAG: ${{ inputs.tag }}
       TARGET: ${{ inputs.target }}
+      COMPLETE: ${{ inputs.complete }}
       PYTHON: ${{ inputs.python }}
       LINKER: ${{ inputs.linker }}
       STATIC_LIBGCC: ${{ inputs.static_libgcc }}
@@ -92,7 +103,10 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/zig"
           export PATH="$RUNNER_TEMP/zig/bin:$PATH"
-          pip install --quiet cargo-zigbuild==0.25.1 ziglang==0.17.1
+          pip install --quiet --only-binary=:all: --require-hashes -r /dev/stdin <<'REQUIREMENTS'
+          cargo-zigbuild==0.25.1 --hash=sha256:629980ec64a07528b21e0493efe88780fe7faec40a473e25fcbfcff65261b76d
+          ziglang==0.17.1 --hash=sha256:ea6cc5d87b033cf0aedfbc8f9549a908cae6c50ac31f1698188fa48a74524b54
+          REQUIREMENTS
           export SDKROOT="$RUNNER_TEMP/macos-sdk"
           scripts/macos-sdk.sh "$SDKROOT"
           echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
@@ -126,6 +140,7 @@ jobs:
           if "${build[@]}" -p monoize-lite --keep-going; then
             echo "PRODUCTS=monoize monoize-lite" >> "$GITHUB_ENV"
           else
+            if [[ "$COMPLETE" == true ]]; then exit 1; fi
             # Only ship outputs Cargo confirmed for this revision, never a cached executable.
             echo "::warning::Combined build failed; building only monoize"
             "${build[@]}"
@@ -177,26 +192,43 @@ jobs:
           mkdir -p dist npm-dist
           for product in $PRODUCTS; do
             if ! package "$product"; then
-              if [[ "$product" == monoize ]]; then exit 1; fi
+              if [[ "$product" == monoize || "$COMPLETE" == true ]]; then exit 1; fi
               echo "::warning::Could not finish packaging $product for $TARGET"
             fi
           done
 
       - name: Stage target artifact
+        id: native
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: release-${{ inputs.target }}
           path: dist/
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 3
           compression-level: 0
 
       - name: Upload npm platform packages
+        id: npm
         if: ${{ inputs.stage_npm }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: npm-${{ inputs.target }}
           path: npm-dist/
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 3
           compression-level: 0
+
+
+      - name: Bind each artifact to this job's original files
+        id: record
+        shell: bash
+        env:
+          NATIVE_ID: ${{ steps.native.outputs.artifact-id }}
+          NPM_ID: ${{ steps.npm.outputs.artifact-id }}
+        run: |
+          native=$("$PYTHON" scripts/release_assets.py record --directory dist --artifact-id "$NATIVE_ID")
+          echo "assets=$native" >> "$GITHUB_OUTPUT"
+          if [[ -n "$NPM_ID" ]]; then
+            npm=$("$PYTHON" scripts/release_assets.py record --directory npm-dist --artifact-id "$NPM_ID")
+            echo "npm=$npm" >> "$GITHUB_OUTPUT"
+          fi

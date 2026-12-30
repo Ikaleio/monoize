@@ -1,8 +1,8 @@
 name: Release artifacts
 
 on:
-  release:
-    types: [published]
+  push:
+    tags: ['v*']
   workflow_dispatch:
     inputs:
       ref:
@@ -14,7 +14,7 @@ on:
         required: true
         type: string
       publish_container:
-        description: Publish a GHCR image during this manual preflight
+        description: Publish a GHCR image for an already published stable release
         required: true
         default: false
         type: boolean
@@ -28,51 +28,84 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-artifacts-${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
+  group: release-artifacts-${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
   cancel-in-progress: false
 
 env:
-  RELEASE_REF: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.ref }}
-  RELEASE_TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
-  CONTAINER_TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.container_tag }}
+  RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+  CONTAINER_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.container_tag }}
 
 jobs:
   validate:
     name: Validate release ref
-    if: ${{ github.event_name != 'release' || !startsWith(github.event.release.tag_name, 'nightly-') }}
+    if: ${{ !github.event.deleted }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
-      image: ${{ steps.image.outputs.name }}
+      image: ${{ steps.source.outputs.image }}
       revision: ${{ steps.source.outputs.revision }}
+      stable: ${{ steps.source.outputs.stable }}
     steps:
-      - name: Check out release ref
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.RELEASE_REF }}
+          ref: ${{ github.event_name == 'push' && github.sha || inputs.ref }}
           persist-credentials: false
-
-      - name: Match tag to Cargo version
-        run: python3 scripts/package_release.py validate --tag "$RELEASE_TAG"
-
-      - name: Resolve immutable source revision
+      - name: Validate version and immutable source
         id: source
-        shell: bash
-        run: echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
-      - name: Validate container tag
-        if: ${{ github.event_name == 'release' || inputs.publish_container }}
-        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH_IMAGE: ${{ inputs.publish_container }}
         run: |
-          if [[ ! "$CONTAINER_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
-            echo "invalid container tag: $CONTAINER_TAG" >&2
-            exit 1
+          python3 scripts/package_release.py validate --tag "$RELEASE_TAG"
+          revision=$(git rev-parse HEAD)
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_EVENT_NAME" == push || "$PUBLISH_IMAGE" == true ]]; then
+            [[ "$CONTAINER_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]
+            test "$(gh api "repos/$GITHUB_REPOSITORY/compare/$revision...master" --jq .behind_by)" = 0
+            test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)" = "$revision"
+          fi
+          if [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo 'stable=true' >> "$GITHUB_OUTPUT"
+          fi
+          if [[ "$PUBLISH_IMAGE" == true ]]; then
+            test "$GITHUB_REF" = refs/heads/master
+            test "$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" --jq '.draft or .prerelease')" = false
           fi
 
-      - name: Resolve container image name
-        id: image
-        shell: bash
-        run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+  draft:
+    name: Reuse or create the unpublished draft
+    if: github.event_name == 'push'
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    outputs:
+      id: ${{ steps.draft.outputs.id }}
+      date: ${{ steps.draft.outputs.date }}
+      stable: ${{ steps.draft.outputs.stable }}
+    steps:
+      - id: draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STABLE_TAG: ${{ needs.validate.outputs.stable }}
+        run: |
+          lookup() {
+            gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+              jq -sc --arg tag "$RELEASE_TAG" '[.[][] | select(.tag_name==$tag)] | if length>1 then error("duplicate tag") else .[0] end'
+          }
+          draft=$(lookup)
+          if [[ "$draft" == null ]]; then
+            gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes
+            draft=$(lookup)
+          fi
+          jq -e '.draft == true' <<< "$draft"
+          echo "id=$(jq -r .id <<< "$draft")" >> "$GITHUB_OUTPUT"
+          echo "date=$(jq -r .created_at <<< "$draft")" >> "$GITHUB_OUTPUT"
+          if [[ "$STABLE_TAG" == true && $(jq -r .prerelease <<< "$draft") == false ]]; then
+            echo 'stable=true' >> "$GITHUB_OUTPUT"
+          fi
 
   build-frontend:
     name: Build frontend
@@ -83,14 +116,49 @@ jobs:
     with:
       revision: ${{ needs.validate.outputs.revision }}
 
-  build-desktop:
-    name: Build desktop installers
+  desktop-linux-x64:
+    name: Desktop linux-x64
     needs: validate
     uses: ./.github/workflows/build-desktop.yml
     permissions:
       contents: read
     with:
       revision: ${{ needs.validate.outputs.revision }}
+      platform: linux-x64
+      runner: ubuntu-24.04
+
+  desktop-linux-arm64:
+    name: Desktop linux-arm64
+    needs: validate
+    uses: ./.github/workflows/build-desktop.yml
+    permissions:
+      contents: read
+    with:
+      revision: ${{ needs.validate.outputs.revision }}
+      platform: linux-arm64
+      runner: ubuntu-24.04-arm
+
+  desktop-windows-x64:
+    name: Desktop windows-x64
+    needs: validate
+    uses: ./.github/workflows/build-desktop.yml
+    permissions:
+      contents: read
+    with:
+      revision: ${{ needs.validate.outputs.revision }}
+      platform: windows-x64
+      runner: windows-2025
+
+  desktop-macos-arm64:
+    name: Desktop macos-arm64
+    needs: validate
+    uses: ./.github/workflows/build-desktop.yml
+    permissions:
+      contents: read
+    with:
+      revision: ${{ needs.validate.outputs.revision }}
+      platform: macos-arm64
+      runner: macos-15
 
   build-linux-x64:
     name: Build x86_64-unknown-linux-musl
@@ -98,7 +166,6 @@ jobs:
     uses: ./.github/workflows/build-native.yml
     permissions:
       contents: read
-      actions: write
     with:
       runner: ubuntu-24.04
       target: x86_64-unknown-linux-musl
@@ -107,7 +174,8 @@ jobs:
       static_libgcc: false
       builder_image: ghcr.io/rust-cross/rust-musl-cross:x86_64-musl@sha256:ce75e9174325d4fbb3de85c309e2d7ca29f7500169bc4b5d2c611ff7e86d549a
       revision: ${{ needs.validate.outputs.revision }}
-      tag: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
+      tag: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+      complete: ${{ needs.validate.outputs.stable == 'true' }}
 
   build-linux-arm64:
     name: Build aarch64-unknown-linux-musl
@@ -115,7 +183,6 @@ jobs:
     uses: ./.github/workflows/build-native.yml
     permissions:
       contents: read
-      actions: write
     with:
       runner: ubuntu-24.04-arm
       target: aarch64-unknown-linux-musl
@@ -124,7 +191,8 @@ jobs:
       static_libgcc: true
       builder_image: ghcr.io/rust-cross/rust-musl-cross:aarch64-musl@sha256:ecae5dd62d1c938c14f8071d36c16fa699860aace03bfb5284fb1216474d2643
       revision: ${{ needs.validate.outputs.revision }}
-      tag: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
+      tag: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+      complete: ${{ needs.validate.outputs.stable == 'true' }}
 
   build-macos-arm64:
     name: Build aarch64-apple-darwin
@@ -132,13 +200,13 @@ jobs:
     uses: ./.github/workflows/build-native.yml
     permissions:
       contents: read
-      actions: write
     with:
       runner: ubuntu-24.04
       target: aarch64-apple-darwin
       python: python3
       revision: ${{ needs.validate.outputs.revision }}
-      tag: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
+      tag: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+      complete: ${{ needs.validate.outputs.stable == 'true' }}
 
   build-windows:
     name: Build x86_64-pc-windows-msvc
@@ -146,192 +214,200 @@ jobs:
     uses: ./.github/workflows/build-native.yml
     permissions:
       contents: read
-      actions: write
     with:
       runner: windows-2025
       target: x86_64-pc-windows-msvc
       python: python
       revision: ${{ needs.validate.outputs.revision }}
-      tag: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
+      tag: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+      complete: ${{ needs.validate.outputs.stable == 'true' }}
 
   verify:
-    name: Verify available release set
-    if: ${{ always() && needs.validate.result == 'success' && needs.build-frontend.result == 'success' }}
-    needs: [validate, build-frontend, build-desktop, build-linux-x64, build-linux-arm64, build-macos-arm64, build-windows]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - name: Check out release ref
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.validate.outputs.revision }}
-          persist-credentials: false
-
-      - name: Download target artifacts
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          pattern: release-*
-          path: dist
-          merge-multiple: true
-
-      - name: Verify available asset set
-        run: python3 scripts/package_release.py verify --tag "$RELEASE_TAG" --directory dist
-
-  publish:
-    name: Attach assets to GitHub Release
-    # Without a status function, one failed platform build would skip this job.
-    if: ${{ !cancelled() && github.event_name == 'release' && needs.verify.result == 'success' }}
-    needs: verify
+    name: Verify release assets by producing job
+    needs: [validate, build-frontend, desktop-linux-x64, desktop-linux-arm64, desktop-windows-x64, desktop-macos-arm64, build-linux-x64, build-linux-arm64, build-macos-arm64, build-windows]
+    if: ${{ !cancelled() && needs.validate.result == 'success' && needs.build-frontend.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      contents: write
+      contents: read
+      actions: read
+    outputs:
+      assets: ${{ steps.files.outputs.assets }}
     steps:
-      - name: Download target artifacts
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          pattern: release-*
-          path: dist
-          merge-multiple: true
-
-      - name: Upload Release assets
-        shell: bash
-        run: gh release upload "$RELEASE_TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
-        env:
-          GH_TOKEN: ${{ github.token }}
-
-  sign-updates:
-    name: Sign stable update metadata
-    needs: [validate, publish]
-    if: >-
-      ${{ !cancelled() && github.event_name == 'release' && !github.event.release.prerelease
-          && startsWith(github.ref, 'refs/tags/v') && needs.publish.result == 'success' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    steps:
-      - name: Require a release from master
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_SHA: ${{ needs.validate.outputs.revision }}
-        run: |
-          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          test "$(gh api "repos/$GITHUB_REPOSITORY/compare/$RELEASE_SHA...master" --jq .behind_by)" = 0
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.validate.outputs.revision }}
           persist-credentials: false
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - name: Require every platform for stable versions
+        id: files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_JOBS: ${{ toJSON(needs) }}
+          STRICT: ${{ needs.validate.outputs.stable == 'true' && '--complete' || '' }}
+        run: |
+          assets=$(python3 scripts/release_assets.py collect --tag "$RELEASE_TAG" --directory dist $STRICT)
+          echo "assets=$assets" >> "$GITHUB_OUTPUT"
+
+  attach:
+    name: Attach verified files to the draft
+    needs: [validate, draft, verify, package-npm]
+    if: >-
+      ${{ !cancelled() && github.event_name == 'push' && needs.draft.result == 'success'
+          && needs.verify.result == 'success'
+          && (needs.draft.outputs.stable != 'true' || needs.package-npm.result == 'success') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ASSET_SOURCES: ${{ needs.verify.outputs.assets }}
+      RELEASE_ID: ${{ needs.draft.outputs.id }}
+      STRICT: ${{ needs.draft.outputs.stable == 'true' && '--complete' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          pattern: release-*
-          path: dist
-          merge-multiple: true
-      - name: Verify files and sign latest.json
+          ref: ${{ needs.validate.outputs.revision }}
+          persist-credentials: false
+      - name: Recheck original digests before attaching
+        run: |
+          python3 scripts/release_assets.py collect --tag "$RELEASE_TAG" --directory dist $STRICT
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq .draft)" = true
+          gh release upload "$RELEASE_TAG" dist/* --clobber
+          python3 scripts/release_assets.py check-draft --tag "$RELEASE_TAG" --release-id "$RELEASE_ID" $STRICT
+
+  sign-updates:
+    name: Sign complete stable updates
+    needs: [validate, draft, verify, attach]
+    if: >-
+      ${{ !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+          && needs.draft.outputs.stable == 'true' && needs.attach.result == 'success' }}
+    environment: release-signing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      contents: write
+      actions: read
+    outputs:
+      hashes: ${{ steps.upload.outputs.hashes }}
+    env:
+      ASSET_SOURCES: ${{ needs.verify.outputs.assets }}
+      RELEASE_ID: ${{ needs.draft.outputs.id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.validate.outputs.revision }}
+          persist-credentials: false
+      - name: Verify the original builds and attached assets independently
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/release_assets.py collect --tag "$RELEASE_TAG" --directory dist --complete
+          python3 scripts/release_assets.py check-draft --tag "$RELEASE_TAG" --release-id "$RELEASE_ID" --complete
+      - name: Sign the stable update manifest
         env:
           MONOIZE_UPDATE_KEY: ${{ secrets.MONOIZE_UPDATE_KEY }}
-          RELEASE_DATE: ${{ github.event.release.published_at }}
+          RELEASE_DATE: ${{ needs.draft.outputs.date }}
         run: >-
           python3 scripts/package_release.py manifest --tag "$RELEASE_TAG"
           --date "$RELEASE_DATE" --directory dist --output-dir updates
-      - name: Upload the signature and publish the manifest last
+      - name: Attach signature first and latest.json last
+        id: upload
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release upload "$RELEASE_TAG" updates/latest.json.sig --clobber
           gh release upload "$RELEASE_TAG" updates/latest.json --clobber
+          hashes=$(python3 scripts/release_assets.py record --directory updates --artifact-id "$RELEASE_ID" | jq -c .hashes)
+          echo "hashes=$hashes" >> "$GITHUB_OUTPUT"
+
+  publish:
+    name: Publish the complete draft without editing release notes
+    needs: [validate, draft, verify, attach, sign-updates]
+    if: >-
+      ${{ !cancelled() && github.event_name == 'push' && needs.attach.result == 'success'
+          && (needs.draft.outputs.stable != 'true' || needs.sign-updates.result == 'success') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.validate.outputs.revision }}
+          persist-credentials: false
+      - name: Confirm server digests and make the release public
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSET_SOURCES: ${{ needs.verify.outputs.assets }}
+          SIGNED_HASHES: ${{ needs.sign-updates.outputs.hashes }}
+          RELEASE_ID: ${{ needs.draft.outputs.id }}
+          REVISION: ${{ needs.validate.outputs.revision }}
+          STABLE: ${{ needs.draft.outputs.stable }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)" = "$REVISION"
+          flags=()
+          if [[ "$STABLE" == true ]]; then flags=(--complete --signed); fi
+          python3 scripts/release_assets.py check-draft --tag "$RELEASE_TAG" --release-id "$RELEASE_ID" "${flags[@]}"
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" \
+            -F draft=false -F prerelease="$([[ "$STABLE" == true ]] && echo false || echo true)" \
+            -f make_latest="${STABLE:-false}" --silent
 
   package-npm:
-    name: Verify ${{ matrix.product }} npm packages
-    strategy:
-      fail-fast: false
-      matrix:
-        product: [monoize, monoize-lite]
-    env:
-      PRODUCT: ${{ matrix.product }}
-    if: ${{ always() && needs.validate.result == 'success' && needs.verify.result == 'success' }}
-    needs: [validate, build-linux-x64, build-linux-arm64, build-macos-arm64, build-windows, verify]
+    name: Verify all npm packages and both launchers together
+    needs: [validate, build-linux-x64, build-linux-arm64, build-macos-arm64, build-windows]
+    if: ${{ needs.validate.outputs.stable == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: read
+      actions: read
+    outputs:
+      packages: ${{ steps.record.outputs.packages }}
     steps:
-      - name: Check out release ref
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.validate.outputs.revision }}
           persist-credentials: false
-
-      - name: Install Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.5.0
-
-      - name: Download npm platform packages
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          pattern: npm-*
-          path: npm-dist
-          merge-multiple: true
-
-      - name: Build root npm package
-        shell: bash
-        run: |
-          bun npm/scripts/package.ts stage-root \
-            --product "$PRODUCT" \
-            --tag "$RELEASE_TAG" \
-            --output-dir npm-stage
-          bun npm/scripts/package.ts pack \
-            --packages-dir npm-stage \
-            --output-dir "npm-dist/$PRODUCT"
-
-      - name: Verify available npm package set
-        run: bun npm/scripts/package.ts verify --product "$PRODUCT" --tag "$RELEASE_TAG" --directory "npm-dist/$PRODUCT"
-
-      - name: Detect packaging runner platform package
-        id: client-platform
-        shell: bash
-        run: |
-          version="${RELEASE_TAG#v}"
-          if [[ -f "npm-dist/$PRODUCT/$PRODUCT-${version}-linux-x64.tgz" ]]; then
-            echo "available=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "available=false" >> "$GITHUB_OUTPUT"
-            echo "Skipping client installation verification because linux-x64 is unavailable."
-          fi
-
-      - name: Install pnpm for compatibility verification
-        if: ${{ steps.client-platform.outputs.available == 'true' }}
-        shell: bash
-        run: npm install --prefix target/npm-tools --ignore-scripts --no-audit --no-fund pnpm@10.33.0
+      - name: Verify npm tarballs from each native runner
         env:
-          npm_config_cache: ${{ github.workspace }}/target/npm-tool-cache
-
-      - name: Verify Bun, npm, and pnpm installation
-        if: ${{ steps.client-platform.outputs.available == 'true' }}
-        shell: bash
-        run: >-
-          bun npm/scripts/verify-clients.ts
-          --product "$PRODUCT"
-          --tag "$RELEASE_TAG"
-          --directory npm-dist
-          --pnpm target/npm-tools/node_modules/.bin/pnpm
-
-      - name: Upload available npm package set
+          GH_TOKEN: ${{ github.token }}
+          BUILD_JOBS: ${{ toJSON(needs) }}
+        run: python3 scripts/release_assets.py collect --kind npm --tag "$RELEASE_TAG" --directory npm-dist --complete
+      - name: Pack both root launchers
+        run: |
+          for product in monoize monoize-lite; do
+            bun npm/scripts/package.ts stage-root --product "$product" --tag "$RELEASE_TAG" --output-dir "npm-stage/$product"
+            bun npm/scripts/package.ts pack --packages-dir "npm-stage/$product" --output-dir "npm-dist/$product"
+            bun npm/scripts/package.ts verify --product "$product" --tag "$RELEASE_TAG" --directory "npm-dist/$product"
+          done
+      - name: Install with npm, Bun and pnpm
+        run: |
+          npm install --prefix target/npm-tools --ignore-scripts --no-audit --no-fund pnpm@10.33.0
+          bun npm/scripts/verify-clients.ts --tag "$RELEASE_TAG" --directory npm-dist --pnpm target/npm-tools/node_modules/.bin/pnpm
+      - id: packages
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: npm-package-set-${{ matrix.product }}
-          path: npm-dist/${{ matrix.product }}/*.tgz
+          name: npm-package-set
+          path: npm-dist/
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+      - id: record
+        env:
+          PACKAGE_ID: ${{ steps.packages.outputs.artifact-id }}
+        run: |
+          record=$(python3 scripts/release_assets.py record --directory npm-dist --artifact-id "$PACKAGE_ID")
+          echo "packages=$record" >> "$GITHUB_OUTPUT"
 
   publish-npm:
     name: Publish ${{ matrix.product }} to npm
-    # Each leg consumes only its own verified artifact. A failed sibling (or
-    # desktop build) must not block it. The publisher requires all four targets.
-    if: ${{ !cancelled() && github.event_name == 'release' && needs.validate.result == 'success' && needs.package-npm.result != 'skipped' }}
-    needs: [validate, package-npm]
+    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.draft.outputs.stable == 'true' }}
+    needs: [validate, draft, package-npm, publish]
     strategy:
       fail-fast: false
       matrix:
@@ -339,23 +415,21 @@ jobs:
     env:
       PRODUCT: ${{ matrix.product }}
     runs-on: ubuntu-24.04
-    # npm can take a while to serve the platform packages, and the root package waits for them.
     timeout-minutes: 60
     permissions:
       contents: read
+      actions: read
       id-token: write
     steps:
-      - name: Check out release ref
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.validate.outputs.revision }}
           persist-credentials: false
-
-      - name: Download npm package set
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: npm-package-set-${{ matrix.product }}
-          path: npm-dist
+      - name: Fetch exactly the npm set verified by package-npm
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSET_SOURCES: '{"package-npm":${{ needs.package-npm.outputs.packages }}}'
+        run: python3 scripts/release_assets.py collect --kind npm-set --tag "$RELEASE_TAG" --directory npm-dist --complete
 
       - name: Install Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -372,7 +446,7 @@ jobs:
       - name: Install npm CLI for Trusted Publishing
         shell: bash
         run: |
-          npm install --global npm@12.0.2 --no-audit --no-fund
+          npm install --global --ignore-scripts npm@12.0.2 --no-audit --no-fund
           test "$(npm --version)" = "12.0.2"
 
       - name: Publish platform packages, then root package
@@ -386,9 +460,9 @@ jobs:
           ### First monoize-lite publication
           From this tag's checkout with Bun and npm 12, sign in as the package owner with 2FA:
           ~~~bash
-          gh run download $GITHUB_RUN_ID -n npm-package-set-monoize-lite -D artifacts/npm-lite-$RELEASE_TAG
+          gh run download $GITHUB_RUN_ID -n npm-package-set -D artifacts/npm-lite-$RELEASE_TAG
           npm login
-          bun npm/scripts/package.ts publish --product monoize-lite --tag $RELEASE_TAG --directory artifacts/npm-lite-$RELEASE_TAG
+          bun npm/scripts/package.ts publish --product monoize-lite --tag $RELEASE_TAG --directory artifacts/npm-lite-$RELEASE_TAG/monoize-lite
           npm trust github monoize-lite --repo $GITHUB_REPOSITORY --file release.yml --allow-publish
           EOF
               echo '~~~' >> "$GITHUB_STEP_SUMMARY"
@@ -396,67 +470,58 @@ jobs:
             fi
             test "$status" = 200
           fi
-          bun npm/scripts/package.ts publish --product "$PRODUCT" --tag "$RELEASE_TAG" --directory npm-dist
+          bun npm/scripts/package.ts publish --product "$PRODUCT" --tag "$RELEASE_TAG" --directory "npm-dist/$PRODUCT"
 
   build-container-amd64:
     name: Build container linux/amd64
-    needs: [validate, build-linux-x64]
+    needs: [validate, draft, publish, build-linux-x64]
     if: >-
-      ${{ always()
-          && needs.validate.result == 'success'
-          && needs.build-linux-x64.result == 'success'
-          && (github.event_name == 'release'
+      ${{ !cancelled() && needs.validate.outputs.stable == 'true' && needs.build-linux-x64.result == 'success'
+          && ((needs.publish.result == 'success' && needs.draft.outputs.stable == 'true')
               || (github.event_name == 'workflow_dispatch' && inputs.publish_container)) }}
     uses: ./.github/workflows/build-container.yml
     permissions:
       contents: read
       packages: write
-      actions: write
-    secrets: inherit
+      actions: read
     with:
       runner: ubuntu-24.04
       platform: linux/amd64
-      artifact: amd64
+      assets: '{"build-linux-x64":${{ needs.build-linux-x64.outputs.assets }}}'
       native_target: x86_64-unknown-linux-musl
       cache_scope: linux-amd64
       revision: ${{ needs.validate.outputs.revision }}
       image_name: ${{ needs.validate.outputs.image }}
-      container_tag: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.container_tag }}
-      release_tag: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
+      container_tag: ${{ github.event_name == 'push' && github.ref_name || inputs.container_tag }}
+      release_tag: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
 
   build-container-arm64:
     name: Build container linux/arm64
-    needs: [validate, build-linux-arm64]
+    needs: [validate, draft, publish, build-linux-arm64]
     if: >-
-      ${{ always()
-          && needs.validate.result == 'success'
-          && needs.build-linux-arm64.result == 'success'
-          && (github.event_name == 'release'
+      ${{ !cancelled() && needs.validate.outputs.stable == 'true' && needs.build-linux-arm64.result == 'success'
+          && ((needs.publish.result == 'success' && needs.draft.outputs.stable == 'true')
               || (github.event_name == 'workflow_dispatch' && inputs.publish_container)) }}
     uses: ./.github/workflows/build-container.yml
     permissions:
       contents: read
       packages: write
-      actions: write
-    secrets: inherit
+      actions: read
     with:
       runner: ubuntu-24.04-arm
       platform: linux/arm64
-      artifact: arm64
+      assets: '{"build-linux-arm64":${{ needs.build-linux-arm64.outputs.assets }}}'
       native_target: aarch64-unknown-linux-musl
       cache_scope: linux-arm64
       revision: ${{ needs.validate.outputs.revision }}
       image_name: ${{ needs.validate.outputs.image }}
-      container_tag: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.container_tag }}
-      release_tag: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
+      container_tag: ${{ github.event_name == 'push' && github.ref_name || inputs.container_tag }}
+      release_tag: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
 
   publish-container:
     name: Publish multi-platform container
-    if: >-
-      ${{ always()
-          && needs.validate.result == 'success'
-          && (github.event_name == 'release' || inputs.publish_container) }}
     needs: [validate, build-container-amd64, build-container-arm64]
+    if: ${{ !cancelled() && needs.build-container-amd64.result == 'success' && needs.build-container-arm64.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -464,28 +529,17 @@ jobs:
       packages: write
     env:
       IMAGE_NAME: ${{ needs.validate.outputs.image }}
+      AMD64: ${{ needs.build-container-amd64.outputs.digest }}
+      ARM64: ${{ needs.build-container-arm64.outputs.digest }}
     steps:
-      - name: Download platform digests
-        id: digests
-        continue-on-error: true
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          pattern: container-digest-*
-          path: ${{ runner.temp }}/digests
-          merge-multiple: true
-
-      - name: Detect available platform digests
+      - name: Validate platform digests
         id: digest-set
         shell: bash
         run: |
-          mkdir -p "$RUNNER_TEMP/digests"
-          digest_count=$(find "$RUNNER_TEMP/digests" -maxdepth 1 -type f | wc -l)
-          if [[ "$digest_count" -gt 0 ]]; then
-            echo "available=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "available=false" >> "$GITHUB_OUTPUT"
-            echo "Skipping container publication because no platform digest is available."
-          fi
+          for digest in "$AMD64" "$ARM64"; do
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          done
+          if [[ -n "$AMD64$ARM64" ]]; then echo 'available=true' >> "$GITHUB_OUTPUT"; fi
 
       - name: Log in to GHCR
         if: ${{ steps.digest-set.outputs.available == 'true' }}
@@ -504,7 +558,7 @@ jobs:
         shell: bash
         run: |
           tags=("$IMAGE_NAME:$CONTAINER_TAG")
-          if [[ "$GITHUB_EVENT_NAME" == "release" ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
             version="${CONTAINER_TAG#v}"
             IFS=. read -r major minor patch <<< "$version"
             tags+=("$IMAGE_NAME:$version" "$IMAGE_NAME:$major.$minor" "$IMAGE_NAME:$major" "$IMAGE_NAME:latest")
@@ -516,14 +570,10 @@ jobs:
           done
 
           sources=()
-          while IFS= read -r digest_file; do
-            sources+=("$IMAGE_NAME@sha256:$(basename "$digest_file")")
-          done < <(find "$RUNNER_TEMP/digests" -maxdepth 1 -type f | sort)
+          for digest in "$AMD64" "$ARM64"; do
+            if [[ -n "$digest" ]]; then sources+=("$IMAGE_NAME@$digest"); fi
+          done
 
-          if [[ "${#sources[@]}" -lt 1 ]]; then
-            echo "expected at least 1 platform digest, found ${#sources[@]}" >&2
-            exit 1
-          fi
 
           docker buildx imagetools create "${tag_args[@]}" "${sources[@]}"
           docker buildx imagetools inspect "$IMAGE_NAME:$CONTAINER_TAG"

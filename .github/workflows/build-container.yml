@@ -2,6 +2,9 @@ name: Build container platform
 
 on:
   workflow_call:
+    outputs:
+      digest:
+        value: ${{ jobs.container.outputs.digest }}
     inputs:
       runner:
         required: true
@@ -9,7 +12,7 @@ on:
       platform:
         required: true
         type: string
-      artifact:
+      assets:
         required: true
         type: string
       native_target:
@@ -38,10 +41,12 @@ on:
 permissions:
   contents: read
   packages: write
-  actions: write
+  actions: read
 
 jobs:
   container:
+    outputs:
+      digest: ${{ steps.container.outputs.digest }}
     name: Build container ${{ inputs.platform }}
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 20
@@ -62,13 +67,12 @@ jobs:
         shell: bash
         run: echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-      - name: Download native linux archive
+      - name: Verify native Linux output by ID and file hashes
         id: native
-        continue-on-error: true
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: release-${{ inputs.native_target }}
-          path: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSET_SOURCES: ${{ inputs.assets }}
+        run: python3 scripts/release_assets.py collect --tag "$RELEASE_TAG" --directory dist
 
       - name: Stage prebuilt binary
         if: ${{ steps.native.outcome == 'success' }}
@@ -125,20 +129,3 @@ jobs:
           outputs: type=image,name=${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=${{ inputs.cache_scope }}
           cache-to: type=gha,mode=max,scope=${{ inputs.cache_scope }}
-
-      - name: Stage platform digest
-        if: ${{ steps.container.outcome == 'success' }}
-        shell: bash
-        run: |
-          mkdir -p "$RUNNER_TEMP/digests"
-          digest="${{ steps.container.outputs.digest }}"
-          touch "$RUNNER_TEMP/digests/${digest#sha256:}"
-
-      - name: Upload platform digest
-        if: ${{ steps.container.outcome == 'success' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: container-digest-${{ inputs.artifact }}
-          path: ${{ runner.temp }}/digests/*
-          if-no-files-found: error
-          retention-days: 1
