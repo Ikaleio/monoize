@@ -64,9 +64,11 @@ import {
   MobileHeaderContext,
 } from "@/lib/dashboard-scroll";
 import { useMediaQuery } from "@/hooks/use-media-query";
+import { formatDateTime } from "@/lib/format-time";
 import { preloadRoute } from "@/lib/route-loaders";
 import { usePersonalUsage } from "@/lib/swr";
 import { readStoredUsageWindow } from "@/lib/usage-window";
+import { build } from "@/lib/version";
 
 interface NavItem {
   to: string;
@@ -144,6 +146,39 @@ function NavLink({ to, icon: Icon, label, exact = false }: NavItem) {
   );
 }
 
+function VersionLink() {
+  const { t, i18n } = useTranslation();
+  const { user } = useAuth();
+  // The server names a newer version only to administrators.
+  const update = features.accounts ? user?.available_update : undefined;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <a
+          href={
+            update
+              ? `https://monoize.dev/${i18n.resolvedLanguage ?? "en"}/docs/upgrade`
+              : "https://github.com/Ikaleio/monoize"
+          }
+          target="_blank"
+          rel="noreferrer"
+          className={cn(
+            "mt-0.5 self-start text-xs tabular-nums underline-offset-2 hover:underline",
+            update ? "text-primary" : "text-muted-foreground",
+          )}
+        >
+          {update ? `${build.version} → ${update}` : build.version}
+        </a>
+      </TooltipTrigger>
+      <TooltipContent side="bottom" align="start">
+        {update && <p>{t("runtime.newVersion", { version: update })}</p>}
+        {build.commit && <p className="font-mono">{build.commit}</p>}
+        <p>{t("runtime.builtAt", { time: formatDateTime(build.time) })}</p>
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
 function SidebarBrandHeader({
   collapsed,
   isMobile,
@@ -190,9 +225,7 @@ function SidebarBrandHeader({
           <span className="truncate font-display text-lg font-semibold leading-5 tracking-tight">
             Monoize
           </span>
-          <span className="mt-0.5 truncate text-xs text-muted-foreground">
-            Console
-          </span>
+          <VersionLink />
         </div>
       </div>
       {!isMobile && (
@@ -397,7 +430,7 @@ const SIDEBAR_STORAGE_KEY = "monoize-sidebar";
 
 export function DashboardLayout() {
   const { user, loading } = useAuth();
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const location = useLocation();
   const [mainPane, setMainPane] = useState<HTMLElement | null>(null);
   const [mobileHeader, setMobileHeader] = useState<HTMLDivElement | null>(null);
@@ -479,19 +512,6 @@ export function DashboardLayout() {
                 </span>
               </div>
             </div>
-          </div>
-        )}
-        {features.accounts && admin && user.available_update && (
-          <div className="mb-2 px-3 text-xs text-muted-foreground md:px-6 lg:px-8">
-            {t("runtime.newVersion", { version: user.available_update })}{" "}
-            <a
-              href={`https://monoize.dev/${i18n.resolvedLanguage ?? "en"}/docs/upgrade`}
-              target="_blank"
-              rel="noreferrer"
-              className="underline underline-offset-2 hover:text-foreground"
-            >
-              {t("runtime.upgradeGuide")}
-            </a>
           </div>
         )}
         {features.shell && <ServiceNotice />}

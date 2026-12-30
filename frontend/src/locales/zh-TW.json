@@ -1,7 +1,7 @@
 {
 	"runtime": {
 		"newVersion": "Monoize {{version}} 已發布。",
-		"upgradeGuide": "查看升級說明",
+		"builtAt": "建置於 {{time}}",
 		"legacyBareStartupTitle": "啟動命令遷移提示：",
 		"legacyBareStartupPrefix": "目前執行個體仍以無子命令方式於守護環境相容啟動。請將 PM2 / systemd / 容器啟動命令改為",
 		"legacyBareStartupSuffix": "，未來的版本將不再支援無子命令直接啟動。",

@@ -51,6 +51,17 @@ fn main() {
     println!("cargo:rerun-if-changed=frontend/public");
     println!("cargo:rerun-if-changed=frontend/src");
 
+    // The page names its commit, so it has to follow HEAD even when none of its own files changed.
+    if let Ok(git) = Command::new("git")
+        .args(["rev-parse", "--git-path", "logs/HEAD"])
+        .output()
+    {
+        let log = PathBuf::from(String::from_utf8_lossy(&git.stdout).trim());
+        if log.is_file() {
+            println!("cargo:rerun-if-changed={}", log.display());
+        }
+    }
+
     let mut install = Command::new("bun");
     install.arg("install").current_dir(&frontend_dir);
     run_command(&mut install, "bun install");

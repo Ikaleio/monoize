@@ -1,7 +1,7 @@
 {
 	"runtime": {
 		"newVersion": "Monoize {{version}} is available.",
-		"upgradeGuide": "Upgrade guide",
+		"builtAt": "Built {{time}}",
 		"legacyBareStartupTitle": "Startup command migration required:",
 		"legacyBareStartupPrefix": "This instance was started without a subcommand. Update your PM2, systemd, or container command to",
 		"legacyBareStartupSuffix": "— bare startup without a subcommand will stop working in a future release.",

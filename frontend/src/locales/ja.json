@@ -1,7 +1,7 @@
 {
 	"runtime": {
 		"newVersion": "Monoize {{version}} が利用可能です。",
-		"upgradeGuide": "アップグレード手順",
+		"builtAt": "ビルド日時 {{time}}",
 		"legacyBareStartupTitle": "起動コマンド移行のお知らせ：",
 		"legacyBareStartupPrefix": "このインスタンスはサブコマンドなしの互換モードで起動されています。PM2 / systemd / コンテナの起動コマンドを",
 		"legacyBareStartupSuffix": "に変更してください。将来のバージョンではサブコマンドなしの起動は廃止されます。",
