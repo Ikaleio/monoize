@@ -83,6 +83,15 @@ jobs:
     with:
       revision: ${{ needs.validate.outputs.revision }}
 
+  build-desktop:
+    name: Build desktop installers
+    needs: validate
+    uses: ./.github/workflows/build-desktop.yml
+    permissions:
+      contents: read
+    with:
+      revision: ${{ needs.validate.outputs.revision }}
+
   build-linux-x64:
     name: Build x86_64-unknown-linux-musl
     needs: [validate, build-frontend]
@@ -148,7 +157,7 @@ jobs:
   verify:
     name: Verify available release set
     if: ${{ always() && needs.validate.result == 'success' && needs.build-frontend.result == 'success' }}
-    needs: [validate, build-frontend, build-linux-x64, build-linux-arm64, build-macos-arm64, build-windows]
+    needs: [validate, build-frontend, build-desktop, build-linux-x64, build-linux-arm64, build-macos-arm64, build-windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

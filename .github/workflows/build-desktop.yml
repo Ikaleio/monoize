@@ -147,3 +147,276 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+
+  try-install:
+    name: Install and update ${{ matrix.platform }}
+    needs: build
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            platform: windows-x64
+          - runner: macos-15
+            platform: macos-arm64
+          - runner: ubuntu-24.04
+            platform: linux-x64
+          - runner: ubuntu-24.04-arm
+            platform: linux-arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: desktop-${{ matrix.platform }}
+          path: installers
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+
+      - name: Prepare a loopback chat upstream and app checks
+        shell: bash
+        run: |
+          mkdir screenshots
+          cat > exercise.ts <<'EOF'
+          import { homedir } from 'node:os';
+          import { join } from 'node:path';
+          import assert from 'node:assert/strict';
+          const [engine, action] = process.argv.slice(2);
+          const config = Bun.file(join(homedir(), '.config/monoize/lite.toml'));
+          const settings = `listen = "127.0.0.1:40550"
+          [[upstreams]]
+          id = "local"
+          protocol = "chat"
+          base_url = "http://127.0.0.1:40551"
+          api_key = "none"
+          models = ["local-chat"]
+          `;
+          if (action === 'removed') {
+            assert.equal(await config.text(), settings);
+            assert(!(await Bun.file(engine).exists()));
+            process.exit(0);
+          }
+          const server = Bun.serve({hostname: '127.0.0.1', port: 40551, async fetch(request) {
+            assert.equal(new URL(request.url).pathname, '/v1/chat/completions');
+            const body = await request.json();
+            assert.equal(body.messages[0].content, 'ping');
+            return Response.json({id: 'chatcmpl-local', model: body.model, object: 'chat.completion',
+              created: 1234567890, choices: [{index: 0, message: {role: 'assistant', content: 'pong'}, finish_reason: 'stop'}]});
+          }});
+          if (action === 'install') {
+            assert(!(await config.exists()));
+            await Bun.write(config, settings);
+            assert(Bun.spawnSync([engine, 'install'], {stdout:'inherit', stderr:'inherit'}).success);
+          }
+          const end = Date.now() + 30000;
+          let status;
+          do {
+            status = Bun.spawnSync([engine, 'status']);
+            if (status.success && status.stdout.includes('Running')) break;
+            await Bun.sleep(250);
+          } while (Date.now() < end);
+          console.log(status.stdout.toString(), status.stderr.toString());
+          assert(status.success && status.stdout.includes('Running'));
+          const reply = await fetch('http://127.0.0.1:40550/v1/chat/completions', {
+            method: 'POST', headers: {'Content-Type': 'application/json'}, signal: AbortSignal.timeout(15000),
+            body: JSON.stringify({model:'local-chat', messages:[{role:'user', content:'ping'}]})
+          });
+          const result = await reply.json();
+          console.log(result);
+          assert.equal(result.choices[0].message.content, 'pong');
+          server.stop(true);
+          EOF
+
+      - name: Try the Windows installer
+        if: runner.os == 'Windows'
+        env:
+          MONOIZE_DESKTOP_TRACE: '1'
+        run: |
+          $setup = (Get-Item installers\*.exe).FullName
+          $dir = "$env:LOCALAPPDATA\Programs\Monoize"
+          $app = "$dir\monoize-desktop.exe"
+          $lite = "$dir\monoize-lite.exe"
+          $entry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Monoize'
+          $shortcut = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Monoize.lnk"
+          function Install {
+            $p = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
+            if ($p.ExitCode) { throw "Setup failed: $($p.ExitCode)" }
+            $version = (Get-ItemProperty $entry).DisplayVersion
+            foreach ($path in $app, $lite) {
+              if ((Get-Item $path).VersionInfo.ProductVersion -ne $version) { throw "Incorrect version: $path" }
+            }
+            if (!(Test-Path $shortcut)) { throw 'Missing Start menu entry' }
+          }
+          Install
+          bun exercise.ts $lite install
+          if ($LASTEXITCODE) { throw 'Lite failed' }
+          $p = Start-Process $app -RedirectStandardError page.log -PassThru
+          $end = (Get-Date).AddSeconds(45)
+          do {
+            Start-Sleep -Milliseconds 500
+            $p.Refresh()
+            if ($p.HasExited) { Get-Content page.log; throw 'App exited' }
+          } until ((Select-String 'Monoize page: 200 /api/dashboard/' page.log) -or (Get-Date) -ge $end)
+          Start-Sleep -Seconds 2
+          $p.Refresh()
+          if (!$p.MainWindowHandle -or $p.MainWindowTitle -ne 'Monoize') { throw 'No Monoize window' }
+          Add-Type -AssemblyName System.Windows.Forms
+          Add-Type -TypeDefinition @'
+          using System.Runtime.InteropServices;
+          public static class Capture {
+            [DllImport("user32.dll")] public static extern bool PrintWindow(nint w, nint dc, uint flags);
+            [DllImport("user32.dll")] public static extern bool GetWindowRect(nint w, out RECT rect);
+            public struct RECT { public int left, top, right, bottom; }
+          }
+          '@
+          $r = [Capture+RECT]::new()
+          if (![Capture]::GetWindowRect($p.MainWindowHandle, [ref]$r)) { throw 'No window bounds' }
+          $image = [Drawing.Bitmap]::new($r.right - $r.left, $r.bottom - $r.top)
+          $gfx = [Drawing.Graphics]::FromImage($image)
+          $dc = $gfx.GetHdc()
+          if (![Capture]::PrintWindow($p.MainWindowHandle, $dc, 2)) { throw 'Capture failed' }
+          $gfx.ReleaseHdc($dc)
+          $image.Save("$PWD\screenshots\windows.png", [Drawing.Imaging.ImageFormat]::Png)
+          Get-Content page.log
+          if (!(Select-String 'Monoize page: 200 /api/dashboard/' page.log)) { throw 'No dashboard response' }
+          Install
+          if (!$p.HasExited) { throw 'Setup left the app running' }
+          bun exercise.ts $lite update
+          if ($LASTEXITCODE) { throw 'Updated Lite failed' }
+          $p = Start-Process "$dir\Uninstall.exe" -ArgumentList '/S' -PassThru -Wait
+          if ($p.ExitCode -or (Test-Path $dir) -or (Test-Path $entry) -or (Test-Path $shortcut)) { throw 'Uninstall failed' }
+          $name = 'Monoize Lite ' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+          if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) { throw 'Task not removed' }
+          bun exercise.ts $lite removed
+
+      - name: Try the disk image
+        if: runner.os == 'macOS'
+        env:
+          MONOIZE_DESKTOP_TRACE: '1'
+        run: |
+          volume="$RUNNER_TEMP/Monoize"
+          hdiutil attach installers/*.dmg -nobrowse -readonly -mountpoint "$volume"
+          test "$(readlink "$volume/Applications")" = /Applications
+          app="$HOME/Applications/Monoize.app"
+          lite="$app/Contents/MacOS/monoize-lite"
+          mkdir -p "$HOME/Applications"
+          ditto "$volume/Monoize.app" "$app"
+          codesign --verify --deep --strict "$app"
+          bun exercise.ts "$lite" install
+          "$app/Contents/MacOS/Monoize" 2>page.log &
+          pid=$!
+          for i in {1..90}; do grep -q 'Monoize page: 200 /api/dashboard/' page.log && break; sleep .5; done
+          sleep 2
+          cat page.log
+          screencapture -x screenshots/macos.png
+          swift - "$pid" <<'EOF'
+          import CoreGraphics
+          import Foundation
+          let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as! [[String:Any]]
+          let pid = Int(CommandLine.arguments[1])!
+          guard windows.contains(where: {
+              $0[kCGWindowOwnerPID as String] as? Int == pid && $0[kCGWindowLayer as String] as? Int == 0
+          }) else { fatalError("No visible Monoize window") }
+          EOF
+          grep -q 'Monoize page: 200 /api/dashboard/' page.log
+          mv "$app" "$RUNNER_TEMP/Previous.app"
+          ditto "$volume/Monoize.app" "$app"
+          hdiutil detach "$volume"
+          kill "$pid"
+          launchctl kickstart -k "gui/$(id -u)/io.monoize.lite"
+          bun exercise.ts "$lite" update
+          "$lite" uninstall
+          test ! -e "$HOME/Library/LaunchAgents/io.monoize.lite.plist"
+          if launchctl print "gui/$(id -u)/io.monoize.lite"; then exit 1; fi
+          rm -rf "$app" "$RUNNER_TEMP/Previous.app"
+          bun exercise.ts "$lite" removed
+
+      - name: Try both package formats in clean Linux user sessions
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          cp "$(command -v bun)" bun
+          for base in ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f \
+                      debian:12@sha256:b67460dbc208490b4a9bc304fbf64bdbba683ac535343686e2fe5639eeffd9e6 \
+                      fedora@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c; do
+            distro=${base%%[:@]*}
+            echo "::group::Install in $distro"
+            docker build --build-arg BASE="$base" -t monoize-session -f- . <<'DOCKER'
+          ARG BASE
+          FROM ${BASE}
+          ENV DEBIAN_FRONTEND=noninteractive container=docker
+          COPY bun /usr/local/bin/bun
+          COPY exercise.ts installers/* /opt/check/
+          WORKDIR /opt/check
+          RUN if command -v apt-get; then \
+                apt-get update -qq && apt-get install -y --no-install-recommends systemd-sysv libpam-systemd dbus-user-session xvfb openbox xdotool imagemagick fonts-dejavu-core lxqt-panel desktop-file-utils ./*.deb; \
+              else \
+                dnf install -y --setopt=install_weak_deps=False systemd dbus-daemon shadow-utils util-linux xorg-x11-server-Xvfb openbox xdotool ImageMagick dejavu-sans-fonts lxqt-panel desktop-file-utils ./*.rpm; \
+              fi && useradd -m -s /bin/bash tester && desktop-file-validate /usr/share/applications/monoize.desktop
+          CMD ["/sbin/init"]
+          DOCKER
+            docker run -d --name session --privileged --cgroupns=private --tmpfs /run --tmpfs /tmp --shm-size=1g monoize-session
+            trap 'docker logs session; docker rm -f session' EXIT
+            docker exec -i session bash -se <<'LINUX'
+          timeout 60 systemctl is-system-running --wait || test "$(systemctl is-system-running)" = degraded
+          uid=$(id -u tester)
+          systemctl start "user@$uid.service"
+          as_user() {
+            runuser -u tester -- env XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" DISPLAY=:90 "$@"
+          }
+          as_user systemctl --user status --no-pager || as_user systemctl --user is-system-running
+          as_user bun exercise.ts /usr/bin/monoize-lite install
+          as_user bash -ec '
+            cd "$HOME"
+            Xvfb :90 -screen 0 1440x1000x24 -nolisten tcp >x.log 2>&1 &
+            sleep 1
+            openbox >wm.log 2>&1 &
+            lxqt-panel >panel.log 2>&1 &
+            export MONOIZE_DESKTOP_TRACE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1
+            monoize-desktop 2>page.log >out.log &
+            echo $! >app.pid
+            for i in {1..90}; do grep -q "Monoize page: 200 /api/dashboard/" page.log && break; sleep .5; done
+            sleep 2
+            cat page.log
+            xdotool search --onlyvisible --name "^Monoize$"
+            import -window root screenshot.png
+            grep -q "Monoize page: 200 /api/dashboard/" page.log
+          '
+          if command -v apt-get; then apt-get install --reinstall -y ./*.deb; else dnf reinstall -y ./*.rpm; fi
+          kill "$(cat /home/tester/app.pid)"
+          as_user systemctl --user restart monoize-lite
+          as_user bun exercise.ts /usr/bin/monoize-lite update
+          as_user monoize-lite uninstall
+          test ! -e /home/tester/.config/systemd/user/monoize-lite.service
+          if as_user systemctl --user is-active monoize-lite; then exit 1; fi
+          if command -v apt-get; then apt-get purge -y monoize-desktop; else rpm -e monoize-desktop; fi
+          test ! -e /usr/bin/monoize-desktop
+          test ! -e /usr/share/applications/monoize.desktop
+          as_user bun exercise.ts /usr/bin/monoize-lite removed
+          LINUX
+            docker cp session:/home/tester/screenshot.png "screenshots/$distro.png"
+            docker rm -f session
+            trap - EXIT
+            echo '::endgroup::'
+          done
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: screenshots-${{ matrix.platform }}
+          path: screenshots/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Stage tested installers for the release
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-desktop-${{ matrix.platform }}
+          path: installers/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

@@ -65,6 +65,16 @@ jobs:
     with:
       revision: ${{ github.sha }}
 
+  build-desktop:
+    name: Build desktop installers
+    needs: validate
+    if: needs.validate.outputs.current == 'true'
+    uses: ./.github/workflows/build-desktop.yml
+    permissions:
+      contents: read
+    with:
+      revision: ${{ github.sha }}
+
   build-linux-x64:
     name: Build x86_64-unknown-linux-musl
     needs: [validate, build-frontend]
@@ -138,7 +148,7 @@ jobs:
   verify:
     name: Verify available nightly assets
     if: ${{ always() && needs.validate.outputs.current == 'true' && needs.build-frontend.result == 'success' }}
-    needs: [validate, build-frontend, build-linux-x64, build-linux-arm64, build-macos-arm64, build-windows]
+    needs: [validate, build-frontend, build-desktop, build-linux-x64, build-linux-arm64, build-macos-arm64, build-windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -206,14 +216,34 @@ jobs:
         if: steps.head.outputs.current == 'true'
         shell: bash
         run: |
+          {
+            echo "Automated build from commit $GITHUB_SHA."
+            echo
+            echo '### Desktop installers'
+            echo
+            shopt -s nullglob
+            installers=(dist/monoize-desktop-*.{exe,dmg,deb,rpm})
+            if (( ${#installers[@]} )); then
+              printf -- '- `%s`\n' "${installers[@]##*/}"
+              echo
+              echo 'These builds have no publisher signature. Check the matching `.sha256` file and only proceed if you trust the download.'
+              echo
+              echo '- Windows: in SmartScreen, select **More info** → **Run anyway** if offered.'
+              echo '- macOS: drag Monoize to **Applications** first. If macOS blocks the first launch, open **System Settings → Privacy & Security → Open Anyway** and confirm.'
+              echo '- Linux: run `monoize-lite uninstall` as your regular user before removing the package.'
+            else
+              echo 'No desktop installers are available for this commit.'
+            fi
+          } > "$RUNNER_TEMP/notes.md"
           if gh release view "$NIGHTLY_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$NIGHTLY_TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$NIGHTLY_TAG" --repo "$GITHUB_REPOSITORY" --notes-file "$RUNNER_TEMP/notes.md"
           else
             gh release create "$NIGHTLY_TAG" dist/* \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
               --title "Nightly $GITHUB_SHA" \
-              --notes "Automated build from commit $GITHUB_SHA." \
+              --notes-file "$RUNNER_TEMP/notes.md" \
               --prerelease \
               --latest=false
           fi
