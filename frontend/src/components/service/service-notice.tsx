@@ -1,3 +1,4 @@
+import { Loader2 } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useLocation } from "react-router-dom";
@@ -100,6 +101,7 @@ function Unreachable({ missing }: { missing: boolean }) {
       action={
         missing && (
           <NoticeButton disabled={installing} onClick={() => void install()}>
+            {installing && <Loader2 className="animate-spin" aria-hidden />}
             {t(installing ? "service.installing" : "service.install")}
           </NoticeButton>
         )

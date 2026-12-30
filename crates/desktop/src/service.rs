@@ -9,12 +9,23 @@ use http_body_util::BodyExt;
 use monoize_control::{ClientAppKind, ClientKind, ClientMode, ClientState, SelectProfile};
 pub use monoize_control::{Profile, Service};
 use std::{path::PathBuf, time::Duration};
+use tokio::{sync::Notify, time::timeout};
 use wry::http::{Request, header};
 
 pub enum Update {
     Status(Box<Service>),
     Profiles(Vec<Profile>),
     Offline,
+}
+
+static RETRY: Notify = Notify::const_new();
+static CONNECTED: Notify = Notify::const_new();
+
+/// Ends the wait between two attempts, and returns when the window knows that the service runs.
+pub async fn reconnect() {
+    let connected = CONNECTED.notified();
+    RETRY.notify_one();
+    _ = timeout(Duration::from_secs(5), connected).await;
 }
 
 pub async fn watch(proxy: Proxy) {
@@ -33,7 +44,7 @@ pub async fn watch(proxy: Proxy) {
         } else {
             Some(false)
         };
-        tokio::time::sleep(delay).await;
+        _ = timeout(delay, RETRY.notified()).await;
         delay = (delay * 2).min(Duration::from_secs(4));
     }
 }
@@ -55,6 +66,7 @@ async fn events(proxy: &Proxy, online: &mut Option<bool>, delay: &mut Duration) 
             if proxy.send_event(Action::Service(update)).is_err() {
                 return Ok(());
             }
+            CONNECTED.notify_waiters();
         }
     }
     Ok(())

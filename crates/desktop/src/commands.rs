@@ -93,6 +93,7 @@ pub fn run(
             tokio::task::spawn_blocking(install)
                 .await
                 .map_err(Failure::other)??;
+            service::reconnect().await;
             Ok(Outcome::Done)
         }),
         Shell::SavePreferences(prefs) => Box::pin(async move {
