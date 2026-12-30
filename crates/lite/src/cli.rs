@@ -124,7 +124,7 @@ pub(super) fn config_home() -> Option<PathBuf> {
     env_path("XDG_CONFIG_HOME").or_else(|| std::env::home_dir().map(|home| home.join(".config")))
 }
 
-fn user_config() -> Option<PathBuf> {
+pub(super) fn user_config() -> Option<PathBuf> {
     env_path("XDG_CONFIG_HOME")
         .map(|dir| dir.join("monoize"))
         .or_else(monoize_control::config_dir)

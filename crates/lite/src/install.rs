@@ -80,9 +80,12 @@ fn call<T: serde::de::DeserializeOwned>(
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "Lite did not answer in time."))?
 }
 
-fn query(timeout: Duration) -> Result<Service, String> {
+fn service(timeout: Duration) -> io::Result<Service> {
     call("GET", "/api/dashboard/service", timeout, None)
-        .map_err(|e| format!("Cannot contact Monoize Lite: {e}"))
+}
+
+fn query(timeout: Duration) -> Result<Service, String> {
+    service(timeout).map_err(|e| format!("Cannot contact Monoize Lite: {e}"))
 }
 
 fn offline(error: &io::Error) -> bool {
@@ -240,6 +243,14 @@ pub(super) fn current_path() -> Option<std::path::PathBuf> {
     query(Duration::from_secs(1)).ok().map(|v| v.config_path)
 }
 
+pub(super) fn service_config(exe: &Path) -> Result<Option<std::path::PathBuf>, String> {
+    match service(Duration::from_secs(3)) {
+        Ok(state) => Ok((state.executable.as_deref() == Some(exe)).then_some(state.config_path)),
+        Err(error) if offline(&error) => Ok(None),
+        Err(error) => Err(format!("Cannot contact Monoize Lite: {error}")),
+    }
+}
+
 #[cfg(unix)]
 fn running(config: &Path) -> bool {
     query(Duration::from_secs(1)).is_ok_and(|state| {
@@ -336,8 +347,11 @@ pub(super) fn uninstall() -> Result<(), String> {
     restored
 }
 
-pub(super) fn status() -> Result<(), String> {
-    show(&query(Duration::from_secs(3))?)
+pub(super) fn status(standalone: bool) -> Result<(), String> {
+    let state = query(Duration::from_secs(3))?;
+    show(&state)?;
+    super::update::status(&state.config_path, standalone);
+    Ok(())
 }
 
 pub(super) fn health_message(health: &Health) -> String {

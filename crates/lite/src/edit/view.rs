@@ -149,6 +149,7 @@ impl Prepared {
             view: View {
                 service: Service {
                     version: env!("CARGO_PKG_VERSION").into(),
+                    executable: std::env::current_exe().ok(),
                     config_path: path.to_owned(),
                     revision: revision(source),
                     health: Health::NeedsUpstream,

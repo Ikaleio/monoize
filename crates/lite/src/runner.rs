@@ -36,6 +36,9 @@ pub fn dispatch_cli(
     match super::parse_args(args)? {
         LiteCommand::Help => {
             println!("{}", command(term::render_help(ansi)));
+            if standalone {
+                println!("  monoize-lite update   Check for and install a signed stable update");
+            }
         }
         LiteCommand::Init { config, force } => {
             init_config(&config, force)?;
@@ -62,7 +65,7 @@ pub fn dispatch_cli(
         LiteCommand::Undo(client) => super::install::undo(client)?,
         LiteCommand::Install { config } => super::install::install(&config, standalone)?,
         LiteCommand::Uninstall => super::install::uninstall()?,
-        LiteCommand::Status => super::install::status()?,
+        LiteCommand::Status => super::install::status(standalone)?,
     }
     Ok(None)
 }

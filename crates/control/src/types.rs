@@ -3,6 +3,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Service {
     pub version: String,
+    /// Used by the CLI to avoid restarting another installation during a self-update.
+    #[serde(default)]
+    pub executable: Option<std::path::PathBuf>,
     /// Identifies the file content this state was read from.
     pub revision: String,
     pub config_path: std::path::PathBuf,

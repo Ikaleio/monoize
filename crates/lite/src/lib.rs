@@ -18,6 +18,7 @@ mod runner;
 mod secrets;
 mod service;
 pub mod term;
+mod update;
 
 pub use auth::CompiledLiteInbound;
 pub use cli::{HELP, LiteCommand, LiteRunArgs, LogFormat, init_config, parse_args};
@@ -27,6 +28,7 @@ pub use models::ModelListUpstream;
 pub use profiles::{LiteProfileSummary, list_profiles, switch_active_profile};
 pub use runner::{dispatch_cli, init_lite_process, run_foreground};
 pub use service::run_service;
+pub use update::update;
 
 use axum::{
     Router,
