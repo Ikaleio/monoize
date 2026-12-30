@@ -8,7 +8,6 @@ import { MobileHeaderContext } from "@/lib/dashboard-scroll";
 import { Composer } from "@/components/playground/composer";
 import { MessageList } from "@/components/playground/message-list";
 import { RequestFailureMessage } from "@/components/playground/request-failure-message";
-import { InlineTargets } from "@/components/playground/target-picker";
 import { useTargetPanel } from "@/components/playground/use-target-panel";
 import { useComposerInput } from "@/components/playground/use-composer-input";
 import { usePlaygroundChat } from "@/components/playground/use-playground-chat";
@@ -104,12 +103,9 @@ export function PlaygroundPage() {
     >
       <PlaygroundHeader onNew={chat.empty ? undefined : newChat} />
       {chat.empty ? (
-        <div className="mx-auto flex min-h-0 w-full max-w-4xl flex-1 flex-col justify-center pb-3">
-          <InlineTargets {...target} />
-          <p className="text-center text-sm text-muted-foreground md:hidden">
-            {t("playground.greetingHint")}
-          </p>
-        </div>
+        <p className="flex min-h-0 flex-1 items-center justify-center text-center text-sm text-muted-foreground">
+          {t("playground.greetingHint")}
+        </p>
       ) : (
         <MessageList {...chat.list} />
       )}

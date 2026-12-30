@@ -250,16 +250,6 @@ function TargetLists({
   );
 }
 
-export function InlineTargets(props: TargetProps) {
-  const desktop = useMediaQuery("(min-width: 768px)");
-  if (!desktop) return null;
-  return (
-    <div className="min-h-0 flex-1 overflow-hidden rounded-xl border bg-card">
-      <TargetLists {...props} onPick={() => focusMessage(props.messageField)} />
-    </div>
-  );
-}
-
 export function TargetPicker(props: TargetProps) {
   const { panel, messageField } = props;
   const mobile = useMediaQuery("(max-width: 767px)");
@@ -322,7 +312,7 @@ export function TargetPicker(props: TargetProps) {
       <PopoverTrigger asChild>{chip}</PopoverTrigger>
       <PopoverContent
         side="top"
-        align="center"
+        align="end"
         collisionPadding={16}
         className="h-[min(25rem,var(--radix-popover-content-available-height))] w-[min(42.5rem,calc(100vw-2rem))] overflow-hidden p-0"
         onOpenAutoFocus={openFocus}
