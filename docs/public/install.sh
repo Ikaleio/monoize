@@ -8,7 +8,11 @@ monoize_install() (
         if command -v curl >/dev/null 2>&1; then
             curl -fsSL --proto '=https' --max-time 600 -o "$2" "$1"
         elif command -v wget >/dev/null 2>&1; then
-            wget -q -T 60 -O "$2" "$1"
+            if wget --help 2>&1 | grep -q -- '--https-only'; then
+                wget --https-only -q -T 60 -O "$2" "$1"
+            else
+                wget -q -T 60 -O "$2" "$1"
+            fi
         else
             die 'Install curl or wget, then run this command again.'
         fi
@@ -38,7 +42,9 @@ monoize_install() (
         Darwin:arm64) target=aarch64-apple-darwin ;;
         *) die 'Supported systems: Linux x64/arm64 and Apple silicon macOS.' ;;
     esac
-    dir=${MONOIZE_INSTALL_DIR:-"$HOME/.local/bin"}
+    dir=${MONOIZE_INSTALL_DIR:-${HOME:+"$HOME/.local/bin"}}
+    [ -n "$dir" ] || die 'Set MONOIZE_INSTALL_DIR or HOME to choose an installation directory.'
+    while [ "$dir" != / ] && [ "${dir%/}" != "$dir" ]; do dir=${dir%/}; done
     case "$dir" in /*) ;; *) die 'Set MONOIZE_INSTALL_DIR to an absolute path.' ;; esac
     mkdir -p "$dir" || die "Cannot create $dir; set MONOIZE_INSTALL_DIR to a writable user directory."
     work=$(mktemp -d "$dir/.monoize.XXXXXXXX") || die "Cannot write to $dir; set MONOIZE_INSTALL_DIR to a writable user directory."
@@ -47,7 +53,7 @@ monoize_install() (
     version=${2:-latest}
     if [ "$version" = latest ]; then
         fetch "$base/latest.json" "$work/latest.json"
-        version=$(sed -n 's/^  "version": "\([0-9.]*\)",$/\1/p' "$work/latest.json")
+        version=$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([0-9.]*\)".*/\1/p' "$work/latest.json")
     fi
     version=${version#v}
     case "$version" in *[!0-9.]*) die 'Invalid release version.' ;; esac

@@ -4,37 +4,40 @@ mod replace;
 
 use crate::{config, install, secrets::Secrets};
 use monoize_update::{Error, Manifest, Update};
-use serde::Deserialize;
 use serde_json::json;
 use std::{fs, io::Write, path::Path, time::Duration};
 
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
 const DAY: Duration = Duration::from_secs(86400);
 
-#[derive(Deserialize, Default)]
+#[derive(Default)]
 struct Options {
     check_updates: Option<bool>,
     proxy_url: Option<String>,
 }
 
-fn options(path: Option<&Path>) -> Options {
-    path.and_then(|path| fs::read_to_string(path).ok())
-        .and_then(|text| toml::from_str(&crate::files::body(&text)).ok())
-        .unwrap_or_default()
+fn options(path: Option<&Path>) -> Result<Options, Error> {
+    let path = path.ok_or(Error::Config)?;
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !path.is_symlink() => {
+            return Ok(Options::default());
+        }
+        Err(_) => return Err(Error::Io),
+    };
+    let config =
+        config::LiteConfig::parse(&crate::files::body(&text)).map_err(|_| Error::Config)?;
+    Ok(Options {
+        check_updates: config.check_updates,
+        proxy_url: config.proxy_url,
+    })
 }
 
 fn client(options: Options) -> Result<reqwest::Client, Error> {
     monoize_core::upstream_websocket::ensure_rustls_crypto_provider();
     let proxy = config::proxy_url(options.proxy_url, &mut Secrets::default())
         .map_err(|_| Error::Network)?;
-    let mut builder = reqwest::Client::builder()
-        .https_only(true)
-        .no_proxy()
-        .referer(false);
-    if let Some(url) = proxy {
-        builder = builder.proxy(reqwest::Proxy::all(url).map_err(|_| Error::Network)?);
-    }
-    builder.build().map_err(|_| Error::Network)
+    monoize_update::client(proxy.as_deref())
 }
 
 fn runtime() -> Result<tokio::runtime::Runtime, Error> {
@@ -75,6 +78,7 @@ async fn check(http: &reqwest::Client, daily: bool) -> Result<Manifest, Error> {
     }
     lock.write_all(b"1")?;
     let manifest = Manifest::fetch(http).await?;
+    manifest.check_floor(cached().ok().as_ref())?;
     let mut temp = tempfile::NamedTempFile::new_in(dir)?;
     temp.write_all(manifest.signed_bytes())?;
     temp.persist(path).map_err(|_| Error::Io)?;
@@ -82,7 +86,9 @@ async fn check(http: &reqwest::Client, daily: bool) -> Result<Manifest, Error> {
 }
 
 pub(super) fn status(config: &Path, standalone: bool) {
-    let settings = options(Some(config));
+    let Ok(settings) = options(Some(config)) else {
+        return;
+    };
     if settings.check_updates == Some(false) {
         return;
     }
@@ -101,9 +107,12 @@ pub(super) fn status(config: &Path, standalone: bool) {
     };
     if let Ok(Some(update)) = manifest.newer(product, target, CURRENT) {
         let how = if standalone {
-            "monoize-lite update"
+            std::env::current_exe()
+                .ok()
+                .and_then(|exe| replace::managed(&exe))
+                .unwrap_or_else(|| "monoize-lite update".into())
         } else {
-            "https://monoize.dev/en/docs/upgrade"
+            "https://monoize.dev/en/docs/upgrade".into()
         };
         println!("  {product} {} available: {how}", update.version);
     }
@@ -170,12 +179,19 @@ async fn desktop(
                         "{}",
                         json!({"status":"progress","received":received,"size":size})
                     );
+                    let _ = std::io::stdout().flush();
                     last = received;
                 }
             })
             .await?;
         file.sync_all().await?;
         drop(file);
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
+            fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755))?;
+        }
         reply["status"] = json!("downloaded");
         reply["path"] = json!(path);
         let _ = dir.keep();
@@ -209,7 +225,9 @@ fn run_desktop(args: &[String], exe: &Path, settings: Options) -> Result<(), Err
 
 /// Handle the standalone binary's update command. Desktop errors are single code words.
 pub fn update(args: &[String]) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|_| "io")?;
+    let exe = std::env::current_exe()
+        .and_then(fs::canonicalize)
+        .map_err(|_| "io")?;
     if let [flag] = args
         && flag == "--guard"
     {
@@ -220,8 +238,15 @@ pub fn update(args: &[String]) -> Result<(), String> {
         .map(std::path::PathBuf::from)
         .or_else(install::current_path)
         .or_else(crate::cli::user_config);
-    let settings = options(config.as_deref());
     if args.first().is_some_and(|arg| arg == "--desktop") {
+        let settings = match options(config.as_deref()) {
+            Ok(value) => value,
+            Err(_) if args.get(1).is_some_and(|arg| arg == "--daily") => {
+                notify("disabled");
+                return Ok(());
+            }
+            Err(e) => return Err(e.code().into()),
+        };
         return run_desktop(&args[1..], &exe, settings).map_err(|e| e.code().to_owned());
     }
     if !args.is_empty() {
@@ -231,6 +256,9 @@ pub fn update(args: &[String]) -> Result<(), String> {
         println!("This copy is managed externally. {command}");
         return Ok(());
     }
+    let settings = options(config.as_deref()).map_err(
+        |_| "Cannot read or parse the Lite configuration. Fix it before checking for updates.",
+    )?;
     let guard = guard::Guard::start(&exe)?;
     let rt = runtime().map_err(|e| e.code())?;
     let http = client(settings).map_err(|e| e.code())?;

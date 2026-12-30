@@ -85,6 +85,7 @@ pub(super) struct LiteConfig {
     watch: Option<bool>,
     pub(crate) proxy_url: Option<String>,
     pub(crate) models_dev: Option<bool>,
+    pub(crate) check_updates: Option<bool>,
     request_timeout_ms: Option<u64>,
     stream_idle_timeout_ms: Option<u64>,
     metrics_path: Option<String>,

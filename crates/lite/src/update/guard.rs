@@ -1,7 +1,6 @@
 //! A separate process owns the lock and backup. EOF on the parent's pipe means rollback,
 //! even if the updating CLI was killed after publishing the file or stopping the service.
 use crate::install;
-use monoize_control::Service;
 use std::{
     fs,
     io::{self, BufRead, BufReader, Read, Write},
@@ -74,6 +73,17 @@ impl Drop for Guard {
 pub(super) fn watch(exe: &Path) -> Result<(), String> {
     let _lock = crate::lifecycle::lock("update")?;
     let dir = exe.parent().ok_or("Cannot locate the installation.")?;
+    for entry in fs::read_dir(dir).map_err(|e| e.to_string())?.flatten() {
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(".monoize-update-"))
+            && entry.file_type().is_ok_and(|kind| kind.is_dir())
+            && !entry.path().join("previous").exists()
+        {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
     let work = tempfile::Builder::new()
         .prefix(".monoize-update-")
         .tempdir_in(dir)
@@ -97,12 +107,8 @@ pub(super) fn watch(exe: &Path) -> Result<(), String> {
         ));
     }
     if let Some(service) = service {
-        restore_service(&service)?;
+        install::restart(&service, super::CURRENT)?;
     }
     eprintln!("Restored Monoize Lite {}.", super::CURRENT);
     Ok(())
-}
-
-fn restore_service(previous: &Service) -> Result<(), String> {
-    install::restart(previous, super::CURRENT)
 }

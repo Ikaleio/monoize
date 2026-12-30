@@ -22,7 +22,7 @@ pub enum Error {
     Unavailable,
     Integrity,
     Io,
-    Disabled,
+    Config,
 }
 
 impl Error {
@@ -35,7 +35,7 @@ impl Error {
             Self::Unavailable => "unavailable",
             Self::Integrity => "integrity",
             Self::Io => "io",
-            Self::Disabled => "disabled",
+            Self::Config => "config",
         }
     }
 }
@@ -89,6 +89,18 @@ pub struct Update<'a> {
     asset: &'a Asset,
 }
 
+/// Use one explicit proxy, no referrer, and HTTPS at every redirect hop.
+pub fn client(proxy: Option<&str>) -> Result<Client, Error> {
+    let mut builder = reqwest::Client::builder()
+        .https_only(true)
+        .no_proxy()
+        .referer(false);
+    if let Some(url) = proxy {
+        builder = builder.proxy(reqwest::Proxy::all(url).map_err(|_| Error::Network)?);
+    }
+    builder.build().map_err(|_| Error::Network)
+}
+
 async fn get(client: &Client, url: &str, seconds: u64) -> Result<Response, Error> {
     let response = client
         .get(url)
@@ -115,6 +127,17 @@ async fn read_limited(client: &Client, file: &str, limit: usize) -> Result<Vec<u
 }
 
 impl Manifest {
+    /// Keep the highest authenticated release even when a mirror replays an older one.
+    pub fn check_floor(&self, cached: Option<&Self>) -> Result<(), Error> {
+        if let Some(previous) = cached {
+            let version = |m: &Self| Version::parse(&m.release.version).expect("verified version");
+            if version(self) < version(previous) {
+                return Err(Error::Manifest);
+            }
+        }
+        Ok(())
+    }
+
     /// Retrieve both files concurrently, then authenticate the exact JSON bytes.
     pub async fn fetch(client: &Client) -> Result<Self, Error> {
         let (mut signed, body) = tokio::try_join!(

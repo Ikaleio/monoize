@@ -31,6 +31,8 @@ pub(super) fn package_owner(_: &Path) -> Option<(&'static str, String)> {
 }
 
 pub(super) fn managed(exe: &Path) -> Option<String> {
+    let canonical = exe.canonicalize().ok();
+    let exe = canonical.as_deref().unwrap_or(exe);
     let has = |part: &str| exe.iter().any(|item| item.eq_ignore_ascii_case(part));
     let manager = std::env::var("MONOIZE_LAUNCHER").unwrap_or_default();
     if has("node_modules") || !manager.is_empty() {
@@ -123,6 +125,12 @@ fn unpack(work: &Path, archive: &Path) -> Result<std::path::PathBuf, String> {
     let staged = work.join(member);
     if !status.success() || !staged.is_file() || staged.is_symlink() {
         return Err("Could not extract monoize-lite.".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))
+            .map_err(|e| e.to_string())?;
     }
     Ok(staged)
 }

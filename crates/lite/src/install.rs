@@ -279,7 +279,15 @@ pub(super) fn current_path() -> Option<std::path::PathBuf> {
 
 pub(super) fn current_service(exe: &Path) -> Result<Option<Service>, String> {
     match service(Duration::from_secs(3)) {
-        Ok(state) => Ok((state.executable.as_deref() == Some(exe)).then_some(state)),
+        Ok(state) => {
+            let matches = state.executable.as_deref().is_some_and(|path| {
+                let real = path.canonicalize().ok();
+                let path = real.as_deref().unwrap_or(path);
+                path == exe
+                    || (cfg!(windows) && path.as_os_str().eq_ignore_ascii_case(exe.as_os_str()))
+            });
+            Ok(matches.then_some(state))
+        }
         Err(error) if offline(&error) => Ok(None),
         Err(error) => Err(format!("Cannot contact Monoize Lite: {error}")),
     }
@@ -399,7 +407,9 @@ pub(super) fn uninstall() -> Result<(), String> {
 pub(super) fn status(standalone: bool) -> Result<(), String> {
     let state = query(Duration::from_secs(3))?;
     show(&state)?;
-    super::update::status(&state.config_path, standalone);
+    if io::stdout().is_terminal() {
+        super::update::status(&state.config_path, standalone);
+    }
     Ok(())
 }
 
@@ -620,6 +630,9 @@ WantedBy=default.target
     }
 
     pub(super) fn restart() -> Result<(), String> {
+        // An immediately exiting candidate can exhaust systemd's burst budget before
+        // the health deadline. The budget must not block starting the restored image.
+        command("systemctl", &["--user", "reset-failed", UNIT])?;
         command("systemctl", &["--user", "restart", UNIT])?;
         Ok(())
     }
@@ -658,7 +671,24 @@ mod platform {
 
     fn task(script: &str) -> Result<(), String> {
         let script = format!(
-            r#"$ErrorActionPreference='Stop'; $sid='{}'; $name='Monoize Lite '+$sid; {script}"#,
+            r#"$ErrorActionPreference='Stop'; $sid='{}'; $name='Monoize Lite '+$sid
+function Stop-Lite {{
+    $task = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
+    if (!$task -or $task.State -ne 'Running') {{ return }}
+    $running = Get-CimInstance Win32_Process -Filter "Name='monoize-lite.exe'" |
+        Where-Object {{ $_.CommandLine -match '\sservice\s+-c\s' -and ($task.Actions.Execute -eq $_.ExecutablePath -or $task.Actions.Arguments.Contains($_.ExecutablePath.Replace("'", "''"))) }}
+    Stop-ScheduledTask -TaskName $name
+    $deadline = [DateTime]::UtcNow.AddSeconds(15)
+    while ((Get-ScheduledTask -TaskName $name).State -eq 'Running') {{
+        if ([DateTime]::UtcNow -gt $deadline) {{ throw 'Timed out stopping Lite.' }}
+        Start-Sleep -Milliseconds 100
+    }}
+    foreach ($p in $running) {{
+        $process = Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue
+        if ($process -and !$process.WaitForExit(5000)) {{ throw 'Lite still holds its listening port.' }}
+    }}
+}}
+{script}"#,
             user_sid().map_err(|e| e.to_string())?
         );
         command(
@@ -691,8 +721,7 @@ $action = New-ScheduledTaskAction -Execute $shell -Argument '{args}'
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $sid
 $principal = New-ScheduledTaskPrincipal -UserId $sid -LogonType Interactive -RunLevel Limited
 $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-$old = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
-if ($old -and $old.State -eq 'Running') {{ Stop-ScheduledTask -TaskName $name }}
+Stop-Lite
 Register-ScheduledTask -TaskName $name -Action $action -Principal $principal -Trigger $trigger -Settings $settings -Force | Out-Null
 Start-ScheduledTask -TaskName $name
 "#
@@ -702,9 +731,7 @@ Start-ScheduledTask -TaskName $name
     pub(super) fn restart() -> Result<(), String> {
         task(
             r#"
-if ((Get-ScheduledTask -TaskName $name).State -eq 'Running') {
-  Stop-ScheduledTask -TaskName $name
-}
+Stop-Lite
 Start-ScheduledTask -TaskName $name
 "#,
         )
@@ -714,7 +741,7 @@ Start-ScheduledTask -TaskName $name
         task(
             r#"
 if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) {
-  Stop-ScheduledTask -TaskName $name
+  Stop-Lite
   Unregister-ScheduledTask -TaskName $name -Confirm:$false
 }
 "#,

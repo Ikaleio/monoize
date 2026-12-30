@@ -93,7 +93,7 @@ export async function launchNativeExecutable(
 ): Promise<ChildResult> {
   const child = spawn(executable, [...args], {
     cwd: process.cwd(),
-    env: MONOIZE_PACKAGE === "monoize-lite" && args[0] === "update"
+    env: MONOIZE_PACKAGE === "monoize-lite" && (args[0] === "update" || args[0] === "status")
       ? { ...process.env, MONOIZE_LAUNCHER: detectPackageManager() }
       : process.env,
     stdio: "inherit",

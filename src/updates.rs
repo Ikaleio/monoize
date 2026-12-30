@@ -34,15 +34,15 @@ pub fn start(state: &AppState) {
             .flatten()
             .and_then(|value| value.parse::<i64>().ok())
             .unwrap_or_default();
-        let mut known = settings
+        let mut cached = settings
             .get(CACHED)
             .await
             .ok()
             .flatten()
             .filter(|value| value.len() <= 90000)
             .and_then(|value| STANDARD.decode(value).ok())
-            .and_then(|bytes| Manifest::verify(bytes).ok())
-            .and_then(|manifest| available(&manifest));
+            .and_then(|bytes| Manifest::verify(bytes).ok());
+        let mut known = cached.as_ref().and_then(available);
         while !stop.load(Ordering::Acquire) {
             // As in registration, exclude internal accounts. The first real user is the administrator.
             initialized = initialized || users.user_count().await.is_ok_and(|count| count > 0);
@@ -52,16 +52,22 @@ pub fn start(state: &AppState) {
             if enabled && !(0..DAY).contains(&now.saturating_sub(last)) {
                 last = now;
                 if settings.set(ATTEMPT, &now.to_string()).await.is_ok() {
-                    let client = clients.global_client();
+                    let Ok(client) = monoize_update::client(clients.global_proxy_url().as_deref())
+                    else {
+                        continue;
+                    };
                     let result = tokio::select! {
                         result = Manifest::fetch(&client) => result,
                         _ = changed.notified() => continue,
                     };
-                    if let Ok(manifest) = result {
+                    if let Ok(manifest) = result
+                        && manifest.check_floor(cached.as_ref()).is_ok()
+                    {
                         known = available(&manifest);
                         let _ = settings
                             .set(CACHED, &STANDARD.encode(manifest.signed_bytes()))
                             .await;
+                        cached = Some(manifest);
                     }
                 }
             }

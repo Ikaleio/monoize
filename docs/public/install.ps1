@@ -6,13 +6,37 @@
     )
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    function Get-ReleaseFile([Uri]$Uri, [string]$OutFile) {
+        for ($Hop = 0; $Hop -lt 10; $Hop++) {
+            if ($Uri.Scheme -ne 'https') { throw 'Release downloads require HTTPS.' }
+            $Request = [Net.HttpWebRequest]::Create($Uri)
+            $Request.AllowAutoRedirect = $false
+            $Request.Timeout = 30000
+            $Response = $Request.GetResponse()
+            try {
+                $Code = [int]$Response.StatusCode
+                if ($Code -in 301, 302, 303, 307, 308) {
+                    $Uri = [Uri]::new($Uri, $Response.Headers['Location'])
+                    continue
+                }
+                if ($Code -ne 200) { throw "Unexpected release response: $Code" }
+                $Stream = $Response.GetResponseStream()
+                if (!$OutFile) { return [IO.StreamReader]::new($Stream).ReadToEnd() }
+                $DestFile = [IO.File]::Create($OutFile)
+                try { $Stream.CopyTo($DestFile) } finally { $DestFile.Dispose() }
+                return
+            } finally { $Response.Dispose() }
+        }
+        throw 'Too many redirects.'
+    }
     $Base = 'https://monoize.dev/releases'
     $Arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
     if ($Arch -ne 'AMD64') { throw 'Only x64 Windows is supported.' }
     $Dir = if ($env:MONOIZE_INSTALL_DIR) { $env:MONOIZE_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Monoize\bin' }
     if (-not [IO.Path]::IsPathRooted($Dir)) { throw 'Set MONOIZE_INSTALL_DIR to an absolute path.' }
     if ($Version -eq 'latest') {
-        $Version = (Invoke-RestMethod -Uri "$Base/latest.json" -TimeoutSec 30).version
+        $Version = (Get-ReleaseFile "$Base/latest.json" | ConvertFrom-Json).version
     }
     $Version = $Version -creplace '^v',''
     if ($Version -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') { throw 'Expected a stable version such as v2.0.3.' }
@@ -46,8 +70,8 @@
         $Zip = Join-Path $Work "$Name.zip"
         $Check = Join-Path $Work 'checksum'
         $Url = "$Base/v$Version/$Name.zip"
-        Invoke-WebRequest -UseBasicParsing -Uri "$Url.sha256" -OutFile $Check -TimeoutSec 30
-        Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $Zip -TimeoutSec 600
+        Get-ReleaseFile "$Url.sha256" $Check
+        Get-ReleaseFile $Url $Zip
         $Hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $Zip).Hash.ToLowerInvariant()
         if ([IO.File]::ReadAllText($Check).TrimEnd() -cne "$Hash  $Name.zip") { throw "SHA-256 check failed for $Name.zip." }
         $Staged = Join-Path $Work $Exe
