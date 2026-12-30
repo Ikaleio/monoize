@@ -6,35 +6,13 @@ on:
 permissions:
   contents: read
 jobs:
-  mapped-image:
-    runs-on: windows-2025
-    timeout-minutes: 5
-    steps:
-      - name: Replace a mapped executable with a hard-linked backup
-        shell: bash
-        run: |
-          cat > image.rs <<'RS'
-          use std::{env,fs,process::Command};
-          fn main(){
-             let exe=env::current_exe().unwrap();
-             fs::hard_link(&exe,"prior.exe").unwrap();
-             fs::copy("C:/Windows/System32/where.exe","next.exe").unwrap();
-             println!("active replace {:?}",fs::rename("next.exe",&exe));
-             println!("backup restore {:?}",fs::rename("prior.exe",&exe));
-             println!("active rename {:?}",fs::rename(&exe,"moved.exe"));
-             println!("restore {:?}",fs::rename("moved.exe",&exe));
-             println!("delete running {:?}",fs::remove_file(&exe));
-          }
-          RS
-          rustc --edition 2024 image.rs
-          ./image.exe
   build:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, windows-2025]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 28
+    timeout-minutes: 38
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -49,10 +27,312 @@ jobs:
           openssl genpkey -algorithm ED25519 -out key.pem
           openssl pkey -in key.pem -pubout -outform DER | tail -c 32 | base64 > crates/update/public-key.b64
           rustup toolchain install stable --profile minimal --no-self-update
+          # Fault checkpoints are confined to this throwaway checkout. The watcher and rollback code are unmodified.
+          python - <<'PY'
+          from pathlib import Path
+          p=Path('crates/lite/src/update/replace.rs')
+          code=p.read_text()
+          def pause(phase): return 'checkpoint("'+phase+'");\n    '
+          code=code.replace('let staged = unpack(',pause('download')+'let staged = unpack(')
+          code=code.replace('fs::rename(staged, exe)',pause('before-rename')+'fs::rename(staged, exe)')
+          code=code.replace('version(exe, update.version, runtime)?;',pause('before-restart')+'version(exe, update.version, runtime)?;')
+          code=code.replace('crate::install::restart(&service, update.version)?;','crate::install::restart(&service, update.version)?;'+pause('after-restart'))
+          assert code.count('checkpoint(')==4
+          code+='''
+          fn checkpoint(phase: &str) {
+              if std::env::var("CHECKPOINT").as_deref() == Ok(phase) {
+                  std::fs::write(std::env::home_dir().unwrap().join("pause"),phase).unwrap();
+                  loop { std::thread::park(); }
+              }
+          }'''
+          p.write_text(code)
+          PY
           CARGO_PROFILE_DEV_DEBUG=0 cargo +stable build --locked -p monoize-lite --bin monoize-lite
           mkdir old
           cp target/debug/monoize-lite${EXT} old/
           sed -i '0,/^version = "2.0.3"/s//version = "2.0.4"/' Cargo.toml
+          python - <<'PY'
+          from pathlib import Path
+          p=Path('crates/lite/src/main.rs')
+          p.write_text(p.read_text().replace('fn main() {','''fn main() {
+              if std::env::args().nth(1).as_deref()==Some("service") {
+                  match std::fs::read_to_string(std::env::home_dir().unwrap().join("failure")).as_deref() {
+                      Ok("exit") => std::process::exit(44),
+                      Ok("stall") => loop { std::thread::park(); },
+                      _ => {}
+                  }
+              }
+          '''))
+          PY
           CARGO_PROFILE_DEV_DEBUG=0 cargo +stable build -p monoize-lite --bin monoize-lite
         env:
           EXT: ${{ runner.os == 'Windows' && '.exe' || '' }}
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          run-id: 52683952551
+          github-token: ${{ github.token }}
+          name: desktop-${{ runner.os == 'Windows' && 'windows-x64' || 'linux-x64' }}
+          path: installers
+      - name: Build a private TLS origin and service exercises
+        shell: bash
+        run: |
+          mkdir -p session/new session/desktop
+          cp -R old key.pem docs/public/install.* session/
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cp target/debug/monoize-lite.exe session/new/
+            7z e installers/*.exe -osession/desktop monoize-desktop.exe -r
+            cp target/debug/monoize-lite.exe session/desktop/
+          else
+            cp target/debug/monoize-lite session/new/
+            dpkg-deb -x installers/*.deb extracted
+            cp extracted/usr/bin/monoize-desktop target/debug/monoize-lite session/desktop/
+          fi
+          cd session
+          export MSYS_NO_PATHCONV=1
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout root.pem -out ca.crt -days 2 -subj '/CN=Monoize Local Acceptance CA' -addext 'basicConstraints=critical,CA:true' -addext 'keyUsage=critical,keyCertSign,cRLSign' 2>/dev/null
+          openssl req -new -newkey rsa:2048 -nodes -keyout server.pem -out tls.csr -subj '/CN=monoize.dev' 2>/dev/null
+          printf 'subjectAltName=DNS:monoize.dev\nextendedKeyUsage=serverAuth\nkeyUsage=critical,digitalSignature,keyEncipherment\nbasicConstraints=critical,CA:false\n' > extension.cfg
+          openssl x509 -req -in tls.csr -CA ca.crt -CAkey root.pem -CAcreateserial -out server.crt -days 1 -extfile extension.cfg
+          rm root.pem
+          cat > exercise.py <<'PY'
+          import hashlib, http.server, json, os, platform, shutil, ssl, subprocess, sys, tarfile, threading, time, urllib.request, zipfile
+          from pathlib import Path
+
+          WIN = sys.platform == 'win32'
+          HOME = Path.home()
+          BASE = Path.cwd()
+          EXE = 'monoize-lite.exe' if WIN else 'monoize-lite'
+          OLD = BASE / 'old' / EXE
+          NEW = BASE / 'new' / EXE
+          TARGET = 'x86_64-pc-windows-msvc' if WIN else 'x86_64-unknown-linux-musl'
+          INSTALL = HOME / "Lite user bin"
+          LITE = INSTALL / EXE
+          CONFIG = HOME / '.config/monoize/lite.toml'
+          FIXTURE = HOME / 'fixture'
+          FIXTURE.mkdir(exist_ok=True)
+          WEB = FIXTURE / 'releases'
+          VERSION = '2.0.4'
+          TAG = 'v'+VERSION
+          DIR = WEB / TAG
+          DIR.mkdir(parents=True, exist_ok=True)
+          ARCHIVE = DIR / ('monoize-lite-'+TAG+'-'+TARGET+('.zip' if WIN else '.tar.gz'))
+          PREFIX = 'monoize-lite-'+TAG+'-'+TARGET
+          FAULT = HOME / 'failure'
+          READY = HOME / 'pause'
+          APP = BASE / 'desktop' / ('monoize-desktop.exe' if WIN else 'monoize-desktop')
+          BLOCK = threading.Event()
+          BLOCK.set()
+
+          class Files(http.server.SimpleHTTPRequestHandler):
+              def __init__(self,*args,**kwargs):
+                  super().__init__(*args,directory=str(FIXTURE),**kwargs)
+              def log_message(self,*args): pass
+
+          class Chat(http.server.BaseHTTPRequestHandler):
+              def do_POST(self):
+                  if self.headers.get('content-length'): self.rfile.read(int(self.headers['content-length']))
+                  self.send_response(200)
+                  self.send_header('Content-Type','text/event-stream')
+                  self.send_header('Cache-Control','no-cache')
+                  self.end_headers()
+                  def send(text, stop=False):
+                      delta={'content':text} if stop else {'role':'assistant','content':text}
+                      chunk={'id':'chatcmpl-fixture','created':1234567890,'object':'chat.completion.chunk','model':'local-chat','choices':[{'index':0,'delta':delta,'finish_reason':'stop' if stop else None}]}
+                      self.wfile.write(('data: '+json.dumps(chunk)+'\n\n').encode())
+                      self.wfile.flush()
+                  send('begin-response')
+                  BLOCK.wait(20)
+                  send('end-response',True)
+                  self.wfile.write(b'data: [DONE]\n\n')
+
+          for port, handler in [(443,Files),(40551,Chat)]:
+              server=http.server.ThreadingHTTPServer(('127.0.0.1',port),handler)
+              if port == 443:
+                  tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                  tls.load_cert_chain('server.crt','server.pem')
+                  server.socket=tls.wrap_socket(server.socket,server_side=True)
+              threading.Thread(target=server.serve_forever,daemon=True).start()
+
+          os.environ['MONOIZE_INSTALL_DIR']=str(INSTALL)
+          INSTALL.mkdir(exist_ok=True)
+          CONFIG.parent.mkdir(parents=True,exist_ok=True)
+          CONFIG.write_text('''listen = "127.0.0.1:40550"
+          check_updates = false
+          [[upstreams]]
+          id = "local"
+          protocol = "chat"
+          base_url = "http://127.0.0.1:40551"
+          api_key = "none"
+          models = ["local-chat"]
+          ''')
+
+          def sign():
+              checksum=hashlib.sha256(ARCHIVE.read_bytes()).hexdigest()
+              Path(str(ARCHIVE)+'.sha256').write_bytes((checksum+'  '+ARCHIVE.name+'\n').encode())
+              asset={'filename':ARCHIVE.name,'size':ARCHIVE.stat().st_size,'sha256':checksum}
+              raw={'version':VERSION,'tag':TAG,'date':'2026-12-30','notes_url':'https://monoize.dev/en/docs/upgrade','products':{'monoize-lite':{TARGET:asset}}}
+              (WEB/'latest.json').write_text(json.dumps(raw,indent=2))
+              subprocess.run(['openssl','pkeyutl','-sign','-rawin','-inkey','key.pem','-in',str(WEB/'latest.json'),'-out',str(WEB/'latest.json.sig')],check=True)
+
+          def pack(source):
+              if WIN:
+                  with zipfile.ZipFile(ARCHIVE,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=2) as archive: archive.write(source, PREFIX+'/'+EXE)
+              else:
+                  with tarfile.open(ARCHIVE,'w:gz',compresslevel=2) as archive: archive.add(source,arcname=PREFIX+'/'+EXE)
+              sign()
+
+          def command(*args,ok=True):
+              proc=subprocess.run([LITE,*args],capture_output=True,timeout=90)
+              out=(proc.stdout+proc.stderr).decode(errors='replace')
+              print(args,proc.returncode,out[:400],flush=True)
+              assert (proc.returncode==0)==ok, out
+              return out
+
+          def wait_for(fn,timeout=50):
+              end=time.monotonic()+timeout
+              while not fn():
+                  if time.monotonic()>end: raise TimeoutError(str(fn))
+                  time.sleep(.1)
+
+          def cleanup_done():
+              return not list(INSTALL.glob('.monoize-update-*'))
+
+          def chat():
+              request=urllib.request.Request('http://127.0.0.1:40550/v1/chat/completions',data=json.dumps({'model':'local-chat','messages':[{'role':'user','content':'hello'}],'stream':True}).encode(),headers={'Content-Type':'application/json'})
+              response=urllib.request.urlopen(request,timeout=40)
+              first=response.readline()
+              print('SSE first', first[:240])
+              assert b'begin-response' in first or b'data:' in first
+              return response
+
+          def serving(version='2.0.3'):
+              wait_for(cleanup_done)
+              assert version in command('--version')
+              status=command('status')
+              assert 'Version '+version in status and 'Running' in status
+              with chat() as r: assert b'end-response' in r.read()
+
+          def install_old():
+              shutil.copy2(OLD,LITE)
+              command('install')
+              serving()
+
+          def run_cases():
+              install_old()
+              bad=HOME/'not-runnable'
+              bad.write_bytes(b'not an executable')
+              pack(bad)
+              command('update',ok=False)
+              serving()
+              print('PASS invalid executable',flush=True)
+              pack(NEW)
+              for fault in ('exit','stall'):
+                  FAULT.write_text(fault)
+                  command('update',ok=False)
+                  FAULT.unlink()
+                  serving()
+                  print('PASS service rollback',fault,flush=True)
+              for phase in ('download','before-rename','before-restart','after-restart'):
+                  READY.unlink(missing_ok=True)
+                  process=subprocess.Popen([LITE,'update'],env={**os.environ,'CHECKPOINT':phase})
+                  wait_for(lambda: READY.exists() or process.poll() is not None)
+                  assert READY.exists(),phase
+                  assert LITE.is_file(),phase
+                  process.kill()
+                  process.wait(timeout=5)
+                  serving()
+                  print('PASS kill',phase,flush=True)
+              READY.unlink(missing_ok=True)
+              process=subprocess.Popen([LITE,'update'],env={**os.environ,'CHECKPOINT':'download'})
+              wait_for(READY.exists)
+              assert 'busy with update' in command('update',ok=False)
+              assert 'busy with update' in command('install',ok=False)
+              assert 'busy with update' in command('uninstall',ok=False)
+              print('PASS lifecycle exclusion',flush=True)
+              app=subprocess.Popen([APP],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+              try:
+                  wait_for(lambda: app.poll() is not None or (HOME/'.config/monoize/lifecycle.operation').exists())
+                  assert 'busy with update' in command('install',ok=False)
+                  assert app.poll() is None,'desktop exited'
+                  print('PASS competing desktop startup',flush=True)
+              finally:
+                  if app.poll() is None: app.kill()
+                  app.wait()
+                  process.kill();process.wait()
+              serving()
+              BLOCK.clear()
+              with chat() as response:
+                  start=time.monotonic()
+                  update=subprocess.Popen([LITE,'update'])
+                  wait_for(lambda: subprocess.check_output([LITE,'--version']).strip()==b'2.0.4')
+                  wait_for(lambda: time.monotonic()-start>9)
+                  assert update.poll() is None
+                  BLOCK.set()
+                  rest=response.read()
+                  print('SSE last',rest[-280:],flush=True)
+                  assert b'end-response' in rest and b'[DONE]' in rest
+                  assert update.wait(timeout=60)==0
+              serving(VERSION)
+              print('PASS live streamed answer, new service responds',flush=True)
+              command('uninstall')
+              install_old()
+              args=['powershell.exe','-NoProfile','-File','install.ps1'] if WIN else ['sh','install.sh']
+              message=subprocess.check_output(args,stderr=subprocess.STDOUT,timeout=35)
+              print('installer',message,flush=True)
+              assert b'activate it with' in message
+              assert VERSION in command('--version')
+              assert 'Version 2.0.3' in command('status')
+              command('install')
+              serving(VERSION)
+              subprocess.run(args,check=True,timeout=35)
+              assert [f.name for f in INSTALL.iterdir()]==[EXE]
+              print('PASS script leaves service alive, install activates, no leftovers',flush=True)
+              command('uninstall')
+
+          try:
+              run_cases()
+          except Exception:
+              if not WIN:
+                  subprocess.run(['systemctl','--user','status','monoize-lite','--no-pager'])
+                  subprocess.run(['journalctl','--user','-u','monoize-lite','-n','35','--no-pager'])
+              else:
+                  subprocess.run(['powershell.exe','-NoProfile','-Command',"Get-ScheduledTask 'Monoize Lite *' | Get-ScheduledTaskInfo | Format-List; (Get-ScheduledTask 'Monoize Lite *').Actions | Format-List"])
+              raise
+          PY
+      - name: Windows scheduled task and active executable replacement
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: session
+        run: |
+          Add-Content -Path "$env:WINDIR\System32\drivers\etc\hosts" -Value "`n127.0.0.1 monoize.dev"
+          Import-Certificate -FilePath .\ca.crt -CertStoreLocation Cert:\CurrentUser\Root
+          $env:PYTHONUTF8='1'
+          python -u exercise.py
+      - name: Linux systemd user unit in a private cgroup namespace
+        if: runner.os == 'Linux'
+        shell: bash
+        working-directory: session
+        run: |
+          docker build -t live-session -f- . <<'DOCKER'
+          FROM ubuntu:24.04
+          ENV DEBIAN_FRONTEND=noninteractive container=docker
+          RUN apt-get update -qq && apt-get install -y --no-install-recommends systemd-sysv libpam-systemd dbus-user-session python3 curl openssl ca-certificates xvfb libwebkit2gtk-4.1-0 libgtk-3-0 libwayland-client0 libwayland-cursor0 libxdo3 && useradd -m -s /bin/bash tester
+          COPY . /opt/check/
+          WORKDIR /opt/check
+          RUN cp ca.crt /usr/local/share/ca-certificates/fixture.crt && update-ca-certificates && chown -R tester:tester /opt/check
+          DOCKER
+          trap 'docker logs upgrade-session; docker rm -f upgrade-session' EXIT
+          docker run -d --name upgrade-session --add-host monoize.dev:127.0.0.1 --network none \
+            --sysctl net.ipv4.ip_unprivileged_port_start=0 --cap-add SYS_ADMIN --security-opt apparmor=unconfined \
+            --cgroupns private --tmpfs /run --tmpfs /tmp --shm-size 1g live-session \
+            bash -ec 'mount -o remount,rw /sys/fs/cgroup; exec /sbin/init'
+          docker exec -i upgrade-session bash -se <<'LINUX'
+          timeout 45 bash -c 'until test -S /run/systemd/private; do sleep .2; done'
+          timeout 60 systemctl is-system-running --wait || test "$(systemctl is-system-running)" = degraded
+          uid=$(id -u tester)
+          systemctl start "user@$uid.service"
+          runuser -u tester -- env XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" DISPLAY=:90 bash -ec '
+            systemctl --user show --property=Version
+            Xvfb :90 -screen 0 1440x1000x24 -nolisten tcp >x.log 2>&1 &
+            python3 -u exercise.py'
+          LINUX
