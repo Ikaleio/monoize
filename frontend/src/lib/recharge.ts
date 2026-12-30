@@ -77,12 +77,13 @@ export function previewPayAmount(
 
 /** Payment channel capability matrix, keyed by adapter `type_id`. */
 export const SUPPORTS_REFUND: Record<string, boolean> = {
+  alipay: false,
   epay: false,
   epay_v2: true,
   stripe: true,
 };
 
-export const PAYMENT_TYPE_IDS = ["epay", "epay_v2", "stripe"] as const;
+export const PAYMENT_TYPE_IDS = ["epay", "epay_v2", "stripe", "alipay"] as const;
 
 /** RC-W5: default wallet-ledger kinds — every non-per-request kind. */
 export const WALLET_LEDGER_KINDS = [
