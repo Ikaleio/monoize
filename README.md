@@ -72,8 +72,6 @@ It also includes per-channel, per-model multiplier overrides, a high-precision b
 
 ## Quick Start
 
-> The default installer, the `monoize-lite` npm package and update checks start with **2.0.4**. Until then, download a [prerelease](https://github.com/Ikaleio/monoize/releases), or use Docker or npm's `monoize` for the full server.
-
 For a local gateway without a database or dashboard, install [Lite](https://monoize.dev/en/docs/lite) with `curl -fsSL https://monoize.dev/install.sh | sh` on Linux or macOS, or run `monoize lite` if you already have Monoize.
 
 ### Bun / npm

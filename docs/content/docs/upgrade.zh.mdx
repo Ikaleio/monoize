@@ -47,8 +47,6 @@ docker compose exec -T postgres pg_dump -U monoize -Fc monoize > monoize.dump
 
 ## 升级
 
-> 默认安装命令、npm 上的 `monoize-lite` 和更新检查从 **2.0.4** 开始可用。发布前请到 [GitHub Releases](https://github.com/Ikaleio/monoize/releases) 下载预发布版，标准版也可以用 Docker 或 npm 上的 `monoize`。
-
 主节点每天检查一次有没有更新的稳定版。有新版时，管理员会在侧栏标志下看到两个版本号，例如 `2.0.3 → 2.0.4`。点版本号就能打开这份升级说明。服务器不会自动安装或重启。在「系统设置 → 站点」关闭「检查更新」，即可停止这些请求。
 
 检查时向 `monoize.dev` 请求 `latest.json` 和 Ed25519 签名，按重定向从 GitHub 下载，走配置好的上游代理。不发送实例标识、密钥或配置，下载站能看到连接方的 IP。Lite 有[单独的更新命令和开关](./lite.mdx)。
