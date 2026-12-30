@@ -7,6 +7,7 @@ import {
   rmSync,
 } from "node:fs";
 import { basename, join } from "node:path";
+import { sign } from "./apple-tools";
 import {
   desktop,
   frontend,
@@ -18,40 +19,9 @@ import {
 } from "./package";
 const output = join(target, "Monoize.app");
 
-function icon(stage: string, resources: string) {
-  const icons = join(stage, "Monoize.iconset");
-  const source = join(frontend, "public/monoize.svg");
-  mkdirSync(icons);
-  for (const size of [16, 32, 128, 256, 512]) {
-    for (const scale of [1, 2]) {
-      const pixels = String(size * scale);
-      const suffix = scale === 2 ? "@2x" : "";
-      const file = join(icons, `icon_${size}x${size}${suffix}.png`);
-      run(
-        stage,
-        "sips",
-        "-s",
-        "format",
-        "png",
-        "-z",
-        pixels,
-        pixels,
-        source,
-        "--out",
-        file,
-      );
-    }
-  }
-  run(
-    stage,
-    "iconutil",
-    "-c",
-    "icns",
-    icons,
-    "-o",
-    join(resources, "Monoize.icns"),
-  );
-}
+const triple = "aarch64-apple-darwin";
+const release =
+  process.platform === "linux" ? join(triple, "release") : "release";
 
 function plist(version: string) {
   return `<?xml version="1.0" encoding="UTF-8"?>
@@ -81,20 +51,19 @@ async function bundle(stage: string) {
   const notices = join(resources, "Licenses");
   mkdirSync(bin, { recursive: true });
   mkdirSync(notices, { recursive: true });
-  copyFileSync(join(target, "release/monoize-desktop"), join(bin, "Monoize"));
+  copyFileSync(join(target, release, "monoize-desktop"), join(bin, "Monoize"));
   copyFileSync(
-    join(root, "target/release/monoize-lite"),
+    join(root, "target", release, "monoize-lite"),
     join(bin, "monoize-lite"),
   );
   await Bun.write(join(contents, "Info.plist"), plist(version.split("-")[0]));
-  run(contents, "plutil", "-lint", "Info.plist");
-  icon(stage, resources);
+  copyFileSync(
+    join(desktop, "assets/Monoize.icns"),
+    join(resources, "Monoize.icns"),
+  );
   for (const source of licences())
     copyFileSync(source, join(notices, basename(source)));
-  // Sign inside out, so that the outer seal covers the bundled engine.
-  run(bin, "codesign", "--force", "--sign", "-", "monoize-lite");
-  run(stage, "codesign", "--force", "--sign", "-", app);
-  run(stage, "codesign", "--verify", "--deep", "--strict", "--verbose=2", app);
+  await sign(stage, app);
   const previous = join(stage, "old.app");
   const replace = existsSync(output);
   if (replace) renameSync(output, previous);
@@ -106,13 +75,16 @@ async function bundle(stage: string) {
   }
 }
 
-if (process.platform !== "darwin")
-  throw new Error("Building Monoize.app requires macOS");
+if (process.platform !== "darwin" && process.platform !== "linux")
+  throw new Error("Building Monoize.app requires macOS or Linux");
 if (!process.argv.includes("--prebuilt")) {
-  const cargo = Bun.which("mbx") ?? "cargo";
+  const build =
+    process.platform === "linux"
+      ? ["cargo", "zigbuild", "--target", triple]
+      : [Bun.which("mbx") ?? "cargo", "build"];
   run(frontend, "bun", "run", "build:desktop");
-  run(root, cargo, "build", "--release", "--locked", "-p", "monoize-lite");
-  run(desktop, cargo, "build", "--release", "--locked");
+  run(root, ...build, "--release", "--locked", "-p", "monoize-lite");
+  run(desktop, ...build, "--release", "--locked");
 }
 const stage = mkdtempSync(join(target, ".bundle-"));
 try {

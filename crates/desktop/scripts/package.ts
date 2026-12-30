@@ -1,4 +1,5 @@
 import {
+  cpSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -6,6 +7,7 @@ import {
   symlinkSync,
 } from "node:fs";
 import { basename, join, resolve } from "node:path";
+import { diskImage } from "./apple-tools";
 
 export const desktop = resolve(import.meta.dir, "..");
 export const root = resolve(desktop, "../..");
@@ -49,21 +51,13 @@ export function licences() {
 async function dmg(stage: string) {
   const path = `${prefix}-macos-arm64.dmg`;
   run(desktop, "bun", "scripts/bundle.ts", "--prebuilt");
-  run(stage, "ditto", join(target, "Monoize.app"), "Monoize.app");
-  symlinkSync("/Applications", join(stage, "Applications"));
-  run(
-    target,
-    "hdiutil",
-    "create",
-    "-ov",
-    "-volname",
-    "Monoize",
-    "-format",
-    "UDZO",
-    "-srcfolder",
-    stage,
-    path,
-  );
+  const folder = join(stage, "volume");
+  mkdirSync(folder);
+  cpSync(join(target, "Monoize.app"), join(folder, "Monoize.app"), {
+    recursive: true,
+  });
+  symlinkSync("/Applications", join(folder, "Applications"));
+  await diskImage(stage, folder, path);
   await checksum(path);
 }
 
@@ -172,9 +166,12 @@ if (import.meta.main) {
   mkdirSync(dist, { recursive: true });
   const stage = mkdtempSync(join(target, ".package-"));
   try {
-    if (process.platform === "linux") await linux(stage);
-    else if (process.platform === "darwin" && process.arch === "arm64")
+    if (
+      (process.platform === "darwin" && process.arch === "arm64") ||
+      (process.platform === "linux" && process.argv.includes("--macos"))
+    )
       await dmg(stage);
+    else if (process.platform === "linux") await linux(stage);
     else if (process.platform === "win32" && process.arch === "x64")
       await windows(stage);
     else throw new Error("Unsupported desktop target");

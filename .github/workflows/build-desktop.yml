@@ -14,8 +14,8 @@ on:
         type: string
     outputs:
       assets:
-        description: Immutable artifact identifier and filename-to-SHA256 map, only after a successful install trial
-        value: ${{ jobs.try-install.outputs.passed == 'true' && jobs.build.outputs.assets || '' }}
+        description: Original build artifact and digests, gated on the installation trial or confirmed Mac runner unavailability
+        value: ${{ (jobs.try-install.outputs.passed == 'true' || jobs.mac-capacity.outputs.unassigned == 'true') && jobs.build.outputs.assets || '' }}
 
 permissions:
   contents: read
@@ -57,7 +57,7 @@ jobs:
           cache-on-failure: true
 
       - name: Lint and build desktop on Ubuntu 22.04 (glibc 2.35)
-        if: runner.os == 'Linux'
+        if: startsWith(inputs.platform, 'linux-')
         run: |
           mkdir -p "$HOME/.cargo/registry"
           docker run --rm -v "$PWD:/src" -w /src/crates/desktop \
@@ -72,7 +72,7 @@ jobs:
             '
 
       - name: Build static Linux gateway
-        if: runner.os == 'Linux'
+        if: startsWith(inputs.platform, 'linux-')
         env:
           MONOIZE_MUSL_STATIC_LIBGCC: ${{ runner.arch == 'ARM64' }}
           RUSTFLAGS: -C target-feature=+crt-static -C link-arg=-static -C link-arg=-static-libstdc++
@@ -94,25 +94,33 @@ jobs:
           if readelf -l -d "$binary" | grep -E 'INTERP|NEEDED'; then exit 1; fi
 
       - name: Restore Linux cache ownership
-        if: always() && runner.os == 'Linux'
+        if: always() && startsWith(inputs.platform, 'linux-')
         run: |
           for dir in "$HOME/.cargo" crates/desktop/target target; do
             if [[ -d "$dir" ]]; then sudo chown -R "$(id -u):$(id -g)" "$dir"; fi
           done
 
-      - name: Lint and build native desktop
-        if: runner.os != 'Linux'
-        working-directory: crates/desktop
-        shell: bash
+      - name: Prepare macOS cross-compiler
+        if: inputs.platform == 'macos-arm64'
         run: |
-          cargo clippy --locked --release -- -D warnings
-          if [[ "$RUNNER_OS" == macOS ]]; then
-            cargo build --locked --release
-            cargo build --locked --release --manifest-path ../../Cargo.toml -p monoize-lite
-          fi
+          rustup target add aarch64-apple-darwin
+          bash scripts/macos-toolchain.sh
+
+      - name: Cross-compile and lint for Apple silicon
+        if: inputs.platform == 'macos-arm64'
+        working-directory: crates/desktop
+        run: |
+          cargo zigbuild --target aarch64-apple-darwin --release --locked
+          CC_aarch64_apple_darwin=clang cargo clippy --target aarch64-apple-darwin --release --locked -- -D warnings
+          cargo zigbuild --target aarch64-apple-darwin --release --locked --manifest-path ../../Cargo.toml -p monoize-lite
+
+      - name: Lint Windows desktop
+        if: runner.os == 'Windows'
+        working-directory: crates/desktop
+        run: cargo clippy --locked --release -- -D warnings
 
       - name: Install nFPM
-        if: runner.os == 'Linux'
+        if: startsWith(inputs.platform, 'linux-')
         run: |
           arch=$(uname -m)
           if [[ $arch == aarch64 ]]; then
@@ -135,7 +143,7 @@ jobs:
           (Get-ChildItem "$env:RUNNER_TEMP\nsis" -Recurse -Filter makensis.exe).DirectoryName >> $env:GITHUB_PATH
 
       - name: Package installers
-        run: bun crates/desktop/scripts/package.ts
+        run: bun crates/desktop/scripts/package.ts ${{ inputs.platform == 'macos-arm64' && '--macos' || '' }}
 
       - name: Stage desktop installers
         id: upload
@@ -171,7 +179,7 @@ jobs:
     needs: build
     outputs:
       passed: ${{ steps.verified.outputs.passed }}
-    runs-on: ${{ inputs.runner }}
+    runs-on: ${{ inputs.platform == 'macos-arm64' && 'macos-15' || inputs.runner }}
     timeout-minutes: 30
     steps:
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -365,12 +373,15 @@ jobs:
           MONOIZE_DESKTOP_TRACE: '1'
         run: |
           volume="$RUNNER_TEMP/Monoize"
+          hdiutil verify installers/*.dmg
           hdiutil attach installers/*.dmg -nobrowse -readonly -mountpoint "$volume"
           test "$(readlink "$volume/Applications")" = /Applications
           app="$HOME/Applications/Monoize.app"
           lite="$app/Contents/MacOS/monoize-lite"
           mkdir -p "$HOME/Applications"
           ditto "$volume/Monoize.app" "$app"
+          test -x "$app/Contents/MacOS/Monoize"
+          test -x "$lite"
           codesign --verify --deep --strict "$app"
           bun exercise.ts "$lite" install
           "$app/Contents/MacOS/Monoize" 2>page.log &
@@ -519,3 +530,27 @@ jobs:
       - id: verified
         shell: bash
         run: echo 'passed=true' >> "$GITHUB_OUTPUT"
+
+  mac-capacity:
+    name: Check for unavailable macOS runners
+    needs: [build, try-install]
+    # GitHub reports runner exhaustion as 'abandoned' in needs but 'cancelled' in REST.
+    # The API check still requires no runner, zero steps and the exact provisioning annotation.
+    if: ${{ always() && inputs.platform == 'macos-arm64' && needs.build.result == 'success' && needs.try-install.result != 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    outputs:
+      unassigned: ${{ steps.capacity.outputs.unassigned }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.revision }}
+          persist-credentials: false
+      - id: capacity
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/macos-capacity.sh

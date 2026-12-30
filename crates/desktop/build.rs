@@ -25,6 +25,12 @@ fn bundle(root: &Path, dir: &Path, output: &mut String) -> std::io::Result<()> {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // The macOS SDK re-exports these frameworks, but the Linux stubs name
+    // only the original providers of CGDisplayCreateUUIDFromDisplayID and UCKeyTranslate.
+    if env::var("CARGO_CFG_TARGET_OS")? == "macos" {
+        println!("cargo:rustc-link-lib=framework=ColorSync");
+        println!("cargo:rustc-link-lib=framework=CoreServices");
+    }
     println!("cargo:rustc-check-cfg=cfg(desktop_dev)");
     println!("cargo:rerun-if-env-changed=MONOIZE_DESKTOP_DEV");
     if env::var("PROFILE")? == "debug" && env::var("MONOIZE_DESKTOP_DEV").as_deref() == Ok("1") {
