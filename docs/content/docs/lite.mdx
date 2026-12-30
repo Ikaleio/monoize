@@ -7,6 +7,8 @@ The smaller `monoize-lite` package runs a local gateway without the web dashboar
 
 ## Install Lite
 
+> The default installer, the `monoize-lite` npm package and update checks start with **2.0.4**. Until then, download a [prerelease](https://github.com/Ikaleio/monoize/releases), or use Docker or npm's `monoize` for the full server.
+
 For a standalone install, run one of these commands:
 
 ```bash tab="Linux / macOS"
@@ -19,7 +21,7 @@ irm https://monoize.dev/install.ps1 | iex
 
 The installer requests the archive and its SHA-256 file from the same HTTPS site, checks the hash and runs the new program with `--version` before replacing anything. This isn't a signature check. Prefer curl: some versions of wget cannot restrict redirects to HTTPS. The installer uses `~/.local/bin` on Linux and macOS or `%LOCALAPPDATA%\Monoize\bin` on Windows. Add that directory to `PATH` if prompted. It doesn't use sudo or change shell files. Set `MONOIZE_INSTALL_DIR` to another writable directory to choose a different location.
 
-To pin a version, pass the product and tag: `curl -fsSL https://monoize.dev/install.sh | sh -s -- monoize-lite v2.0.3` or `& ([scriptblock]::Create((irm https://monoize.dev/install.ps1))) monoize-lite v2.0.3`. Choose a tag with a Lite asset. The installer won't downgrade a newer program.
+To pin a version, pass the product and tag: `curl -fsSL https://monoize.dev/install.sh | sh -s -- monoize-lite v2.0.4` or `& ([scriptblock]::Create((irm https://monoize.dev/install.ps1))) monoize-lite v2.0.4`. Choose a tag with a Lite asset. The installer won't downgrade a newer program.
 
 If you already have the standard edition, use `monoize lite` in place of `monoize-lite` for gateway commands. Both use the same config file and background service. [Upgrade the standard edition separately](./upgrade.mdx).
 

@@ -7,6 +7,8 @@ description: 用一个 TOML 文件跑起一个只给自己用的 Monoize，不�
 
 ## 安装 Lite
 
+> 默认安装命令、npm 上的 `monoize-lite` 和更新检查从 **2.0.4** 开始可用。发布前请到 [GitHub Releases](https://github.com/Ikaleio/monoize/releases) 下载预发布版，标准版也可以用 Docker 或 npm 上的 `monoize`。
+
 安装独立版，运行下面一条命令即可：
 
 ```bash tab="Linux / macOS"
@@ -19,7 +21,7 @@ irm https://monoize.dev/install.ps1 | iex
 
 安装脚本向同一个 HTTPS 站点请求压缩包和对应的 SHA-256 文件，核对后先运行新程序的 `--version`，成功才替换旧文件。脚本不验签，建议优先用 curl：部分 wget 无法限定重定向只走 HTTPS。Linux 和 macOS 默认装在 `~/.local/bin`，Windows 装在 `%LOCALAPPDATA%\Monoize\bin`，按提示把目录加入 `PATH` 即可。不用 sudo，也不会改 shell 配置。想换位置，先把 `MONOIZE_INSTALL_DIR` 设为自己能写入的目录。
 
-指定版本时加上产品名和标签：`curl -fsSL https://monoize.dev/install.sh | sh -s -- monoize-lite v2.0.3`，PowerShell 用 `& ([scriptblock]::Create((irm https://monoize.dev/install.ps1))) monoize-lite v2.0.3`。请选择发布了 Lite 压缩包的标签。已有版本更高时，脚本不会降级。
+指定版本时加上产品名和标签：`curl -fsSL https://monoize.dev/install.sh | sh -s -- monoize-lite v2.0.4`，PowerShell 用 `& ([scriptblock]::Create((irm https://monoize.dev/install.ps1))) monoize-lite v2.0.4`。请选择发布了 Lite 压缩包的标签。已有版本更高时，脚本不会降级。
 
 已有标准版就不用再装了，运行网关时把 `monoize-lite` 换成 `monoize lite` 即可。两个命令共用同一份配置和同一个后台服务。标准版请按[升级说明](./upgrade.mdx)单独更新。
 

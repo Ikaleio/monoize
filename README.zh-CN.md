@@ -72,6 +72,8 @@
 
 ## 快速开始
 
+> 默认安装命令、npm 上的 `monoize-lite` 和更新检查从 **2.0.4** 开始可用。发布前请到 [GitHub Releases](https://github.com/Ikaleio/monoize/releases) 下载预发布版，标准版也可以用 Docker 或 npm 上的 `monoize`。
+
 只需要本地网关，不用数据库和网页后台？Linux 或 macOS 用 `curl -fsSL https://monoize.dev/install.sh | sh` 安装 [Lite](https://monoize.dev/zh/docs/lite)，已有标准版则直接运行 `monoize lite`。
 
 ### Bun / npm
