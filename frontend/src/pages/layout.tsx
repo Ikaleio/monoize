@@ -397,7 +397,7 @@ const SIDEBAR_STORAGE_KEY = "monoize-sidebar";
 
 export function DashboardLayout() {
   const { user, loading } = useAuth();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const location = useLocation();
   const [mainPane, setMainPane] = useState<HTMLElement | null>(null);
   const [mobileHeader, setMobileHeader] = useState<HTMLDivElement | null>(null);
@@ -429,9 +429,8 @@ export function DashboardLayout() {
     return <Navigate to="/login" replace state={{ from: location }} />;
   }
 
-  const showBareStartupWarning =
-    (user.role === "super_admin" || user.role === "admin") &&
-    user.legacy_bare_startup === true;
+  const admin = user.role === "super_admin" || user.role === "admin";
+  const showBareStartupWarning = admin && user.legacy_bare_startup === true;
 
   return (
     <SidebarProvider
@@ -480,6 +479,19 @@ export function DashboardLayout() {
                 </span>
               </div>
             </div>
+          </div>
+        )}
+        {features.accounts && admin && user.available_update && (
+          <div className="mb-2 px-3 text-xs text-muted-foreground md:px-6 lg:px-8">
+            {t("runtime.newVersion", { version: user.available_update })}{" "}
+            <a
+              href={`https://monoize.dev/${i18n.resolvedLanguage ?? "en"}/docs/upgrade`}
+              target="_blank"
+              rel="noreferrer"
+              className="underline underline-offset-2 hover:text-foreground"
+            >
+              {t("runtime.upgradeGuide")}
+            </a>
           </div>
         )}
         {features.shell && <ServiceNotice />}

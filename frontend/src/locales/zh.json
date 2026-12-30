@@ -1,5 +1,7 @@
 {
 	"runtime": {
+		"newVersion": "Monoize {{version}} 已发布。",
+		"upgradeGuide": "查看升级说明",
 		"legacyBareStartupTitle": "启动命令迁移提示：",
 		"legacyBareStartupPrefix": "当前实例仍以无子命令方式在守护环境中兼容启动。请将 PM2 / systemd / 容器启动命令改为",
 		"legacyBareStartupSuffix": "，未来的版本中将不再支持无子命令直接启动。",
@@ -828,6 +830,8 @@
 		"apiBaseUrlDescription": "下游客户端连接此代理使用的 API 基址，将在仪表盘首页展示",
 		"registration": "注册设置",
 		"allowRegistration": "允许注册",
+		"checkUpdates": "检查更新",
+		"checkUpdatesDescription": "主节点每天检查一次稳定版，不发送实例标识，也不会自动安装。",
 		"sessionSecurity": "会话与安全",
 		"captchaEnabled": "启用人机验证",
 		"captchaEnabledDescription": "使用内置 Cap 保护仪表盘登录和注册。关闭后将失去机器人和撞库攻击防护。",

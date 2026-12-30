@@ -71,6 +71,8 @@ pub struct UserResponse {
     /// Set for admin sessions when the process started via deprecated bare `monoize`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub legacy_bare_startup: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub available_update: Option<String>,
 }
 
 impl UserResponse {
@@ -108,6 +110,7 @@ impl UserResponse {
             active_plan_name: None,
             active_plan_expires_at: None,
             legacy_bare_startup: false,
+            available_update: None,
         }
     }
 }
@@ -419,9 +422,12 @@ pub async fn get_me(
     headers: HeaderMap,
 ) -> AppResult<impl IntoResponse> {
     let user = get_current_user(&headers, &state).await?;
-    let response = user_response_from_store(&state.full_db().user_store, user)
+    let mut response = user_response_from_store(&state.full_db().user_store, user)
         .await
         .map_err(map_user_response_error)?;
+    if response.role.can_manage_system() {
+        response.available_update = state.available_update.borrow().clone();
+    }
     Ok(Json(response))
 }
 

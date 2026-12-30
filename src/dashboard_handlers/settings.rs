@@ -73,6 +73,7 @@ pub struct UpdateSettingsRequest {
     pub allow_free_when_missing_usage: Option<bool>,
     pub tool_prices: Option<serde_json::Value>,
     pub price_sync_auto_enabled: Option<bool>,
+    pub check_updates: Option<bool>,
     pub price_sync_new_api_base_url: Option<String>,
     pub price_sync_new_api_token: Option<String>,
     pub recharge_public_origin: Option<String>,
@@ -504,6 +505,9 @@ fn apply_settings_update(
     }
     if let Some(v) = body.price_sync_auto_enabled {
         settings.price_sync_auto_enabled = v;
+    }
+    if let Some(v) = body.check_updates {
+        settings.check_updates = v;
     }
     if let Some(v) = body.price_sync_new_api_base_url {
         settings.price_sync_new_api_base_url = v.trim().to_string();

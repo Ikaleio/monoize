@@ -4,6 +4,7 @@ import { Input } from "@/components/ui/input";
 import type { SystemSettings } from "@/lib/api";
 import { DashboardPerformanceTargets } from "./dashboard-performance-targets";
 import { SettingBlock, SettingRow, SettingsGroup } from "./settings-layout";
+import { SwitchRow } from "./settings-rows";
 
 interface SiteSectionProps {
   settings: SystemSettings;
@@ -50,6 +51,11 @@ export function SiteSection({
             placeholder={t("settings.apiBaseUrlPlaceholder")}
           />
         </SettingRow>
+        <SwitchRow
+          id="check_updates"
+          checked={settings.check_updates}
+          onCheckedChange={(check_updates) => onChange({ check_updates })}
+        />
       </SettingsGroup>
 
       <SettingsGroup id="site.dashboard">

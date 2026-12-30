@@ -216,6 +216,7 @@ impl SettingsStore {
                 "price_sync_auto_enabled" => {
                     settings.price_sync_auto_enabled = row.value.parse().unwrap_or(true);
                 }
+                "check_updates" => settings.check_updates = row.value == "true",
                 "recharge_public_origin" => {
                     settings.recharge_public_origin = row.value.trim().to_string();
                 }
@@ -472,6 +473,7 @@ fn settings_values(settings: &SystemSettings) -> Result<Vec<(&'static str, Strin
             "price_sync_auto_enabled",
             settings.price_sync_auto_enabled.to_string(),
         ),
+        ("check_updates", settings.check_updates.to_string()),
         (
             "recharge_public_origin",
             settings.recharge_public_origin.clone(),

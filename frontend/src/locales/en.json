@@ -1,5 +1,7 @@
 {
 	"runtime": {
+		"newVersion": "Monoize {{version}} is available.",
+		"upgradeGuide": "Upgrade guide",
 		"legacyBareStartupTitle": "Startup command migration required:",
 		"legacyBareStartupPrefix": "This instance was started without a subcommand. Update your PM2, systemd, or container command to",
 		"legacyBareStartupSuffix": "— bare startup without a subcommand will stop working in a future release.",
@@ -832,6 +834,8 @@
 		"apiBaseUrlDescription": "The API base URL for downstream clients to connect to this proxy, displayed on the dashboard",
 		"registration": "Registration",
 		"allowRegistration": "Allow Registration",
+		"checkUpdates": "Check for updates",
+		"checkUpdatesDescription": "The primary server checks for a stable release once a day. It sends no identifier and installs nothing.",
 		"sessionSecurity": "Session & Security",
 		"captchaEnabled": "Require human verification",
 		"captchaEnabledDescription": "Protect dashboard login and registration with built-in Cap. Disabling this removes bot and credential-stuffing protection.",

@@ -22,4 +22,5 @@ pub mod request_capture;
 pub mod settings;
 pub mod settlement;
 mod timestamps;
+pub mod updates;
 pub mod users;

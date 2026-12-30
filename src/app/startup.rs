@@ -302,6 +302,7 @@ async fn gateway_state(
         custom_transform_store: services.custom_transform_store,
         log_broadcast: services.log_broadcast,
         announcement_changes: tokio::sync::watch::channel(()).0,
+        available_update: tokio::sync::watch::channel(None).0,
         pending_request_logs: services.pending_request_logs,
         sse_connections: Arc::default(),
         request_capture,

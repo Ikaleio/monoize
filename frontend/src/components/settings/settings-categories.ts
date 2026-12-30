@@ -323,6 +323,13 @@ const SITE_ENTRIES = [
     fields: ["api_base_url"],
   },
   {
+    id: "check_updates",
+    group: "site",
+    labelKey: "settings.checkUpdates",
+    descriptionKey: "settings.checkUpdatesDescription",
+    fields: ["check_updates"],
+  },
+  {
     id: "dashboard_performance_targets",
     group: "site.dashboard",
     helpKeys: [

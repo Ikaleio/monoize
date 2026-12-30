@@ -73,6 +73,7 @@ async fn start_role_background_work(state: &monoize::app::AppState, is_replica: 
     if is_replica {
         return;
     }
+    monoize::updates::start(state);
     monoize::price_sync::spawn_auto_sync_scheduler(
         state.gateway.http_clients.clone(),
         db.model_price_store.clone(),

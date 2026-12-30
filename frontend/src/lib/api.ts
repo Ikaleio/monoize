@@ -1,4 +1,4 @@
-import type { RuntimeSettings, RuntimeValue } from "./runtime-settings";
+import type * as Server from "./runtime-settings";
 export type { RuntimeSettings, RuntimeValue } from "./runtime-settings";
 import type {
   RequestLogSummary,
@@ -113,7 +113,7 @@ export interface UpdateGroupInput {
   authorized_user_ids?: string[];
 }
 
-export interface User {
+export interface User extends Server.Notices {
   id: string;
   two_factor_enabled: boolean;
   username: string;
@@ -136,7 +136,6 @@ export interface User {
   today_cost_usd?: string;
   active_plan_name?: string;
   active_plan_expires_at?: string;
-  legacy_bare_startup?: boolean;
 }
 
 export interface Passkey {
@@ -1257,14 +1256,14 @@ class ApiClient {
   // Settings
   getRuntimeSettings(node: string) {
     const query = node ? "?node=" + encodeURIComponent(node) : "";
-    return this.request<RuntimeSettings>("/settings/runtime" + query);
+    return this.request<Server.RuntimeSettings>("/settings/runtime" + query);
   }
 
   updateRuntimeSettings(
-    { node, revision }: RuntimeSettings,
-    changes: Record<string, RuntimeValue>,
+    { node, revision }: Server.RuntimeSettings,
+    changes: Record<string, Server.RuntimeValue>,
   ) {
-    return this.request<RuntimeSettings>("/settings/runtime", {
+    return this.request<Server.RuntimeSettings>("/settings/runtime", {
       method: "PUT",
       body: JSON.stringify({ node, revision, changes }),
     });
