@@ -20,10 +20,13 @@ fn available(manifest: &Manifest) -> Option<String> {
 /// Start on the primary after reading the database-backed proxy configuration.
 pub fn start(state: &AppState) {
     let settings = state.full_db().settings_store.clone();
+    let users = state.full_db().user_store.clone();
+    let changed = state.update_settings_changed.clone();
     let clients = state.gateway.http_clients.clone();
     let stop = state.gateway.background_shutdown.clone();
     let notice = state.available_update.clone();
     tokio::spawn(async move {
+        let mut initialized = false;
         let mut last = settings
             .get(ATTEMPT)
             .await
@@ -41,21 +44,24 @@ pub fn start(state: &AppState) {
             .and_then(|bytes| Manifest::verify(bytes).ok())
             .and_then(|manifest| available(&manifest));
         while !stop.load(Ordering::Acquire) {
-            let enabled = matches!(settings.get("check_updates").await, Ok(Some(v)) if v == "true");
+            // As in registration, exclude internal accounts. The first real user is the administrator.
+            initialized = initialized || users.user_count().await.is_ok_and(|count| count > 0);
+            let enabled = initialized
+                && matches!(settings.get("check_updates").await, Ok(Some(v)) if v == "true");
             let now = jiff::Timestamp::now().as_second();
             if enabled && !(0..DAY).contains(&now.saturating_sub(last)) {
                 last = now;
                 if settings.set(ATTEMPT, &now.to_string()).await.is_ok() {
-                    match Manifest::fetch(&clients.global_client()).await {
-                        Ok(manifest) => {
-                            known = available(&manifest);
-                            let _ = settings
-                                .set(CACHED, &STANDARD.encode(manifest.signed_bytes()))
-                                .await;
-                        }
-                        Err(error) => {
-                            tracing::debug!(reason = error.code(), "release check failed")
-                        }
+                    let client = clients.global_client();
+                    let result = tokio::select! {
+                        result = Manifest::fetch(&client) => result,
+                        _ = changed.notified() => continue,
+                    };
+                    if let Ok(manifest) = result {
+                        known = available(&manifest);
+                        let _ = settings
+                            .set(CACHED, &STANDARD.encode(manifest.signed_bytes()))
+                            .await;
                     }
                 }
             }
@@ -67,7 +73,10 @@ pub fn start(state: &AppState) {
                 *old = next.cloned();
                 true
             });
-            tokio::time::sleep(Duration::from_secs(60)).await;
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(60)) => {},
+                _ = changed.notified() => {},
+            }
         }
     });
 }

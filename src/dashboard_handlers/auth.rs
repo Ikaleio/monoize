@@ -304,6 +304,9 @@ pub async fn register(
             }
         })?;
 
+    if user.role.can_manage_system() {
+        state.update_settings_changed.notify_one();
+    }
     let session_ttl_days = settings_store
         .get_session_ttl_days()
         .await

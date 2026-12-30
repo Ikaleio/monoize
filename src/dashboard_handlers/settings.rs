@@ -151,6 +151,9 @@ pub async fn update_settings(
         .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
 
     let save_classification_rules = body.monoize_failure_classification_rules.is_some();
+    let updates_changed = body
+        .check_updates
+        .is_some_and(|v| v != settings.check_updates);
     apply_settings_update(&mut settings, body)?;
 
     let mut updated = settings_store
@@ -160,6 +163,13 @@ pub async fn update_settings(
 
     let next = crate::app::runtime_config_from_settings(&updated);
     state.apply_runtime_settings_update(next, false).await;
+
+    if updates_changed {
+        if !updated.check_updates {
+            state.available_update.send_replace(None);
+        }
+        state.update_settings_changed.notify_one();
+    }
 
     mask_price_sync_token(&mut updated);
     Ok(Json(updated))

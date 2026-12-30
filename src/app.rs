@@ -125,6 +125,7 @@ pub struct AppState {
     pub log_broadcast: tokio::sync::broadcast::Sender<Vec<InsertRequestLog>>,
     pub announcement_changes: tokio::sync::watch::Sender<()>,
     pub(crate) available_update: tokio::sync::watch::Sender<Option<String>>,
+    pub(crate) update_settings_changed: Arc<tokio::sync::Notify>,
     pub pending_request_logs: Arc<DashMap<String, InsertRequestLog>>,
     pub sse_connections: Arc<DashMap<String, Arc<AtomicUsize>>>,
     pub request_capture: RequestCaptureStore,
