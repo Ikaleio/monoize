@@ -5,5 +5,5 @@ Comment=Manage your local AI gateway
 Exec=monoize-desktop
 Icon=monoize
 Terminal=false
-Categories=Development;Network;
+Categories=Development;
 StartupWMClass=monoize-desktop

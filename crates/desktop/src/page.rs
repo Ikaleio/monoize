@@ -175,7 +175,17 @@ fn window(target: &EventLoopWindowTarget<Action>, frame: Option<Frame>) -> Resul
         width = width.min(area.width);
         height = height.min(area.height);
     }
-    let window = WindowBuilder::new()
+    let builder = WindowBuilder::new();
+    #[cfg(windows)]
+    let builder = {
+        use tao::platform::windows::{IconExtWindows, WindowBuilderExtWindows};
+        // Direct cargo builds have no installer resources.
+        let icon = tao::window::Icon::from_resource(1, None).ok();
+        builder
+            .with_window_icon(icon.clone())
+            .with_taskbar_icon(icon)
+    };
+    let window = builder
         .with_title("Monoize")
         .with_visible(false)
         .with_inner_size(LogicalSize::new(width.max(960), height.max(680)))

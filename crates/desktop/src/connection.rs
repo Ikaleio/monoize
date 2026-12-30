@@ -84,7 +84,25 @@ async fn send(mut request: Request<Vec<u8>>) -> Result<Exchange> {
     #[cfg(unix)]
     let socket = tokio::net::UnixStream::connect(endpoint).await?;
     #[cfg(windows)]
-    let socket = tokio::net::windows::named_pipe::ClientOptions::new().open(endpoint)?;
+    let socket = {
+        // Concurrent dashboard requests can arrive before Lite has created the
+        // next pipe instance. Wait only on ERROR_PIPE_BUSY, never replay a request.
+        use tokio::net::windows::named_pipe::ClientOptions;
+        use tokio::time::{Duration, Instant, sleep};
+        const ERROR_PIPE_BUSY: i32 = 231;
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let options = ClientOptions::new();
+        loop {
+            match options.open(&endpoint) {
+                Err(e)
+                    if e.raw_os_error() == Some(ERROR_PIPE_BUSY) && Instant::now() < deadline =>
+                {
+                    sleep(Duration::from_millis(10)).await;
+                }
+                result => break result?,
+            }
+        }
+    };
     let (mut sender, connection) = http1::Builder::new()
         .max_buf_size(32 * 1024)
         .handshake(TokioIo::new(socket))

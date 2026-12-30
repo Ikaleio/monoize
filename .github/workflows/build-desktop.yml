@@ -282,8 +282,14 @@ jobs:
           if (![Capture]::PrintWindow($p.MainWindowHandle, $dc, 2)) { throw 'Capture failed' }
           $gfx.ReleaseHdc($dc)
           $image.Save("$PWD\screenshots\windows.png", [Drawing.Imaging.ImageFormat]::Png)
+          $bounds = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $desktop = [Drawing.Bitmap]::new($bounds.Width, $bounds.Height)
+          $screen = [Drawing.Graphics]::FromImage($desktop)
+          $screen.CopyFromScreen($bounds.Location, [Drawing.Point]::Empty, $bounds.Size)
+          $desktop.Save("$PWD\screenshots\tray.png", [Drawing.Imaging.ImageFormat]::Png)
           Get-Content page.log
           if (!(Select-String 'Monoize page: 200 /api/dashboard/' page.log)) { throw 'No dashboard response' }
+          if (Select-String 'Monoize page: 5.. /api/dashboard/' page.log) { throw 'Dashboard request failed' }
           $lock = [IO.File]::OpenRead("$dir\Uninstall.exe")
           try { Install -ExpectFailure } finally { $lock.Dispose() }
           bun exercise.ts $lite rollback
@@ -354,7 +360,7 @@ jobs:
             distro=${base%%[:@]*}
             echo "::group::Install in $distro"
             docker build --build-arg BASE="$base" -t monoize-session -f- . <<'DOCKER'
-          ARG BASE
+          ARG BASE=ubuntu:22.04
           FROM ${BASE}
           ENV DEBIAN_FRONTEND=noninteractive container=docker
           COPY bun /usr/local/bin/bun
@@ -370,13 +376,14 @@ jobs:
             docker run -d --name session --privileged --cgroupns=private --tmpfs /run --tmpfs /tmp --shm-size=1g monoize-session
             trap 'docker logs session; docker cp session:/home/tester/screenshot.png "screenshots/$distro.png" || true; docker rm -f session' EXIT
             docker exec -i session bash -se <<'LINUX'
+          timeout 45 bash -c 'until test -S /run/systemd/private; do sleep .2; done'
           timeout 60 systemctl is-system-running --wait || test "$(systemctl is-system-running)" = degraded
           uid=$(id -u tester)
           systemctl start "user@$uid.service"
           as_user() {
             runuser -u tester -- env XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" DISPLAY=:90 "$@"
           }
-          as_user systemctl --user status --no-pager || as_user systemctl --user is-system-running
+          as_user systemctl --user show --property=Version
           as_user bun exercise.ts /usr/bin/monoize-lite install
           as_user bash -ec '
             cd "$HOME"
