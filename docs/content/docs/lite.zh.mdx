@@ -3,18 +3,28 @@ title: Lite 上手
 description: 用一个 TOML 文件跑起一个只给自己用的 Monoize，不装数据库，也不用注册账号。
 ---
 
-Lite 和标准版是同一个程序，启动命令换成 `monoize lite`，所有设置都写在一个 TOML 文件里。它适合放在自己电脑上，让几个客户端共用同一套上游。
+只需要本地网关，可以装体积更小的 `monoize-lite`，不带网页后台和数据库。所有设置都写在一个 TOML 文件里，自己电脑上的几个客户端可以共用同一套上游。
 
-## 生成配置文件
+## 安装 Lite
 
-找个目录，运行：
+已有标准版就不用再装了，把下文的 `monoize-lite` 换成 `monoize lite` 即可。两个命令共用同一份配置和同一个后台服务。
 
 ```bash tab="Bun"
-bunx monoize lite init
+bun install -g monoize-lite
 ```
 
 ```bash tab="npm"
-npx monoize lite init
+npm install -g monoize-lite
+```
+
+也可以到 [GitHub Releases](https://github.com/Ikaleio/monoize/releases) 下载对应系统的 `monoize-lite-v…` 压缩包，用同名 `.sha256` 文件核对后，把解压出来的程序放在 `PATH` 里的固定目录。支持 Linux x64 和 arm64、Windows x64，以及 Apple 芯片的 Mac。
+
+## 生成配置文件
+
+找个目录，运行下面的命令。只想试一下、不想全局安装的话，用 `bunx monoize-lite init` 或 `npx monoize-lite init`，后面在前台运行的命令也加上同样的前缀。
+
+```bash
+monoize-lite init
 ```
 
 当前目录会多出一个 `monoize-lite.toml`。已经有同名文件时命令会报 `File exists`，确定要覆盖就加 `--force`。
@@ -96,13 +106,13 @@ models = ["deepseek-*"]
 ## 检查并启动
 
 ```bash
-bunx monoize lite check
+monoize-lite check
 ```
 
 看到 `CONFIG VALID` 就可以启动了。`check` 会检查语法、取值和环境变量，不会真的去连上游，所以 Key 对不对要发一次请求才知道。最外层、`[[upstreams]]` 和 profile 里拼错的字段名也查不出来，设置没效果时先核对拼写。
 
 ```bash
-bunx monoize lite
+monoize-lite
 ```
 
 启动后终端里会出现一个面板，写着监听地址、当前的上游和用的是哪个配置文件。
@@ -121,25 +131,38 @@ curl http://127.0.0.1:40550/v1/chat/completions \
 
 想让局域网或公网上的设备也能用，先看[把 Lite 放到公网](./lite-public.mdx)。
 
-## 启动编程客户端
+## 登录时自动启动
 
-用桌面应用启动 Lite，或者把上面的前台网关换成 `monoize lite service -c ./monoize-lite.toml`，不要同时运行。上游要有自己的密钥，不能用 `forward_client_key`。能选的模型不止一个时，先在「客户端」里选好启动模型。然后在项目目录里运行：
+先停掉前台网关，再到配置文件所在的目录运行：
 
 ```bash
-monoize lite launch claude_code
-monoize lite launch codex resume
+monoize-lite install -c ./monoize-lite.toml
+monoize-lite status
 ```
 
-支持的命令行客户端有 `claude_code`、`codex`、`omp`、`pi`、`opencode`、`fx`、`agy`、`kimi`、`zcode` 和 `dsh`。名字后面的参数交给客户端。独立版用 `monoize-lite launch` 和 `monoize-lite undo`。服务没开时，`launch` 会直接退出，不会偷偷切回你的账号扣费。
+Lite 会立即启动，以后每次登录也会启动。macOS 的 LaunchAgent、Linux 的 systemd 用户服务和 Windows 的计划任务保存的都是原生程序的路径，不是 JavaScript 启动脚本的路径。`npx`、`bunx` 的缓存和临时目录随时可能被清理，所以 Lite 会拒绝从这些位置安装服务。
+
+更新全局安装的包不会替换正在运行的进程。更新后再执行一次 `monoize-lite install -c ./monoize-lite.toml`，让服务记住新路径并切换到新版本。如果 Windows 提示程序正在使用、无法替换，先执行 `monoize-lite uninstall`。这也会撤销客户端设置，但会保留配置文件。
+
+## 启动编程客户端
+
+可以用上面的后台服务，用桌面应用启动 Lite，或者把前台网关换成 `monoize-lite service -c ./monoize-lite.toml`，不要同时运行。上游要有自己的密钥，不能用 `forward_client_key`。能选的模型不止一个时，先在「客户端」里选好启动模型。然后在项目目录里运行：
+
+```bash
+monoize-lite launch claude_code
+monoize-lite launch codex resume
+```
+
+支持的命令行客户端有 `claude_code`、`codex`、`omp`、`pi`、`opencode`、`fx`、`agy`、`kimi`、`zcode` 和 `dsh`。名字后面的参数交给客户端。服务没开时，`launch` 会直接退出，不会偷偷切回你的账号扣费。
 
 这样启动不改变平时的命令。Codex 会多一个独立的配置文件。fx 要先在「客户端」里添加连接，才能沿用原来的会话、技能和 MCP 服务。支持「添加到模型列表」的客户端可以保留原来的默认模型，不过 OpenCode 可能记住上次用过的模型。「设为默认」会影响平时的命令，也会影响共用配置的应用。关掉 Lite 后，它们可能重试几分钟才报错。
 
 改默认值或撤销前，请先关闭正在运行的客户端。Claude Code 可能马上读到新配置，其他客户端则可能到重启才换过来。长对话换线路后，重新建立缓存可能再扣一次额度。
 
 ```bash
-monoize lite undo codex
-monoize lite undo --all
-monoize lite uninstall
+monoize-lite undo codex
+monoize-lite undo --all
+monoize-lite uninstall
 ```
 
 服务没开、客户端已经卸载，都能撤销。撤销会还原文件，保留你后来改过的内容，并撤掉专用密钥。你在「API 密钥」里改过的条目会留下，需要时再手动删除。`uninstall` 先撤销全部客户端，再取消登录时启动，保留 Lite 配置。
@@ -150,13 +173,13 @@ Codex 的「添加到模型列表」会在桌面应用和 IDE 共用的配置里
 
 Kimi Code、ZCode 和 OpenCode 的命令行和桌面端共用配置，默认值会同时生效。Kimi Code 用 `kimi session list --all` 查历史，续聊时可用 `-S ID -m 别名` 指定模型。保存模型前需要知道它的上下文窗口。ZCode 没有有效的默认模型或推理档位时，可能选中第一个可用的模型；添加后请核对。旧会话有时需要先用 `/model` 重选。
 
-`monoize lite launch dsh` 会在浏览器里打开 DeepSeek Harness。只跑一个任务用 `monoize lite launch dsh headless "读一下项目简介"`。添加的连接只对所选配置生效。在应用里手动选模型，可能改变下次启动的选择。如果没有选择让标题跟随主模型，标题请求仍可能发给原账号。
+`monoize-lite launch dsh` 会在浏览器里打开 DeepSeek Harness。只跑一个任务用 `monoize-lite launch dsh headless "读一下项目简介"`。添加的连接只对所选配置生效。在应用里手动选模型，可能改变下次启动的选择。如果没有选择让标题跟随主模型，标题请求仍可能发给原账号。
 
 ### Claude Desktop 和 Antigravity
 
 Claude Desktop 和 Claude Code 分开接入。在「客户端」里导出 Claude Desktop 配置。文件里有明文专用密钥，只列出能用的 Claude 模型，请勿分享。打开 Claude Desktop，依次选择 **Help → Troubleshooting → Enable Developer Mode**、**Developer → Configure Third-Party Inference**。在配置选择器里选 **Import configuration**，打开刚导出的 JSON 文件，点 **Test connection**、**Apply Changes** 和 **Relaunch now**。受组织管理的设备可能不允许导入。
 
-要切回去，先在 Claude Desktop 的 **Setup** 里选回原配置，再删掉导入项。运行 `monoize lite undo claude_desktop` 会删除导出的文件，并撤销没有改过的专用密钥。Lite 不会修改 Claude Desktop 自己的配置库。地址或密钥改变后，需要重新导入更新过的文件。[Claude Desktop 官方导入说明](https://claude.com/docs/third-party/claude-desktop/in-app-configuration)
+要切回去，先在 Claude Desktop 的 **Setup** 里选回原配置，再删掉导入项。运行 `monoize-lite undo claude_desktop` 会删除导出的文件，并撤销没有改过的专用密钥。Lite 不会修改 Claude Desktop 自己的配置库。地址或密钥改变后，需要重新导入更新过的文件。[Claude Desktop 官方导入说明](https://claude.com/docs/third-party/claude-desktop/in-app-configuration)
 
 在 macOS 上，先完全退出 Antigravity 应用或 IDE，再从「客户端」启动。网关设置只传给这次启动的进程，退出后照常打开就能用回自己的连接。应用和 IDE 共用网关设置，但不共用命令行的会话列表。
 
@@ -190,7 +213,7 @@ Claude Desktop 和 Claude Code 分开接入。在「客户端」里导出 Claude
 想在任何目录都能直接启动，就把文件放到第三个位置。临时换一个文件用 `-c`：
 
 ```bash
-bunx monoize lite -c ~/work.toml
+monoize-lite -c ~/work.toml
 ```
 
 `check`、`use` 和 `profiles` 也按同样的顺序找文件，同样支持 `-c`。

@@ -3,7 +3,7 @@ title: Lite 配置项
 description: 查 Lite 配置文件里每个字段的类型、默认值和作用。
 ---
 
-第一次写配置的话，先看 [Lite 上手](./lite.mdx)。这里按表列出所有字段，除了标明必填的，都可以不写。
+第一次写配置的话，先[安装 `monoize-lite`](./lite.mdx)，再运行 `monoize-lite init`。已有标准版可以用 `monoize lite init` 生成同样的文件。这里按表列出所有字段，除了标明必填的，都可以不写。
 
 不属于任何表的字段要写在文件最前面，放在第一个 `[...]` 或 `[[...]]` 之前。`[inbound]`、`[ssrf]` 和 `[[upstreams.channels]]` 里写错字段名会报错，最外层、`[[upstreams]]` 和 profile 里写错会被忽略。
 

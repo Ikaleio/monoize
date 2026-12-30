@@ -21,11 +21,9 @@ Monoize doesn't come with any models. You bring your own upstream keys.
 
 ## Standard edition or Lite
 
-The same program runs in two ways.
-
 `monoize serve` is the standard edition, with a web dashboard and a database. You manage upstreams, users, API keys, and prices in the browser, and every request is logged.
 
-`monoize lite` is Lite. All settings live in one TOML file, with no database and no dashboard. It reloads the file when you save it and prints requests to the terminal. It doesn't handle users or balances.
+Run `monoize-lite` for a smaller gateway, or `monoize lite` if you already have the standard edition. Lite keeps its settings in one TOML file, with no database and no dashboard. It reloads the file when you save it and prints requests to the terminal. It doesn't handle users or balances.
 
 | Your situation | Pick |
 | --- | --- |

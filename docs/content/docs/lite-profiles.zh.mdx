@@ -42,8 +42,10 @@ use_upstreams = ["deepseek"]
 
 ## 切换
 
+下面用的是[独立安装的 `monoize-lite`](./lite.mdx)。已有标准版的，把 `monoize-lite` 换成 `monoize lite` 即可。
+
 ```bash
-bunx monoize lite use home
+monoize-lite use home
 ```
 
 命令会先检查切换后的配置能不能用，通过了才改文件里的 `active_profile`，其他内容和注释都保留。正在运行的 Lite 会在半秒左右换过去，不用重启。
@@ -51,7 +53,7 @@ bunx monoize lite use home
 想看有哪些 profile、现在用的是哪个：
 
 ```bash
-bunx monoize lite profiles
+monoize-lite profiles
 ```
 
 ```text

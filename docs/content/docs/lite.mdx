@@ -3,18 +3,28 @@ title: Get started with Lite
 description: Run a personal Monoize from one TOML file, with no database to install and no account to create.
 ---
 
-Lite is the same program as the standard edition, started with `monoize lite`. All of its settings go in one TOML file. It's a good fit for your own computer, where several clients can share one set of upstreams.
+The smaller `monoize-lite` package runs a local gateway without the web dashboard or database. All of its settings go in one TOML file, so several clients on your computer can share one set of upstreams.
 
-## Create the config file
+## Install Lite
 
-Pick a directory and run:
+If you already have the standard edition, skip the install and use `monoize lite` in place of `monoize-lite` throughout this guide. Both commands use the same config file and the same background service.
 
 ```bash tab="Bun"
-bunx monoize lite init
+bun install -g monoize-lite
 ```
 
 ```bash tab="npm"
-npx monoize lite init
+npm install -g monoize-lite
+```
+
+Or download the `monoize-lite-v…` archive for your system from [GitHub Releases](https://github.com/Ikaleio/monoize/releases), check it against the matching `.sha256` file and put the executable somewhere permanent on your `PATH`. Linux supports x64 and arm64, Windows x64, and macOS Apple silicon.
+
+## Create the config file
+
+Pick a directory and run the command below. To try Lite without installing it, use `bunx monoize-lite init` or `npx monoize-lite init` and keep the same prefix for foreground commands.
+
+```bash
+monoize-lite init
 ```
 
 This creates `monoize-lite.toml` in the current directory. If the file is already there, the command stops with `File exists`. Add `--force` if you do want to overwrite it.
@@ -96,13 +106,13 @@ Global settings like `advertise_models` must come before the first `[[upstreams]
 ## Check and start
 
 ```bash
-bunx monoize lite check
+monoize-lite check
 ```
 
 When you see `CONFIG VALID`, you're ready to start. `check` looks at syntax, values, and environment variables. It doesn't contact the upstream, so you'll only know whether the key works once you send a request. It also misses misspelled field names at the top level, in `[[upstreams]]`, and in profiles. If a setting seems to do nothing, check the spelling first.
 
 ```bash
-bunx monoize lite
+monoize-lite
 ```
 
 Lite prints a panel in the terminal with the address it's listening on, the current upstreams, and the config file it loaded.
@@ -121,25 +131,38 @@ This config only listens on your own machine and has no API key, so the command 
 
 If devices on your local network or the internet need access too, read [Expose Lite to the internet](./lite-public.mdx) first.
 
-## Run a coding client
+## Start at login
 
-Start Lite from the desktop app, or run `monoize lite service -c ./monoize-lite.toml` **instead of** the foreground gateway. Use an upstream with its own key, not `forward_client_key`. In **Clients**, pick a starting model if there's more than one. Then run a client in your project directory:
+Stop the foreground gateway first. From the directory containing your config, run:
 
 ```bash
-monoize lite launch claude_code
-monoize lite launch codex resume
+monoize-lite install -c ./monoize-lite.toml
+monoize-lite status
 ```
 
-The command line clients are `claude_code`, `codex`, `omp`, `pi`, `opencode`, `fx`, `agy`, `kimi`, `zcode`, and `dsh`. Everything after the name goes to the client. The standalone program uses `monoize-lite launch` and `monoize-lite undo`. If the service is stopped, `launch` exits rather than charging your personal account.
+This starts Lite now and at login. The macOS LaunchAgent, Linux systemd user unit or Windows scheduled task records the path to the native executable, not the JavaScript launcher. Lite refuses to register a path in an `npx` or `bunx` cache or a temporary directory because it can disappear.
+
+Updating the global package doesn't replace a running process. Run `monoize-lite install -c ./monoize-lite.toml` again after updating to register the new path and switch to the new version. If Windows won't replace the running file, run `monoize-lite uninstall` first. That also undoes client settings but keeps the config.
+
+## Run a coding client
+
+Use the service above, start Lite from the desktop app, or run `monoize-lite service -c ./monoize-lite.toml` **instead of** the foreground gateway. Use an upstream with its own key, not `forward_client_key`. In **Clients**, pick a starting model if there's more than one. Then run a client in your project directory:
+
+```bash
+monoize-lite launch claude_code
+monoize-lite launch codex resume
+```
+
+The command line clients are `claude_code`, `codex`, `omp`, `pi`, `opencode`, `fx`, `agy`, `kimi`, `zcode`, and `dsh`. Everything after the name goes to the client. If the service is stopped, `launch` exits rather than charging your personal account.
 
 Launch leaves the normal command alone. Codex gets a separate profile. For fx, add the entry in **Clients** first so it can use the same sessions, skills, and MCP servers. Where supported, **Add to model list** keeps the old default; OpenCode can remember the most recently used model. **Use as default** changes the normal command and any apps using the same file. They may retry for minutes while Lite is stopped.
 
 Close running clients before changing defaults or undoing them. Claude Code can pick up changes immediately. Others can keep the old settings until restarted. Switching a long conversation can refill a cache and count against your quota again.
 
 ```bash
-monoize lite undo codex
-monoize lite undo --all
-monoize lite uninstall
+monoize-lite undo codex
+monoize-lite undo --all
+monoize-lite uninstall
 ```
 
 Undo works without the service or the client. It restores the original files, preserving later edits. It revokes the client key unless you've edited it in **API Keys**; remove a retained key there yourself. `uninstall` runs undo for every client before disabling the service. It keeps your Lite configuration.
@@ -150,13 +173,13 @@ For Codex, **Add to model list** also adds a provider to the shared settings for
 
 Kimi Code, ZCode and OpenCode share settings with their desktop apps. A saved default affects both. For Kimi Code, use `kimi session list --all` to find an old conversation and `-S ID -m ALIAS` to choose a model when resuming. Saving a model requires a known context window. ZCode can pick the first available model if its previous default or reasoning level is invalid; check the selection after adding a provider. Old sessions may require `/model` before continuing.
 
-`monoize lite launch dsh` opens DeepSeek Harness in a browser. For one task use `monoize lite launch dsh headless "Read the project description"`. Saved entries apply to one profile. Choosing a provider in the app can change the saved selection. Conversation titles may still go to the personal account unless you choose the main model for titles.
+`monoize-lite launch dsh` opens DeepSeek Harness in a browser. For one task use `monoize-lite launch dsh headless "Read the project description"`. Saved entries apply to one profile. Choosing a provider in the app can change the saved selection. Conversation titles may still go to the personal account unless you choose the main model for titles.
 
 ### Claude Desktop and Antigravity
 
 Claude Desktop uses a separate connection from Claude Code. In **Clients**, export the Claude Desktop configuration. It includes a private key in plain text and only Claude models. In Claude Desktop, select **Help → Troubleshooting → Enable Developer Mode**, then **Developer → Configure Third-Party Inference**. In the configuration picker choose **Import configuration**, select the JSON file, and use **Test connection**, **Apply Changes**, and **Relaunch now**. Managed devices may disable importing.
 
-To switch back, choose the previous configuration in Claude Desktop's **Setup** and remove the imported entry. Run `monoize lite undo claude_desktop` to remove the export and revoke the unedited key. Lite never edits Claude Desktop's configuration library. If the gateway address or key changes, import the updated file again. [Claude Desktop's import instructions](https://claude.com/docs/third-party/claude-desktop/in-app-configuration)
+To switch back, choose the previous configuration in Claude Desktop's **Setup** and remove the imported entry. Run `monoize-lite undo claude_desktop` to remove the export and revoke the unedited key. Lite never edits Claude Desktop's configuration library. If the gateway address or key changes, import the updated file again. [Claude Desktop's import instructions](https://claude.com/docs/third-party/claude-desktop/in-app-configuration)
 
 On macOS, quit the Antigravity app or IDE completely before launching it from **Clients**. This starts a new process with the gateway settings. Quit and reopen it normally to use your own connection. The apps share gateway settings but not the CLI's conversation list.
 
@@ -190,7 +213,7 @@ If you don't name a file, Lite looks in these places, in this order:
 To start Lite from any directory, put the file in the third location. To use a different file once, pass `-c`:
 
 ```bash
-bunx monoize lite -c ~/work.toml
+monoize-lite -c ~/work.toml
 ```
 
 `check`, `use`, and `profiles` look for the file in the same order and also accept `-c`.

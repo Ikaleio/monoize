@@ -42,8 +42,10 @@ Lite doesn't check the keys of upstreams the profile leaves out, so you can set 
 
 ## Switch
 
+These examples use the [standalone `monoize-lite` package](./lite.mdx). With the standard edition, replace `monoize-lite` with `monoize lite`.
+
 ```bash
-bunx monoize lite use home
+monoize-lite use home
 ```
 
 The command first checks that the config would work with the new profile. If it does, it changes `active_profile` in the file and leaves everything else alone, comments included. A running Lite picks up the change in about half a second, with no restart.
@@ -51,7 +53,7 @@ The command first checks that the config would work with the new profile. If it 
 To see your profiles and which one is active:
 
 ```bash
-bunx monoize lite profiles
+monoize-lite profiles
 ```
 
 ```text

@@ -3,6 +3,8 @@ title: Expose Lite to the internet
 description: Add API keys, a gate, and a hidden path to Lite so your other devices can use it and strangers can't.
 ---
 
+Before opening a port, [install `monoize-lite`](./lite.mdx) and try the configuration locally with `monoize-lite check`. With the standard edition, use `monoize lite check`.
+
 By default Lite listens on `127.0.0.1`, where only programs on the same computer can connect, so it works without an API key. Once you change that to `0.0.0.0` or an address on your local network, anyone who can reach the port can send requests with your upstream keys. If you haven't set an API key or a gate by then, Lite refuses to start:
 
 ```text

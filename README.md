@@ -72,6 +72,8 @@ It also includes per-channel, per-model multiplier overrides, a high-precision b
 
 ## Quick Start
 
+For a local gateway without a database or dashboard, install [Lite](https://monoize.dev/en/docs/lite) with `npm install -g monoize-lite` or run `monoize lite` if you already have Monoize.
+
 ### Bun / npm
 
 ```bash

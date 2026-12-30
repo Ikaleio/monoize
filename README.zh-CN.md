@@ -72,6 +72,8 @@
 
 ## 快速开始
 
+只需要本地网关，不用数据库和网页后台？用 `npm install -g monoize-lite` 安装 [Lite](https://monoize.dev/zh/docs/lite)，已有标准版则直接运行 `monoize lite`。
+
 ### Bun / npm
 
 ```bash

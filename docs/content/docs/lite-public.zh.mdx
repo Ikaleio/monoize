@@ -3,6 +3,8 @@ title: 把 Lite 放到公网
 description: 给 Lite 加上入口密钥、门禁和隐藏路径，让别的设备能用，路人用不了。
 ---
 
+开放端口前，先[安装 `monoize-lite`](./lite.mdx)，在本机用 `monoize-lite check` 检查配置。已有标准版则用 `monoize lite check`。
+
 Lite 默认监听 `127.0.0.1`，只有这台电脑上的程序能连，所以不设密钥也能用。换成 `0.0.0.0` 或局域网地址以后，任何能连上端口的人都可以用你的上游 Key 发请求。这时如果没有设密钥或门禁，Lite 会拒绝启动：
 
 ```text
