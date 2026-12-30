@@ -562,6 +562,7 @@ export function SettingsPage() {
   return (
     <PageWrapper className="flex min-w-0 flex-col gap-6">
       <SettingsBody
+        contentRef={contentRef}
         header={header}
         aside={
           <>
@@ -588,9 +589,7 @@ export function SettingsPage() {
       >
         <SettingsSearchContext.Provider value={search?.entryIds ?? null}>
           <SettingsRowStateContext.Provider value={{ highlightId: highlight?.id ?? null, fieldError, reportValidity }}>
-            <div key={draftGeneration} ref={contentRef} className="min-w-0">
-              {content}
-            </div>
+            <div key={draftGeneration} className="min-w-0">{content}</div>
           </SettingsRowStateContext.Provider>
         </SettingsSearchContext.Provider>
         <SettingsSaveBar

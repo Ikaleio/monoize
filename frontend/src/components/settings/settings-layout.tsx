@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 import { useTranslation } from "react-i18next";
 
 import { Card } from "@/components/ui/card";
@@ -20,6 +20,7 @@ interface SettingsBodyProps {
   header: ReactNode;
   /** Search input and category navigation. */
   aside: ReactNode;
+  contentRef?: Ref<HTMLDivElement>;
   children: ReactNode;
 }
 
@@ -28,7 +29,7 @@ interface SettingsBodyProps {
  * container width; one stacked column below it. The left column starts at the top of the
  * scroll pane, title included, so it is stuck from the first pixel and never moves.
  */
-export function SettingsBody({ header, aside, children }: SettingsBodyProps) {
+export function SettingsBody({ header, aside, contentRef, children }: SettingsBodyProps) {
   return (
     <div className="min-w-0 [container-type:inline-size]">
       <div className="flex flex-col gap-3 md:gap-6 [@container(min-width:56rem)]:grid [@container(min-width:56rem)]:grid-cols-[13rem_minmax(0,1fr)] [@container(min-width:56rem)]:items-start [@container(min-width:56rem)]:gap-10">
@@ -36,7 +37,10 @@ export function SettingsBody({ header, aside, children }: SettingsBodyProps) {
           {header}
           {aside}
         </div>
-        <div className="flex min-w-0 flex-col gap-6">{children}</div>
+        {/* 3.25rem is the title and its gap, so the content starts level with the search field. */}
+        <div ref={contentRef} className="flex min-w-0 flex-col gap-6 [@container(min-width:56rem)]:pt-[3.25rem]">
+          {children}
+        </div>
       </div>
     </div>
   );
