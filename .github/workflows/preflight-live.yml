@@ -1,0 +1,58 @@
+name: Check live upgrades
+on:
+  push:
+    branches: [ci/packages]
+    paths: ['.github/workflows/preflight-live.yml']
+permissions:
+  contents: read
+jobs:
+  mapped-image:
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - name: Replace a mapped executable with a hard-linked backup
+        shell: bash
+        run: |
+          cat > image.rs <<'RS'
+          use std::{env,fs,process::Command};
+          fn main(){
+             let exe=env::current_exe().unwrap();
+             fs::hard_link(&exe,"prior.exe").unwrap();
+             fs::copy("C:/Windows/System32/where.exe","next.exe").unwrap();
+             println!("active replace {:?}",fs::rename("next.exe",&exe));
+             println!("backup restore {:?}",fs::rename("prior.exe",&exe));
+             println!("active rename {:?}",fs::rename(&exe,"moved.exe"));
+             println!("restore {:?}",fs::rename("moved.exe",&exe));
+             println!("delete running {:?}",fs::remove_file(&exe));
+          }
+          RS
+          rustc --edition 2024 image.rs
+          ./image.exe
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: update-live-${{ matrix.os }}
+          cache-on-failure: true
+      - name: Prepare two Lite versions for live service checks
+        shell: bash
+        run: |
+          openssl genpkey -algorithm ED25519 -out key.pem
+          openssl pkey -in key.pem -pubout -outform DER | tail -c 32 | base64 > crates/update/public-key.b64
+          rustup toolchain install stable --profile minimal --no-self-update
+          CARGO_PROFILE_DEV_DEBUG=0 cargo +stable build --locked -p monoize-lite --bin monoize-lite
+          mkdir old
+          cp target/debug/monoize-lite${EXT} old/
+          sed -i '0,/^version = "2.0.3"/s//version = "2.0.4"/' Cargo.toml
+          CARGO_PROFILE_DEV_DEBUG=0 cargo +stable build -p monoize-lite --bin monoize-lite
+        env:
+          EXT: ${{ runner.os == 'Windows' && '.exe' || '' }}
