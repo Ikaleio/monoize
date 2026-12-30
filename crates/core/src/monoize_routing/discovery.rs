@@ -56,7 +56,11 @@ impl IndexedModel {
                 <= max
         };
         match groups {
-            None => self.groups.iter().any(|g| fits_group(g.as_ref())),
+            None => match ceiling {
+                None => true,
+                Some(max) if self.groups.is_empty() => Multiplier::ONE <= max,
+                Some(_) => self.groups.iter().any(|g| fits_group(g.as_ref())),
+            },
             Some(groups) => groups
                 .iter()
                 .any(|g| self.groups.contains(g.as_str()) && fits_group(g.as_str())),

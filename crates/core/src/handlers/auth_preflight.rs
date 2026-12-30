@@ -14,7 +14,10 @@ pub(super) async fn auth_tenant_with_gemini_key(
     state: &Gateway,
     gemini_key: Option<&str>,
 ) -> AppResult<crate::auth::AuthResult> {
-    let auth = state.host.authenticate(headers, gemini_key).await?;
+    let mut auth = state.host.authenticate(headers, gemini_key).await?;
     check_ip_whitelist(&auth, headers)?;
+    if let Some(id) = &auth.pinned_channel_id {
+        state.pin_channel(id, &mut auth.effective_groups).await?;
+    }
     Ok(auth)
 }

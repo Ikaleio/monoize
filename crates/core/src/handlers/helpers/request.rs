@@ -3,10 +3,15 @@ use super::*;
 pub(in crate::handlers) async fn request_catalog(
     state: &Gateway,
 ) -> AppResult<&crate::monoize_routing::RoutingCatalog> {
-    state
-        .request_routes()
-        .await
-        .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "provider_store_error", e))
+    state.request_routes().await.map_err(|error| {
+        // A stored policy decode error can contain the owning Provider or Channel id.
+        tracing::error!(%error, "could not load routing catalog");
+        AppError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "provider_store_error",
+            "model routing is unavailable",
+        )
+    })
 }
 
 pub(in crate::handlers) async fn filter_effective_groups_by_max_multiplier(

@@ -8,6 +8,12 @@ use sea_orm::{ConnectionTrait, Value as SeaValue};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+#[derive(Clone, Copy)]
+enum Lookup<'a> {
+    Provider(&'a str),
+    Channel(&'a str),
+}
+
 #[derive(Clone)]
 pub struct MonoizeRoutingStore {
     replica: bool,
@@ -65,15 +71,14 @@ impl MonoizeRoutingStore {
     async fn load_channels_bulk(
         &self,
         read: &sea_orm::DatabaseTransaction,
-        provider_id: Option<&str>,
+        lookup: Option<Lookup<'_>>,
     ) -> Result<HashMap<String, Vec<MonoizeChannel>>, String> {
         let db = &self.db;
-        let provider_filter = if provider_id.is_some() {
-            " WHERE provider_id = $1"
-        } else {
-            ""
+        let (channel_filter, values) = match lookup {
+            Some(Lookup::Provider(id)) => (" WHERE provider_id = $1", vec![id.into()]),
+            Some(Lookup::Channel(id)) => (" WHERE id = $1", vec![id.into()]),
+            None => ("", vec![]),
         };
-        let values = provider_id.map(|id| vec![id.into()]).unwrap_or_default();
         let channel_rows = read
             .query_all_raw(db.stmt(
                 &format!(
@@ -87,7 +92,7 @@ impl MonoizeRoutingStore {
                             affinity_failback_mode_override, affinity_failback_delay_seconds_override,
                             proxy_url, ip_version, extra_headers, session_affinity_auto, websocket_supported,
                             responses_json, chat_dialect, model_overrides_json
-                     FROM monoize_channels{provider_filter}
+                     FROM monoize_channels{channel_filter}
                      ORDER BY channel_position ASC, created_at ASC, id ASC"
                 ),
                 values,
@@ -95,22 +100,26 @@ impl MonoizeRoutingStore {
             .await
             .map_err(|e| e.to_string())?;
 
-        let (model_sql, model_values) = if let Some(provider_id) = provider_id {
-            (
+        let (model_sql, model_values) = match lookup {
+            Some(Lookup::Provider(provider_id)) => (
                 "SELECT cm.channel_id, cm.model_name, cm.redirect
                  FROM monoize_channel_models cm
                  JOIN monoize_channels c ON c.id = cm.channel_id
                  WHERE c.provider_id = $1
                  ORDER BY cm.channel_id ASC, cm.model_name ASC",
                 vec![provider_id.into()],
-            )
-        } else {
-            (
+            ),
+            Some(Lookup::Channel(id)) => (
+                "SELECT channel_id, model_name, redirect FROM monoize_channel_models
+                 WHERE channel_id = $1 ORDER BY model_name ASC",
+                vec![id.into()],
+            ),
+            None => (
                 "SELECT channel_id, model_name, redirect
                  FROM monoize_channel_models
                  ORDER BY channel_id ASC, model_name ASC",
                 vec![],
-            )
+            ),
         };
         let model_rows = read
             .query_all_raw(db.stmt(model_sql, model_values))
@@ -372,9 +381,24 @@ impl MonoizeRoutingStore {
         read: &sea_orm::DatabaseTransaction,
         id: &str,
     ) -> Result<Option<MonoizeProvider>, String> {
+        self.load_provider(read, Lookup::Provider(id)).await
+    }
+
+    async fn load_provider(
+        &self,
+        read: &sea_orm::DatabaseTransaction,
+        lookup: Lookup<'_>,
+    ) -> Result<Option<MonoizeProvider>, String> {
+        let (selector, id) = match lookup {
+            Lookup::Provider(id) => ("$1", id),
+            Lookup::Channel(id) => (
+                "(SELECT provider_id FROM monoize_channels WHERE id = $1)",
+                id,
+            ),
+        };
         let row = read
             .query_one_raw(self.db.stmt(
-                r#"SELECT id, name, max_retries, channel_max_retries,
+                &format!(r#"SELECT id, name, max_retries, channel_max_retries,
                           channel_retry_interval_ms, circuit_breaker_enabled,
                           per_model_circuit_break, transforms,
                           media_policy_json, downstream_wire_json, capability_overrides_json,
@@ -385,7 +409,7 @@ impl MonoizeRoutingStore {
                           allow_free_when_missing_usage_override,
                           enabled, priority, created_at, updated_at
                    FROM monoize_providers
-                   WHERE id = $1"#,
+                   WHERE id = {selector}"#),
                 vec![id.into()],
             ))
             .await
@@ -394,11 +418,13 @@ impl MonoizeRoutingStore {
         let Some(row) = row else {
             return Ok(None);
         };
-        let mut channels_by_provider = self.load_channels_bulk(read, Some(id)).await?;
-        Ok(Some(decode_provider_row(
-            &row,
-            channels_by_provider.remove(id).unwrap_or_default(),
-        )?))
+        let channels = self
+            .load_channels_bulk(read, Some(lookup))
+            .await?
+            .into_values()
+            .next()
+            .unwrap_or_default();
+        Ok(Some(decode_provider_row(&row, channels)?))
     }
 }
 
@@ -424,6 +450,28 @@ impl monoize_core::gateway::host::Routes for MonoizeRoutingStore {
 
     async fn providers(&self) -> Result<Vec<MonoizeProvider>, String> {
         self.list_providers().await
+    }
+
+    async fn pinned_catalog(&self, id: &str) -> Result<Option<RoutingCatalog>, String> {
+        // The shared routing snapshot deliberately omits disabled Channels.
+        let read = self.db.read_snapshot().await?;
+        let provider = self.load_provider(&read, Lookup::Channel(id)).await?;
+        read.commit().await.map_err(|e| e.to_string())?;
+        let Some(mut provider) = provider else {
+            return Ok(None);
+        };
+        let Some(channel) = provider.channels.first_mut() else {
+            return Ok(None);
+        };
+        channel.enabled = true;
+        channel.weight = 1;
+        provider.enabled = true;
+        provider.circuit_breaker_enabled = false;
+        provider.max_retries = 0;
+        provider.channel_max_retries = 0;
+        provider.allow_free_when_unpriced_override = Some(true);
+        provider.allow_free_when_missing_usage_override = Some(true);
+        Ok(Some(RoutingCatalog::build(vec![provider])))
     }
 
     async fn remember_websocket(&self, id: &str, supported: bool) -> Option<Result<bool, String>> {

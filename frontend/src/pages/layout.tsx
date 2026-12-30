@@ -58,6 +58,7 @@ import { cn } from "@/lib/utils";
 import { MonoizeLogo } from "@/components/MonoizeLogo";
 import { ServiceMenu } from "@/components/service/service-menu";
 import { ServiceNotice } from "@/components/service/service-notice";
+import { PlaygroundSessionProvider } from "@/components/playground/session-provider";
 import { UserCenterMenu } from "@/components/user-center-menu";
 import { DesktopVersion, ServerVersion } from "@/components/version-link";
 import { springs } from "@/components/ui/motion";
@@ -497,7 +498,13 @@ export function DashboardLayout() {
           <div className="mx-auto flex w-full min-w-0 max-w-6xl flex-1 flex-col">
             <DashboardScrollParentContext.Provider value={mainPane}>
               <MobileHeaderContext.Provider value={mobileHeader}>
-                <Outlet />
+                {features.playground ? (
+                  <PlaygroundSessionProvider key={user.id} userId={user.id}>
+                    <Outlet />
+                  </PlaygroundSessionProvider>
+                ) : (
+                  <Outlet />
+                )}
               </MobileHeaderContext.Provider>
             </DashboardScrollParentContext.Provider>
           </div>

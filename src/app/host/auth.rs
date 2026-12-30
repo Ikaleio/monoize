@@ -54,6 +54,7 @@ async fn authenticate_token(token: &str, store: &UserStore) -> Option<AuthResult
         api_key_id: Some(api_key.id),
         api_key_name: Some(api_key.name),
         internal_source: None,
+        pinned_channel_id: None,
         max_multiplier: api_key.max_multiplier,
         transforms: api_key.transforms,
         media_policy: api_key.media_policy,
@@ -78,36 +79,26 @@ pub(super) async fn authenticate(
     state: &ServerHost,
     gemini_key: Option<&str>,
 ) -> AppResult<AuthResult> {
-    let db = &state.db;
     let token = if let Some(auth_header) = headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
     {
-        auth_header.strip_prefix("Bearer ").ok_or_else(|| {
+        Some(auth_header.strip_prefix("Bearer ").ok_or_else(|| {
             AppError::new(StatusCode::UNAUTHORIZED, "unauthorized", "invalid auth")
-        })?
-    } else if let Some(api_key) = headers
-        .get("x-api-key")
-        .and_then(|value| value.to_str().ok())
-        .filter(|value| !value.is_empty())
-        .or(gemini_key)
-    {
-        api_key
-    } else if headers
-        .get("x-monoize-internal-source")
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value == "playground")
-    {
-        return authenticate_playground_session(headers, state).await;
+        })?)
     } else {
-        return Err(AppError::new(
-            StatusCode::UNAUTHORIZED,
-            "unauthorized",
-            "missing auth",
-        ));
+        headers
+            .get("x-api-key")
+            .and_then(|value| value.to_str().ok())
+            .filter(|value| !value.is_empty())
+            .or(gemini_key)
     };
-
-    authenticate_token(token, &db.user_store)
+    if let Some(auth) = authenticate_playground_session(headers, state, token.is_some()).await? {
+        return Ok(auth);
+    }
+    let token = token
+        .ok_or_else(|| AppError::new(StatusCode::UNAUTHORIZED, "unauthorized", "missing auth"))?;
+    authenticate_token(token, &state.db.user_store)
         .await
         .ok_or_else(|| AppError::new(StatusCode::UNAUTHORIZED, "unauthorized", "invalid token"))
 }
@@ -121,28 +112,57 @@ fn playground_group_forbidden(message: &'static str) -> AppError {
 async fn authenticate_playground_session(
     headers: &HeaderMap,
     state: &ServerHost,
-) -> AppResult<AuthResult> {
+    has_key: bool,
+) -> AppResult<Option<AuthResult>> {
+    let channel = headers.get("x-monoize-playground-channel");
+    let forbidden = || {
+        AppError::new(
+            StatusCode::FORBIDDEN,
+            "playground_channel_forbidden",
+            "pinning a Channel requires an admin session",
+        )
+    };
+    if has_key
+        || !headers
+            .get("x-monoize-internal-source")
+            .is_some_and(|v| v == "playground")
+    {
+        return if channel.is_some() {
+            Err(forbidden())
+        } else {
+            Ok(None)
+        };
+    }
     let db = &state.db;
     let user =
         crate::dashboard_handlers::session_helpers::session_user(headers, &db.user_store).await?;
-    let selected_group = headers
-        .get("x-monoize-playground-group")
-        .map(|value| value.to_str())
-        .transpose()
-        .map_err(|_| {
-            AppError::new(
+    let pinned_channel_id = if let Some(channel) = channel {
+        if !user.role.can_manage_users() {
+            return Err(forbidden());
+        }
+        if headers.contains_key("x-monoize-playground-group") {
+            return Err(AppError::new(
                 StatusCode::BAD_REQUEST,
-                "invalid_playground_group",
-                "playground group header is not valid text",
-            )
-        })?
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned);
-
-    let groups = db.user_store.routing_groups().await.map_err(|error| {
-        AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", error)
-    })?;
+                "invalid_playground_source",
+                "choose either a Channel or a group",
+            ));
+        }
+        let id = channel
+            .to_str()
+            .map(str::trim)
+            .ok()
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                AppError::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_playground_channel",
+                    "invalid Channel id",
+                )
+            })?;
+        Some(id.to_owned())
+    } else {
+        None
+    };
     let plan_access = db
         .user_store
         .get_active_billing_plan_access(&user.id)
@@ -154,48 +174,25 @@ async fn authenticate_playground_session(
         Some((g, m)) => (Some(g), m),
         None => (None, Vec::new()),
     };
-    let permitted =
-        crate::users::resolve_user_permitted_groups(&user, &groups, plan_group_ids.as_deref());
+    let groups = db.user_store.routing_groups().await.map_err(|error| {
+        AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", error)
+    })?;
+    let permitted = resolve_user_permitted_groups(&user, &groups, plan_group_ids.as_deref());
+    let effective_groups = playground_groups(headers, permitted)?;
+    if effective_groups.is_empty() && pinned_channel_id.is_none() {
+        return Err(playground_group_forbidden(
+            "playground routing group is unavailable",
+        ));
+    }
 
-    let effective_groups = match selected_group.as_deref() {
-        None => {
-            let ids: Vec<String> = permitted.into_iter().map(|g| g.id).collect();
-            if ids.is_empty() {
-                return Err(playground_group_forbidden(
-                    "playground routing group is unavailable",
-                ));
-            }
-            ids
-        }
-        Some(PLAYGROUND_GROUP_LOWEST_PRICE) => {
-            let ids: Vec<String> = crate::users::sort_groups_lowest_price(&permitted)
-                .into_iter()
-                .map(|g| g.id)
-                .collect();
-            if ids.is_empty() {
-                return Err(playground_group_forbidden(
-                    "playground routing group is unavailable",
-                ));
-            }
-            ids
-        }
-        Some(selected) => {
-            if !permitted.iter().any(|group| group.id == selected) {
-                return Err(playground_group_forbidden(
-                    "playground routing group is not selectable",
-                ));
-            }
-            vec![selected.to_string()]
-        }
-    };
-
-    Ok(AuthResult {
+    Ok(Some(AuthResult {
         client_session_ids: Vec::new(),
         requested_model: None,
         tenant_id: user.id.clone(),
         user_id: Some(user.id),
         username: Some(user.username),
         internal_source: Some("playground"),
+        pinned_channel_id,
         api_key_id: None,
         api_key_name: None,
         max_multiplier: None,
@@ -214,5 +211,35 @@ async fn authenticate_playground_session(
         request_capture_retention: monoize_core::capture::RequestCaptureRetention::default(),
         responses_ws_mode: monoize_core::monoize_routing::ResponsesWsMode::Auto,
         passthrough_api_key: None,
-    })
+    }))
+}
+
+fn playground_groups(
+    headers: &HeaderMap,
+    permitted: Vec<crate::users::Group>,
+) -> AppResult<Vec<String>> {
+    let selected = headers
+        .get("x-monoize-playground-group")
+        .map(|value| value.to_str())
+        .transpose()
+        .map_err(|_| {
+            AppError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_playground_group",
+                "playground group header is not valid text",
+            )
+        })?
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let groups = match selected {
+        None => permitted,
+        Some(PLAYGROUND_GROUP_LOWEST_PRICE) => crate::users::sort_groups_lowest_price(&permitted),
+        Some(id) if permitted.iter().any(|group| group.id == id) => return Ok(vec![id.to_owned()]),
+        Some(_) => {
+            return Err(playground_group_forbidden(
+                "playground routing group is not selectable",
+            ));
+        }
+    };
+    Ok(groups.into_iter().map(|group| group.id).collect())
 }

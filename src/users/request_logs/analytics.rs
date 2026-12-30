@@ -9,6 +9,7 @@ impl UserStore {
         time_to: &str,
         today_start: &str,
         bucket_count: i64,
+        include_providers: bool,
     ) -> Result<DashboardAnalyticsRaw, String> {
         let is_sqlite = self.db.is_sqlite();
         let time_from_unix_ms = crate::timestamps::parse(time_from)
@@ -36,8 +37,8 @@ impl UserStore {
             )
             .await?;
 
-        let provider_buckets = self
-            .load_analytics_provider_buckets(
+        let provider_buckets = if include_providers {
+            self.load_analytics_provider_buckets(
                 &snapshot,
                 user_id,
                 time_from_unix_ms,
@@ -45,7 +46,10 @@ impl UserStore {
                 bucket_count,
                 range_ms,
             )
-            .await?;
+            .await?
+        } else {
+            Vec::new()
+        };
 
         let (total_cost_nano_usd, total_calls) = model_buckets.iter().try_fold(
             (0i128, 0i64),

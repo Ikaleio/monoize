@@ -17,6 +17,7 @@ pub struct AuthResult {
     pub api_key_id: Option<String>,
     pub api_key_name: Option<String>,
     pub internal_source: Option<&'static str>,
+    pub pinned_channel_id: Option<String>,
     pub max_multiplier: Option<Multiplier>,
     pub transforms: Vec<TransformRuleConfig>,
     pub media_policy: MediaPolicy,

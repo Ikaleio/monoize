@@ -86,10 +86,8 @@ fn apply_configured_model_redirects_to_model(
     auth: &mut crate::auth::AuthResult,
     kind: Option<crate::monoize_routing::redirects::RequestKind>,
 ) {
-    let target = redirect_target(model, &auth.model_redirects, kind).or_else(|| {
-        let runtime = &state.request_config().runtime;
-        redirect_target(model, &runtime.compiled_global_model_redirects, kind)
-    });
+    let target = redirect_target(model, &auth.model_redirects, kind)
+        .or_else(|| redirect_target(model, state.request_config().global_model_redirects(), kind));
     if let Some(target) = target.filter(|target| *target != model.as_str()) {
         auth.requested_model = Some(std::mem::replace(model, target.to_owned()));
     }
@@ -219,20 +217,15 @@ async fn visible_models(
     mut auth: crate::auth::AuthResult,
 ) -> AppResult<Arc<[VisibleModel]>> {
     auth.max_multiplier = resolve_max_multiplier_header(headers, &auth);
-    let catalog = state
-        .request_routes()
-        .await
-        .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "provider_store_error", e))?;
+    let catalog = request_catalog(state).await?;
     let group_ratios = state
         .request_config()
         .session
         .group_ratios()
         .await
         .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
-    let runtime = &state.request_config().runtime;
-    Ok(catalog
-        .models
-        .visible(auth, &runtime.compiled_global_model_redirects, group_ratios))
+    let redirects = state.request_config().global_model_redirects();
+    Ok(catalog.models.visible(auth, redirects, group_ratios))
 }
 
 /// The ingress layer can reject a request before its own handler runs.
@@ -299,8 +292,7 @@ pub struct TriedProvider {
     provider_name: String,
     channel_name: String,
     /// SAN-5: unmasked, truncated internal detail persisted to
-    /// `tried_providers_json` (RL17). Admins read it verbatim; non-admin
-    /// dashboard reads mask it at read time (SAN-14).
+    /// `tried_providers_json` (RL17), visible only to admins.
     error: String,
     /// SAN-5: client-facing text used by the exhausted downstream error.
     /// Never persisted.

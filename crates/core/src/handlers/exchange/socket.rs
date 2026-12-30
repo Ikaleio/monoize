@@ -91,10 +91,10 @@ impl Call {
         body: Value,
         headers: &[(String, String)],
     ) -> Result<Socket, Failure> {
-        if attempt.websocket_supported == Some(false) {
+        if attempt.websocket_supported == Some(false) || self.auth.pinned_channel_id.is_some() {
             return Ok(Socket::Unused(body));
         }
-        let target = upstream_ws_target(&self.state, attempt, &arrival.model, headers, None);
+        let target = upstream_ws_target(&self.state, attempt, &arrival.model, headers, None, false);
         let Some(mut stream) = self.state.urp_pool.open(target, &body).await else {
             return Ok(Socket::Unused(body));
         };
@@ -186,8 +186,16 @@ impl Call {
         if let Some(tap) = &arrival.tap {
             turn.state.record_for(tap.clone());
         }
+        let pinned = self.auth.pinned_channel_id.is_some();
         let identity = self.sockets.transport;
-        let target = upstream_ws_target(&self.state, attempt, &arrival.model, headers, identity);
+        let target = upstream_ws_target(
+            &self.state,
+            attempt,
+            &arrival.model,
+            headers,
+            identity,
+            pinned,
+        );
         let opened =
             sockets::open_turn_source(&turn, target, body, history, &self.auth, spool_bytes);
         let opened = Box::pin(opened).await;
@@ -196,7 +204,9 @@ impl Call {
         }
         match opened {
             Ok(source) => {
-                remember_websocket_supported(&self.state, attempt, true).await;
+                if !pinned {
+                    remember_websocket_supported(&self.state, attempt, true).await;
+                }
                 turn.state
                     .set_upstream_kind(sockets::UPSTREAM_KIND_WEBSOCKET);
                 arrival.turn = Some(turn.state.clone());
@@ -211,7 +221,7 @@ impl Call {
                     error.message
                 );
                 // One failure must not turn sockets off for every HTTP client of the channel.
-                if self.turn.is_some() {
+                if !pinned && self.turn.is_some() {
                     remember_websocket_supported(&self.state, attempt, false).await;
                 }
                 self.without_socket(attempt, arrival, body)
@@ -333,6 +343,7 @@ fn upstream_ws_target(
     upstream_model: &str,
     extra_headers: &[(String, String)],
     identity: Option<Digest>,
+    pinned: bool,
 ) -> UpstreamWsTarget {
     let mut options = attempt.responses;
     let (static_headers, has_dynamic) =
@@ -350,13 +361,19 @@ fn upstream_ws_target(
             .filter(|(name, value)| !value.is_empty() || !upstream::has_transport_default(name))
             .cloned(),
     );
-    // A socket that opened with the static headers alone cannot carry this handshake.
-    if has_dynamic {
+    // A socket that opened with the static headers alone cannot carry this handshake,
+    // and a pinned channel must never leave idle sockets or warm workers in the shared pool.
+    if has_dynamic || pinned {
         options.min_warm_connections = 0;
     }
+    let pool = if pinned {
+        Arc::new(sockets::WsPool::default())
+    } else {
+        state.responses_pool.clone()
+    };
     let node_proxy = state.http_clients.global_proxy_url();
     UpstreamWsTarget {
-        pool: state.responses_pool.clone(),
+        pool,
         options,
         identity,
         policy: continuation_policy(attempt),

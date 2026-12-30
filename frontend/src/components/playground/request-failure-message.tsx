@@ -14,9 +14,17 @@ export function RequestFailureMessage({
   const message = failure.message || t("playground.errorNoDetail");
 
   return (
-    <span className={cn("min-w-0 break-words text-sm text-error-foreground", className)}>
+    <span
+      className={cn(
+        "min-w-0 break-words text-sm text-error-foreground",
+        className,
+      )}
+    >
       {failure.status !== null
-        ? t("playground.requestFailedStatus", { status: failure.status, message })
+        ? t("playground.requestFailedStatus", {
+            status: failure.status,
+            message,
+          })
         : t("playground.requestFailed", { message })}
       {failure.requestId && (
         <Link

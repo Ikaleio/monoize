@@ -1,171 +1,193 @@
-/**
- * Raw-reasoning SSE adapter for the Monoize Responses stream (PG-CHAT7/PG-CHAT8).
- *
- * `@ai-sdk/openai@4` parses the reasoning-summary event family but drops the
- * official raw-reasoning events `response.reasoning_text.delta` / `.done` that
- * Monoize emits for `Reasoning.content` (open-source CoT models). This adapter
- * rewrites only those two event types into summary-family events whose
- * `summary_index` is offset by a large base, so raw reasoning surfaces as
- * distinct reasoning UI parts while every other frame passes through
- * byte-identical.
- */
-
-/**
- * Summary indexes at or above this base mark rewritten raw-reasoning parts.
- * Real OpenAI summaries use small indexes (single digits), so no collision.
- */
-export const RAW_REASONING_SUMMARY_INDEX_BASE = 1000;
+import type { UIMessageChunk } from "ai";
+import { readEventBlocks, type EventBlock } from "@/lib/event-stream";
+import { playgroundMessageId, type AnswerMetadata } from "./message-operations";
 
 export type ReasoningPartKind = "content" | "summary";
-
-/**
- * Classifies a reasoning UI part by its AI SDK id (`<item_id>:<summary_index>`).
- * Parts rewritten by this adapter carry `summary_index >= 1000` and classify as
- * raw reasoning `content`; everything else (including missing ids) is `summary`.
- */
-export function reasoningPartKind(partId: string | undefined): ReasoningPartKind {
-  if (!partId) return "summary";
-  const separator = partId.lastIndexOf(":");
-  if (separator < 0) return "summary";
-  const index = Number(partId.slice(separator + 1));
-  return Number.isInteger(index) && index >= RAW_REASONING_SUMMARY_INDEX_BASE
-    ? "content"
-    : "summary";
+export function reasoningPartKind(id?: string): ReasoningPartKind {
+  return id?.startsWith("content:") ? "content" : "summary";
 }
 
-interface RawReasoningEvent {
+interface ResponseEvent {
   type: string;
-  item_id?: unknown;
-  output_index?: unknown;
-  content_index?: unknown;
-  delta?: unknown;
-  [key: string]: unknown;
+  delta?: string;
+  item_id?: string;
+  output_index?: number;
+  partial_image_b64?: string;
+  output_format?: string;
+  item?: { type: string; id?: string; result?: string; output_format?: string };
+  response?: {
+    error?: { message?: string; code?: string } | string;
+    incomplete_details?: { reason?: string };
+  };
+  error?: { message?: string; code?: string } | string;
+  message?: string;
+  code?: string;
 }
 
-function parseFrameData(frame: string): RawReasoningEvent | null {
-  // Monoize emits exactly one single-line `data:` field per frame
-  // (long payloads are split into multiple frames, never multi-line data).
-  const dataLine = frame
-    .split("\n")
-    .find((line) => line.startsWith("data:"));
-  if (!dataLine) return null;
-  try {
-    const parsed: unknown = JSON.parse(dataLine.slice(5).trim());
-    if (
-      parsed &&
-      typeof parsed === "object" &&
-      !Array.isArray(parsed) &&
-      typeof (parsed as { type?: unknown }).type === "string"
-    ) {
-      return parsed as RawReasoningEvent;
+function imagePart(result: string, id: string, format?: string) {
+  const mediaType = result.startsWith("data:image/")
+    ? result.slice(5).split(";", 1)[0]
+    : result.startsWith("/9j/")
+      ? "image/jpeg"
+      : result.startsWith("UklGR")
+        ? "image/webp"
+        : `image/${format || "png"}`;
+  return {
+    type: "file" as const,
+    mediaType,
+    url: result.startsWith("data:")
+      ? result
+      : `data:${mediaType};base64,${result}`,
+    providerMetadata: { openai: { itemId: id } },
+  };
+}
+
+class ResponseParts {
+  private current?: { type: "text" | "reasoning"; id: string; kind: string };
+  private readonly drawings = new Map<number, string>();
+  private sequence = 0;
+  private readonly emit: (chunk: UIMessageChunk) => void;
+  finished = false;
+
+  constructor(emit: (chunk: UIMessageChunk) => void) {
+    this.emit = emit;
+  }
+
+  endPart() {
+    if (!this.current) return;
+    const { type, id } = this.current;
+    this.emit({ type: `${type}-end`, id });
+    this.current = undefined;
+  }
+
+  clearDrawings() {
+    for (const id of this.drawings.values()) {
+      this.emit({ type: "data-drawing", id, data: null });
     }
-  } catch {
-    /* non-JSON data (e.g. [DONE]) passes through */
-  }
-  return null;
-}
-
-function serializeFrame(data: Record<string, unknown>): string {
-  return `event: ${String(data.type)}\ndata: ${JSON.stringify(data)}\n\n`;
-}
-
-/**
- * Rewrites one SSE frame per PG-CHAT7. Returns the replacement text (possibly
- * with an injected `response.reasoning_summary_part.added` frame), or `null`
- * when the frame must pass through unchanged. `startedParts` tracks
- * (`item_id`, `content_index`) pairs that already received their synthetic
- * part-added frame.
- */
-export function rewriteRawReasoningFrame(
-  frame: string,
-  startedParts: Set<string>,
-): string | null {
-  const data = parseFrameData(frame);
-  if (
-    !data ||
-    (data.type !== "response.reasoning_text.delta" &&
-      data.type !== "response.reasoning_text.done")
-  ) {
-    return null;
+    this.drawings.clear();
   }
 
-  const contentIndex =
-    typeof data.content_index === "number" ? data.content_index : 0;
-  const summaryIndex = RAW_REASONING_SUMMARY_INDEX_BASE + contentIndex;
-  const partKey = `${String(data.item_id)}#${contentIndex}`;
-
-  let output = "";
-  if (!startedParts.has(partKey)) {
-    startedParts.add(partKey);
-    output += serializeFrame({
-      type: "response.reasoning_summary_part.added",
-      item_id: data.item_id,
-      output_index: data.output_index,
-      summary_index: summaryIndex,
-    });
+  private delta(kind: "text" | ReasoningPartKind, delta?: string) {
+    if (!delta) return;
+    const type = kind === "text" ? "text" : "reasoning";
+    // Some upstreams continue the very same text item after a generated picture.
+    if (this.current?.kind !== kind) {
+      this.endPart();
+      const id = `${kind}:${this.sequence++}`;
+      this.current = { type, id, kind };
+      this.emit({ type: `${type}-start`, id });
+    }
+    this.emit({ type: `${type}-delta`, id: this.current.id, delta });
   }
 
-  const rest: Record<string, unknown> = { ...data };
-  delete rest.content_index;
-  output += serializeFrame({
-    ...rest,
-    type:
-      data.type === "response.reasoning_text.delta"
-        ? "response.reasoning_summary_text.delta"
-        : "response.reasoning_summary_part.done",
-    summary_index: summaryIndex,
-  });
-  return output;
+  private draw(event: ResponseEvent) {
+    this.endPart();
+    const index = event.output_index ?? 0;
+    const id =
+      this.drawings.get(index) ??
+      event.item?.id ??
+      event.item_id ??
+      `ig_${playgroundMessageId()}`;
+    this.drawings.set(index, id);
+    if (event.type === "response.output_item.done") {
+      const result = event.item?.result;
+      if (!result) throw new Error();
+      this.emit({ type: "data-drawing", id, data: null });
+      this.drawings.delete(index);
+      this.emit(imagePart(result, id, event.item?.output_format));
+    } else {
+      const data = event.partial_image_b64
+        ? imagePart(event.partial_image_b64, id, event.output_format).url
+        : "";
+      this.emit({ type: "data-drawing", id, data });
+    }
+  }
+
+  read = ({ data }: EventBlock): void | false => {
+    if (!data || data === "[DONE]") return;
+    const event: ResponseEvent = JSON.parse(data);
+    switch (event.type) {
+      case "response.output_text.delta":
+      case "response.refusal.delta":
+        return this.delta("text", event.delta);
+      case "response.reasoning_summary_text.delta":
+        return this.delta("summary", event.delta);
+      case "response.reasoning_text.delta":
+        return this.delta("content", event.delta);
+      case "response.output_item.added":
+      case "response.output_item.done":
+        if (event.item?.type === "image_generation_call") this.draw(event);
+        return;
+      case "response.image_generation_call.partial_image":
+        return this.draw(event);
+      case "response.failed":
+      case "error": {
+        const failure = event.response?.error ?? event.error ?? event;
+        const message =
+          typeof failure === "string"
+            ? failure
+            : failure.message || failure.code;
+        throw new Error(message);
+      }
+      case "response.incomplete":
+        throw new Error(event.response?.incomplete_details?.reason);
+      case "response.completed":
+        this.endPart();
+        this.clearDrawings();
+        this.finished = true;
+        return false;
+    }
+  };
 }
 
-/**
- * Splits decoded SSE text into blank-line-delimited frames, applies the
- * raw-reasoning rewrite to each complete frame, and forwards everything else
- * unchanged. Trailing bytes without a terminator flush unmodified on close.
- */
-export function createRawReasoningRewriteTransform(): TransformStream<string, string> {
-  let buffer = "";
-  const startedParts = new Set<string>();
-
-  const processFrame = (frame: string): string =>
-    rewriteRawReasoningFrame(frame, startedParts) ?? `${frame}\n\n`;
-
-  return new TransformStream<string, string>({
-    transform(chunk, controller) {
-      buffer += chunk;
-      let boundary = buffer.indexOf("\n\n");
-      while (boundary >= 0) {
-        const frame = buffer.slice(0, boundary);
-        buffer = buffer.slice(boundary + 2);
-        controller.enqueue(processFrame(frame));
-        boundary = buffer.indexOf("\n\n");
+export function responseStream(
+  body: ReadableStream<Uint8Array>,
+  metadata: AnswerMetadata,
+  signal: AbortSignal | undefined,
+  failure: (message: string) => void,
+) {
+  const reader = body.getReader();
+  let closed = false;
+  return new ReadableStream<UIMessageChunk>({
+    async start(controller) {
+      const emit = (chunk: UIMessageChunk) => {
+        if (!closed) controller.enqueue(chunk);
+      };
+      const onAbort = () => {
+        void reader.cancel().catch(() => {});
+      };
+      if (signal?.aborted) onAbort();
+      else signal?.addEventListener("abort", onAbort, { once: true });
+      const parts = new ResponseParts(emit);
+      emit({ type: "start" });
+      try {
+        await readEventBlocks(reader, parts.read);
+        if (!parts.finished) throw new Error();
+        emit({ type: "finish", messageMetadata: metadata });
+      } catch (error) {
+        parts.endPart();
+        parts.clearDrawings();
+        if (signal?.aborted || closed) {
+          emit({ type: "abort" });
+        } else {
+          const message =
+            error instanceof Error && !(error instanceof SyntaxError)
+              ? error.message
+              : "";
+          failure(message);
+          emit({ type: "error", errorText: message });
+        }
+      } finally {
+        signal?.removeEventListener("abort", onAbort);
+        if (!closed) {
+          closed = true;
+          controller.close();
+        }
       }
     },
-    flush(controller) {
-      if (buffer.length > 0) controller.enqueue(buffer);
+    cancel() {
+      closed = true;
+      return reader.cancel().catch(() => {});
     },
   });
-}
-
-/**
- * Wraps `fetch` so `text/event-stream` response bodies flow through the
- * raw-reasoning rewrite; all other responses are returned untouched.
- */
-export function withRawReasoningRewrite(baseFetch: typeof fetch): typeof fetch {
-  return async (input, init) => {
-    const response = await baseFetch(input, init);
-    const contentType = response.headers.get("content-type") ?? "";
-    if (!contentType.includes("text/event-stream") || !response.body) {
-      return response;
-    }
-    const body = response.body
-      .pipeThrough(new TextDecoderStream())
-      .pipeThrough(createRawReasoningRewriteTransform())
-      .pipeThrough(new TextEncoderStream());
-    return new Response(body, {
-      status: response.status,
-      statusText: response.statusText,
-      headers: response.headers,
-    });
-  };
 }

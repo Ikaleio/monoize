@@ -85,8 +85,23 @@ pub(crate) struct RequestConfig {
     // Delay DB-backed lookups until after admission. Image preflight and
     // dispatch must share the same catalogs even when the store invalidates.
     routing: OnceCell<Arc<crate::monoize_routing::RoutingCatalog>>,
+    pinned: AtomicBool,
     pub capabilities: OnceCell<Arc<crate::urp::capabilities::CapabilityCatalog>>,
     pub session: Arc<dyn Session>,
+}
+
+impl RequestConfig {
+    /// Global model redirects are fleet-wide routing rewrites; ignore them on a
+    /// pinned channel so they cannot hide or redirect away from the channel under test.
+    pub(crate) fn global_model_redirects(
+        &self,
+    ) -> &[crate::monoize_routing::redirects::CompiledModelRedirectRule] {
+        if self.pinned.load(Ordering::Relaxed) {
+            &[]
+        } else {
+            &self.runtime.compiled_global_model_redirects
+        }
+    }
 }
 
 impl Gateway {
@@ -190,6 +205,7 @@ impl Gateway {
             affinity_generation: self.affinity_generation.load(Ordering::Acquire),
             custom_transforms: self.host.scripts(),
             routing: OnceCell::new(),
+            pinned: AtomicBool::new(false),
             capabilities: OnceCell::new(),
             session: self.host.clone().session(),
         }));
@@ -201,6 +217,50 @@ impl Gateway {
         self.request_config
             .as_ref()
             .expect("forwarding requires a request or turn snapshot")
+    }
+
+    pub(crate) async fn pin_channel(
+        &self,
+        id: &str,
+        groups: &mut Option<Vec<String>>,
+    ) -> AppResult<()> {
+        let unsupported = || {
+            AppError::new(
+                axum::http::StatusCode::BAD_REQUEST,
+                "playground_channel_unsupported",
+                "this request cannot pin a Channel",
+            )
+        };
+        let config = self.request_config.as_ref().ok_or_else(unsupported)?;
+        let catalog = self
+            .routes
+            .pinned_catalog(id)
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, "could not load pinned routing catalog");
+                AppError::new(
+                    axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                    "provider_store_error",
+                    "model routing is unavailable",
+                )
+            })?
+            .ok_or_else(|| {
+                AppError::new(
+                    axum::http::StatusCode::NOT_FOUND,
+                    "channel_not_found",
+                    "Channel not found",
+                )
+            })?;
+        // Keep Auto's group order for billing, except when this route has no billing group.
+        if !catalog.has_eligible_provider(groups) {
+            *groups = None;
+        }
+        config
+            .routing
+            .set(Arc::new(catalog))
+            .map_err(|_| unsupported())?;
+        config.pinned.store(true, Ordering::Relaxed);
+        Ok(())
     }
 
     pub(crate) async fn request_routes(

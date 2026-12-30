@@ -74,7 +74,7 @@ pub(super) async fn apply_channel_affinity(
     auth: &crate::auth::AuthResult,
     mut attempts: Vec<MonoizeAttempt>,
 ) -> AppResult<Vec<MonoizeAttempt>> {
-    if attempts.is_empty() {
+    if auth.pinned_channel_id.is_some() || attempts.is_empty() {
         return Ok(attempts);
     }
     let Some(((key, key_hash), opening)) = affinity_keys_for_request(urp, auth) else {
@@ -195,6 +195,9 @@ pub(in crate::handlers) async fn refresh_channel_affinity(
     state: &Gateway,
     attempt: &MonoizeAttempt,
 ) {
+    if attempt.affinity_key.is_none() {
+        return;
+    }
     let mut guard = state.lock_affinity();
     if !attempt.affinity_current(state) {
         return;

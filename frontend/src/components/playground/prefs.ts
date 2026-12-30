@@ -1,89 +1,117 @@
-import { useCallback, useState } from "react";
 import { normalizePlaygroundImageQuality } from "./image-quality";
 
-/** Preference keys persisted in localStorage (playground.spec.md PG-STATE2). */
-export const PLAYGROUND_PREF_KEYS = {
-  group: "playground_group",
-  chatModel: "playground_chat_model",
-  imageModel: "playground_image_model",
+export type ModelKind = "chat" | "mixed" | "image";
+export interface ModelTarget {
+  id: string;
+  kind: ModelKind;
+  image_input: boolean | null;
+}
+
+export const emptyModel: ModelTarget = {
+  id: "",
+  kind: "chat",
+  image_input: null,
+};
+
+const keys = {
+  owner: "playground_user",
+  source: "playground_source",
+  model: "playground_model",
   imageSize: "playground_image_size",
   imageQuality: "playground_image_quality",
-  apiKeyId: "playground_api_key_id",
+  imageHistory: "playground_image_history",
   temperature: "playground_temperature",
   maxTokens: "playground_max_tokens",
   systemPrompt: "playground_system_prompt",
-} as const;
+};
 
-/** Legacy keys removed on mount (PG-STATE3) so no pasted secret survives. */
-export const PLAYGROUND_LEGACY_KEYS = [
+const legacy = [
   "playground_api_key",
-  "playground_model",
+  "playground_group",
+  "playground_api_key_id",
+  "playground_chat_model",
+  "playground_image_model",
 ];
+export type PreferenceName = Exclude<keyof typeof keys, "model" | "owner">;
+export type PlaygroundPrefs = Record<PreferenceName, string> & {
+  model: ModelTarget;
+};
 
-export interface PlaygroundPrefs {
-  group: string;
-  chatModel: string;
-  imageModel: string;
-  imageSize: string;
-  imageQuality: string;
-  apiKeyId: string;
-  temperature: string;
-  maxTokens: string;
-  systemPrompt: string;
-}
-
-type PrefName = keyof PlaygroundPrefs;
-
-function readPref(name: PrefName): string {
+function readPref(name: keyof typeof keys) {
   try {
-    return localStorage.getItem(PLAYGROUND_PREF_KEYS[name]) ?? "";
+    return localStorage.getItem(keys[name]) ?? "";
   } catch {
     return "";
   }
 }
 
-function writePref(name: PrefName, value: string) {
-  try {
-    if (value) {
-      localStorage.setItem(PLAYGROUND_PREF_KEYS[name], value);
-    } else {
-      localStorage.removeItem(PLAYGROUND_PREF_KEYS[name]);
+function readModel(): ModelTarget {
+  const raw = readPref("model");
+  if (raw) {
+    try {
+      const model = JSON.parse(raw);
+      if (
+        typeof model?.id === "string" &&
+        ["chat", "mixed", "image"].includes(model.kind)
+      )
+        return model;
+    } catch {
+      // Before separate chat and image preferences this key held a bare name.
     }
+    writePref("model", "");
+  }
+  return emptyModel;
+}
+
+export function writePref(name: keyof typeof keys, value: string) {
+  if (name === "source" && value.startsWith("channel:")) return;
+  try {
+    if (value) localStorage.setItem(keys[name], value);
+    else localStorage.removeItem(keys[name]);
   } catch {
-    /* storage unavailable – prefs stay in memory */
+    // Storage is optional. The session still owns the active values.
   }
 }
 
-export function purgeLegacyPlaygroundKeys() {
+function purge(names: string[]) {
   try {
-    for (const key of PLAYGROUND_LEGACY_KEYS) {
-      localStorage.removeItem(key);
-    }
+    for (const key of names) localStorage.removeItem(key);
   } catch {
-    /* ignore */
+    // Storage may be unavailable.
   }
 }
 
-export function usePlaygroundPrefs(): [
-  PlaygroundPrefs,
-  (name: PrefName, value: string) => void,
-] {
-  const [prefs, setPrefs] = useState<PlaygroundPrefs>(() => ({
-    group: readPref("group"),
-    chatModel: readPref("chatModel"),
-    imageModel: readPref("imageModel"),
+export function syncPlaygroundPrefsOwner(userId: string) {
+  try {
+    if (localStorage.getItem(keys.owner) !== userId) {
+      purge([...Object.values(keys), ...legacy]);
+      localStorage.setItem(keys.owner, userId);
+    }
+  } catch {
+    // Storage may be unavailable.
+  }
+}
+
+export function clearPlaygroundPrefs(userId?: string) {
+  try {
+    if (userId && localStorage.getItem(keys.owner) !== userId) return;
+  } catch {
+    return;
+  }
+  purge(Object.values(keys));
+}
+
+export function loadPlaygroundPrefs(): PlaygroundPrefs {
+  purge(legacy);
+  const source = readPref("source");
+  return {
+    source: !source || source.startsWith("channel:") ? "auto" : source,
+    model: readModel(),
     imageSize: readPref("imageSize"),
     imageQuality: normalizePlaygroundImageQuality(readPref("imageQuality")),
-    apiKeyId: readPref("apiKeyId"),
+    imageHistory: readPref("imageHistory") || "on",
     temperature: readPref("temperature"),
     maxTokens: readPref("maxTokens"),
     systemPrompt: readPref("systemPrompt"),
-  }));
-
-  const setPref = useCallback((name: PrefName, value: string) => {
-    writePref(name, value);
-    setPrefs((prev) => (prev[name] === value ? prev : { ...prev, [name]: value }));
-  }, []);
-
-  return [prefs, setPref];
+  };
 }

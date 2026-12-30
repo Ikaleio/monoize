@@ -103,6 +103,7 @@ impl KeyConfig {
             user_id: None,
             username: None,
             internal_source: None,
+            pinned_channel_id: None,
             client_session_ids: Vec::new(),
             requested_model: None,
             max_multiplier: None,

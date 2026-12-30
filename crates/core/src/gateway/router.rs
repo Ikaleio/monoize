@@ -45,10 +45,21 @@ async fn canonical_request_id_middleware(
         .unwrap_or_else(|| path.trim_start_matches('/'));
     let gateway_request = request.method() == axum::http::Method::POST
         && (path.starts_with("v1/") || path.starts_with("v1beta/"));
+    let playground = gateway_request
+        && request
+            .headers()
+            .get("x-monoize-internal-source")
+            .is_some_and(|value| value == "playground");
     request
         .extensions_mut()
         .insert(RequestId::new(canonical.clone()));
     let mut response = next.run(request).await;
+    if playground {
+        // The upstream can send its own x-request-id; the Playground looks up the local log.
+        response
+            .headers_mut()
+            .insert("x-request-id", canonical.clone());
+    }
     if gateway_request {
         response
             .headers_mut()

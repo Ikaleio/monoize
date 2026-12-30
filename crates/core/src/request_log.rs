@@ -148,33 +148,20 @@ pub struct RequestLogRow {
 }
 
 impl RequestLogRow {
-    /// SAN-14 (`spec/upstream-error-sanitization.spec.md`): replace the
-    /// admin-tier error detail with its `MASK`ed form before serializing this
-    /// row for a non-admin dashboard viewer. Operates on the in-memory copy
-    /// only; the stored row is never modified.
-    pub fn mask_error_detail_for_non_admin(&mut self) {
-        if let Some(message) = self.error.message.as_deref() {
-            self.error.message = Some(crate::error_sanitize::mask_sensitive_text(message));
-        }
-        let Some(Value::Array(items)) = self.tried_providers.as_mut() else {
-            return;
-        };
-        for item in items {
-            let Some(obj) = item.as_object_mut() else {
-                continue;
-            };
-            if let Some(error_text) = obj.get("error").and_then(Value::as_str) {
-                let masked = crate::error_sanitize::mask_sensitive_text(error_text);
-                obj.insert("error".to_string(), Value::String(masked));
-            }
-        }
-    }
-    /// RL-API15: removes upstream details that only admins read: the actual
-    /// upstream response model, how the input was sent and how the text came.
-    pub fn hide_admin_details(&mut self) {
+    /// The dashboard always receives the same row shape. Route identities and
+    /// the retry trace are private even when text masking is switched off.
+    pub fn hide_admin_details(&mut self, mask_errors: bool) {
+        self.provider.id = None;
+        self.provider.name = None;
+        self.channel = RequestLogChannel::default();
+        self.affinity.target = None;
+        self.tried_providers = None;
         self.upstream_response_model = None;
         self.upstream_dispatch = None;
         self.arrived_at_once = false;
+        if mask_errors && let Some(message) = self.error.message.as_deref() {
+            self.error.message = Some(crate::error_sanitize::mask_sensitive_text(message));
+        }
     }
 }
 

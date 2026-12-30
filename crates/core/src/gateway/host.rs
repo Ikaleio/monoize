@@ -17,6 +17,11 @@ pub trait Routes: Send + Sync {
     async fn catalog(&self) -> Result<Arc<RoutingCatalog>, String>;
     async fn providers(&self) -> Result<Vec<MonoizeProvider>, String>;
 
+    /// Only hosts with an administrative Playground expose disabled routes.
+    async fn pinned_catalog(&self, _id: &str) -> Result<Option<RoutingCatalog>, String> {
+        Ok(None)
+    }
+
     /// A read-only source keeps learned capabilities in the gateway's overlay.
     async fn remember_websocket(
         &self,

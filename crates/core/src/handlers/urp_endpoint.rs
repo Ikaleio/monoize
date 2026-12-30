@@ -45,7 +45,7 @@ pub(crate) async fn http(State(state): State<Gateway>, request: Request) -> Resp
 async fn respond(state: Gateway, request: Request) -> AppResult<Response> {
     let headers = request.headers().clone();
     let state = state.with_client_wire(ProviderType::Urp, request.uri(), &headers);
-    let auth = auth_tenant(&headers, &state.clone().for_request().await).await?;
+    let auth = auth_tenant(&headers, &state).await?;
     let payload::JsonBody(body) = payload::JsonBody::from_request(request, &state).await?;
     let request_id = extract_request_id(&headers);
     let (caller, incoming) = accept(state, auth, headers, request_id, body).await?;
@@ -96,7 +96,7 @@ pub(crate) async fn upgrade(
         ));
     };
     let state = state.with_client_wire(ProviderType::Urp, &uri, &headers);
-    let auth = auth_tenant(&headers, &state.clone().for_request().await).await?;
+    let auth = auth_tenant(&headers, &state).await?;
     let client = Client {
         identity: principal(&auth),
         state,
@@ -393,7 +393,7 @@ async fn open(client: Client, body: Vec<u8>) -> AppResult<(ForwardedHeaders, run
     let body = serde_json::from_slice(&body).map_err(|error| {
         AppError::new(StatusCode::BAD_REQUEST, "invalid_json", error.to_string())
     })?;
-    let auth = auth_tenant(&headers, &state.clone().for_request().await).await?;
+    let auth = auth_tenant(&headers, &state).await?;
     if principal(&auth) != identity {
         return Err(AppError::new(
             StatusCode::UNAUTHORIZED,

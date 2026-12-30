@@ -1,6 +1,6 @@
 import { useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { ReasoningUIPart, UIMessage } from "ai";
+import type { FileUIPart, ReasoningUIPart, UIMessage } from "ai";
 import {
   Brush,
   Check,
@@ -23,10 +23,15 @@ import {
   type ReasoningPartKind,
 } from "@/components/playground/responses-sse";
 import { cn } from "@/lib/utils";
+import { AnswerDetails } from "./answer-details";
+import { isPicture } from "./message-operations";
 
 function messageText(message: UIMessage): string {
   return message.parts
-    .filter((part): part is Extract<typeof part, { type: "text" }> => part.type === "text")
+    .filter(
+      (part): part is Extract<typeof part, { type: "text" }> =>
+        part.type === "text",
+    )
     .map((part) => part.text)
     .join("\n\n");
 }
@@ -62,46 +67,38 @@ function ActionButton({
   );
 }
 
-function MessageImage({
-  url,
-  alt,
+function ImageActions({
+  part,
   onEditImage,
-  messageActions,
+  canEdit,
 }: {
-  url: string;
-  alt: string;
-  onEditImage: (url: string) => void;
-  messageActions?: React.ReactNode;
+  part: FileUIPart;
+  onEditImage: (image: FileUIPart) => void;
+  canEdit: boolean;
 }) {
   const { t } = useTranslation();
 
   const download = () => {
     const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = "playground-image.png";
+    anchor.href = part.url;
+    anchor.download = `playground-image.${part.mediaType.split("/")[1] || "png"}`;
     anchor.click();
   };
 
   return (
-    <div className="group/image relative w-fit max-w-full">
-      <img
-        src={url}
-        alt={alt}
-        className="max-h-96 max-w-full rounded-xl border object-contain"
-      />
-      <div className="mt-1 flex w-max max-w-full flex-nowrap items-center gap-0.5">
-        <ActionButton label={t("playground.download")} onClick={download}>
-          <Download className="h-3.5 w-3.5" />
-        </ActionButton>
+    <>
+      <ActionButton label={t("playground.download")} onClick={download}>
+        <Download className="h-3.5 w-3.5" />
+      </ActionButton>
+      {canEdit && (
         <ActionButton
           label={t("playground.editImage")}
-          onClick={() => onEditImage(url)}
+          onClick={() => onEditImage(part)}
         >
           <Brush className="h-3.5 w-3.5" />
         </ActionButton>
-        {messageActions}
-      </div>
-    </div>
+      )}
+    </>
   );
 }
 
@@ -179,7 +176,9 @@ function ReasoningBlock({
             initial={{ height: 0, opacity: 0 }}
             animate={{ height: "auto", opacity: 1 }}
             exit={{ height: 0, opacity: 0 }}
-            transition={shouldReduceMotion ? { duration: 0 } : transitions.normal}
+            transition={
+              shouldReduceMotion ? { duration: 0 } : transitions.normal
+            }
             className="overflow-hidden"
           >
             <p className="whitespace-pre-wrap px-3 pb-3 text-xs leading-relaxed text-muted-foreground">
@@ -202,50 +201,25 @@ export interface ChatMessageProps {
   onEditAssistant: (messageId: string, text: string) => void;
   onDelete: (messageId: string) => void;
   onRegenerate: (messageId: string) => void;
-  onEditImage: (url: string) => void;
+  onEditImage: (image: FileUIPart) => void;
 }
 
-export function ChatMessage({
+function MessageEditor({
   message,
-  isStreaming,
-  busy,
   onEditUser,
   onEditAssistant,
-  onDelete,
-  onRegenerate,
-  onEditImage,
-}: ChatMessageProps) {
+  onClose,
+}: Pick<ChatMessageProps, "message" | "onEditUser" | "onEditAssistant"> & {
+  onClose: () => void;
+}) {
   const { t } = useTranslation();
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState("");
-  const { copied, copy: copyToClipboard } = useCopyToClipboard();
-
+  const [draft, setDraft] = useState(() => messageText(message));
   const isUser = message.role === "user";
-  const text = useMemo(() => messageText(message), [message]);
-  const imageParts = message.parts.filter(
-    (part): part is Extract<typeof part, { type: "file" }> =>
-      part.type === "file" && part.mediaType.startsWith("image"),
-  );
-  const fileParts = message.parts.filter(
-    (part): part is Extract<typeof part, { type: "file" }> =>
-      part.type === "file" && !part.mediaType.startsWith("image"),
-  );
-  const reasoningSections = useMemo(
-    () => collectReasoningSections(message),
-    [message],
-  );
-
-  const copy = () => void copyToClipboard(text);
-
-  const startEdit = () => {
-    setDraft(text);
-    setEditing(true);
-  };
 
   const confirmEdit = () => {
     const trimmed = draft.trim();
     if (!trimmed) return;
-    setEditing(false);
+    onClose();
     if (isUser) {
       onEditUser(message.id, trimmed);
     } else {
@@ -253,43 +227,72 @@ export function ChatMessage({
     }
   };
 
-  if (editing) {
-    return (
-      <motion.div
-        initial={{ opacity: 0.6, scale: 0.99 }}
-        animate={{ opacity: 1, scale: 1 }}
-        transition={transitions.fast}
-        className={cn("w-full", isUser && "flex justify-end")}
-      >
-        <div className={cn("w-full space-y-2", isUser && "max-w-[85%]")}>
-          <Textarea
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            autoFocus
-            className="min-h-[80px] resize-y text-sm"
-          />
-          <div className="flex items-center justify-end gap-2">
-            <Button variant="ghost" size="sm" onClick={() => setEditing(false)}>
-              {t("common.cancel")}
-            </Button>
-            <Button size="sm" onClick={confirmEdit} disabled={!draft.trim()}>
-              {isUser ? t("playground.saveAndSend") : t("common.save")}
-            </Button>
-          </div>
+  return (
+    <motion.div
+      initial={{ opacity: 0.6 }}
+      animate={{ opacity: 1 }}
+      transition={transitions.fast}
+      className={cn("w-full", isUser && "flex justify-end")}
+    >
+      <div className={cn("w-full space-y-2", isUser && "max-w-[85%]")}>
+        <Textarea
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          autoFocus
+          className="min-h-[80px] resize-y text-sm"
+        />
+        <div className="flex items-center justify-end gap-2">
+          <Button variant="ghost" size="sm" onClick={onClose}>
+            {t("common.cancel")}
+          </Button>
+          <Button size="sm" onClick={confirmEdit} disabled={!draft.trim()}>
+            {isUser ? t("playground.saveAndSend") : t("common.save")}
+          </Button>
         </div>
-      </motion.div>
-    );
-  }
+      </div>
+    </motion.div>
+  );
+}
 
-  const actions = (
+function MessageActions({
+  message,
+  busy,
+  onDelete,
+  onRegenerate,
+  onEdit,
+  text,
+  image,
+  onEditImage,
+}: Pick<
+  ChatMessageProps,
+  "message" | "busy" | "onDelete" | "onRegenerate" | "onEditImage"
+> & {
+  onEdit: () => void;
+  text: string;
+  image?: FileUIPart;
+}) {
+  const { t } = useTranslation();
+  const { copied, copy: copyToClipboard } = useCopyToClipboard();
+  const isUser = message.role === "user";
+  return (
     <div
       className={cn(
-        "flex items-center gap-0.5 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100",
+        "flex items-center gap-0.5 transition-opacity md:pointer-events-none md:absolute md:top-full md:z-10 md:rounded-md md:bg-background md:opacity-0 md:group-hover:pointer-events-auto md:group-hover:opacity-100 md:group-focus-within:pointer-events-auto md:group-focus-within:opacity-100",
         isUser ? "justify-end" : "justify-start",
       )}
     >
+      {image && (
+        <ImageActions
+          part={image}
+          onEditImage={onEditImage}
+          canEdit={Boolean(message.metadata)}
+        />
+      )}
       {text && (
-        <ActionButton label={t("playground.copy")} onClick={copy}>
+        <ActionButton
+          label={t("playground.copy")}
+          onClick={() => void copyToClipboard(text)}
+        >
           {copied ? (
             <Check className="h-3.5 w-3.5 text-success" />
           ) : (
@@ -306,13 +309,11 @@ export function ChatMessage({
           <RefreshCcw className="h-3.5 w-3.5" />
         </ActionButton>
       )}
-      <ActionButton
-        label={t("common.edit")}
-        onClick={startEdit}
-        disabled={busy}
-      >
-        <Pencil className="h-3.5 w-3.5" />
-      </ActionButton>
+      {text && (
+        <ActionButton label={t("common.edit")} onClick={onEdit} disabled={busy}>
+          <Pencil className="h-3.5 w-3.5" />
+        </ActionButton>
+      )}
       <ActionButton
         label={t("common.delete")}
         onClick={() => onDelete(message.id)}
@@ -323,10 +324,108 @@ export function ChatMessage({
       </ActionButton>
     </div>
   );
+}
 
-  if (isUser) {
+function AnswerPart({
+  part,
+  isStreaming,
+  multiple,
+  canEdit,
+  onEditImage,
+}: {
+  part: UIMessage["parts"][number];
+  isStreaming: boolean;
+  multiple: boolean;
+  canEdit: boolean;
+  onEditImage: ChatMessageProps["onEditImage"];
+}) {
+  const { t } = useTranslation();
+  if (part.type === "text" && part.text)
     return (
-      <div className="group flex w-full flex-col items-end gap-1.5">
+      <div className="min-w-0 w-full text-sm leading-relaxed">
+        <RichText
+          text={part.text}
+          streaming={isStreaming && part.state === "streaming"}
+        />
+      </div>
+    );
+  if (
+    part.type === "data-drawing" &&
+    isStreaming &&
+    typeof part.data === "string"
+  ) {
+    return (
+      <div
+        className="flex flex-col items-start gap-2 text-sm text-muted-foreground"
+        role="status"
+      >
+        {part.data && (
+          <img
+            className="max-h-[60dvh] max-w-full rounded-xl"
+            src={part.data}
+            alt=""
+          />
+        )}
+        <span className="animate-pulse motion-reduce:animate-none">
+          {t("playground.generatingImage")}
+        </span>
+      </div>
+    );
+  }
+  if (!isPicture(part)) return null;
+  return (
+    <div className="min-w-0">
+      <img
+        src={part.url}
+        alt={t("playground.generatedImageAlt")}
+        className="max-h-[60dvh] max-w-full rounded-xl border object-contain"
+      />
+      {multiple && !isStreaming && (
+        <div className="flex">
+          <ImageActions
+            part={part}
+            onEditImage={onEditImage}
+            canEdit={canEdit}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function ChatMessage(props: ChatMessageProps) {
+  const { message, isStreaming, onEditImage } = props;
+  const { t } = useTranslation();
+  const [editing, setEditing] = useState(false);
+  const text = useMemo(() => messageText(message), [message]);
+  const reasoningSections = useMemo(
+    () => collectReasoningSections(message),
+    [message],
+  );
+  if (editing)
+    return <MessageEditor {...props} onClose={() => setEditing(false)} />;
+  const files = message.parts.filter((part) => part.type === "file");
+  const imageParts = files.filter((part) =>
+    part.mediaType.startsWith("image/"),
+  );
+  const actions = (
+    <MessageActions
+      {...props}
+      text={text}
+      onEdit={() => setEditing(true)}
+      image={
+        message.role === "assistant" && imageParts.length === 1
+          ? imageParts[0]
+          : undefined
+      }
+    />
+  );
+  if (message.role === "user") {
+    const fileParts = files.filter(
+      (part) => !part.mediaType.startsWith("image/"),
+    );
+    return (
+      <div className="group relative flex w-full min-w-0 flex-col items-end gap-1.5 lg:first:pr-28 min-[1440px]:first:pr-0">
         {imageParts.length > 0 && (
           <div className="flex max-w-[85%] flex-wrap justify-end gap-2">
             {imageParts.map((part, index) => (
@@ -357,7 +456,7 @@ export function ChatMessage({
           </div>
         )}
         {text && (
-          <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl bg-muted px-4 py-2.5 text-sm leading-relaxed">
+          <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-2xl bg-muted px-4 py-2.5 text-sm leading-relaxed">
             {text}
           </div>
         )}
@@ -367,7 +466,7 @@ export function ChatMessage({
   }
 
   return (
-    <div className="group flex w-full flex-col gap-2">
+    <div className="group relative flex w-full min-w-0 flex-col gap-2">
       {reasoningSections.map((section) => (
         <ReasoningBlock
           key={section.kind}
@@ -383,23 +482,21 @@ export function ChatMessage({
           }
         />
       ))}
-      {text && (
-        <div className="min-w-0 text-sm leading-relaxed">
-          <RichText text={text} streaming={isStreaming} />
-        </div>
-      )}
-      {imageParts.map((part, index) => (
-        <MessageImage
+      {message.parts.map((part, index) => (
+        <AnswerPart
           key={index}
-          url={part.url}
-          alt={part.filename ?? t("playground.generatedImageAlt")}
+          part={part}
+          isStreaming={isStreaming}
+          multiple={imageParts.length > 1}
+          canEdit={Boolean(message.metadata)}
           onEditImage={onEditImage}
-          messageActions={
-            !isStreaming && index === imageParts.length - 1 ? actions : undefined
-          }
         />
       ))}
-      {!isStreaming && imageParts.length === 0 && actions}
+      <AnswerDetails
+        metadata={message.metadata}
+        image={!!(message.metadata as { image?: boolean } | undefined)?.image}
+      />
+      {!isStreaming && actions}
     </div>
   );
 }

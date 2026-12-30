@@ -101,7 +101,7 @@ fn resolve_request_logs_query<'a>(
 pub async fn list_my_request_logs(
     State(state): State<AppState>,
     headers: HeaderMap,
-    axum::extract::Query(query): axum::extract::Query<RequestLogsQuery>,
+    super::extract::Query(query): super::extract::Query<RequestLogsQuery>,
 ) -> AppResult<impl IntoResponse> {
     validate_request_log_model_filter(&query)?;
     let scope_self = request_logs_scope_self(query.scope.as_deref())?;
@@ -140,9 +140,6 @@ pub async fn list_my_request_logs(
         load.await?
     };
 
-    // RL-API14 / SAN-14: only admins may read the stored full error detail.
-    // SAN-CFG5 item 5: skipped entirely when masking is disabled.
-    // RL-API15: non-admin callers never receive upstream response models or dispatches.
     if !is_admin {
         let mask_errors = state
             .gateway
@@ -151,10 +148,7 @@ pub async fn list_my_request_logs(
             .await
             .mask_sensitive_info;
         for log in &mut logs.data {
-            log.hide_admin_details();
-            if mask_errors {
-                log.mask_error_detail_for_non_admin();
-            }
+            log.hide_admin_details(mask_errors);
         }
     }
 
@@ -321,7 +315,7 @@ fn aggregate_analytics_buckets(
 pub async fn get_dashboard_analytics(
     State(state): State<AppState>,
     headers: HeaderMap,
-    axum::extract::Query(query): axum::extract::Query<AnalyticsQuery>,
+    super::extract::Query(query): super::extract::Query<AnalyticsQuery>,
 ) -> AppResult<impl IntoResponse> {
     let user = get_current_user(&headers, &state).await?;
     let buckets = query.buckets.clamp(1, 48);
@@ -343,9 +337,17 @@ pub async fn get_dashboard_analytics(
         crate::timestamps::rfc3339(crate::timestamps::day_start(now, query.tz_offset_minutes));
 
     let db = state.full_db();
+    let is_admin = user.role.can_manage_users();
     let raw = db
         .user_store
-        .get_dashboard_analytics(Some(&user.id), &time_from, &time_to, &today_start, buckets)
+        .get_dashboard_analytics(
+            Some(&user.id),
+            &time_from,
+            &time_to,
+            &today_start,
+            buckets,
+            is_admin,
+        )
         .await
         .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
 
@@ -609,10 +611,7 @@ impl serde::Serialize for LogBatch<'_> {
         serializer.collect_seq(self.logs.iter().map(|log| {
             let mut row = log.to_request_log_row();
             if !self.is_admin {
-                row.hide_admin_details();
-            }
-            if self.mask {
-                row.mask_error_detail_for_non_admin();
+                row.hide_admin_details(self.mask);
             }
             row
         }))

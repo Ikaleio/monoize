@@ -452,6 +452,11 @@ fn dashboard_model_routes() -> Router<AppState> {
             get(crate::dashboard_handlers::list_marketplace_models),
         )
         .route(
+            "/dashboard/playground/model-kinds",
+            post(crate::dashboard_handlers::playground::model_kinds)
+                .layer(tower_http::limit::RequestBodyLimitLayer::new(512 * 1024)),
+        )
+        .route(
             "/dashboard/model-metadata/sync/models-dev",
             post(crate::dashboard_handlers::sync_model_metadata_models_dev),
         )

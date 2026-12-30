@@ -175,6 +175,12 @@ impl RoutingCatalog {
         self.models.contains(model)
     }
 
+    pub(crate) fn has_eligible_provider(&self, groups: &Option<Vec<String>>) -> bool {
+        self.providers.iter().any(|provider| {
+            super::groups::is_provider_group_eligible(&provider.template.group_ids, groups)
+        })
+    }
+
     fn matches_wildcard_model(&self, model: &str) -> bool {
         self.has_wildcards
             && self

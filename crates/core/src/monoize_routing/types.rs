@@ -209,6 +209,23 @@ pub struct ChannelModelOverride {
 }
 
 impl ChannelModelOverride {
+    /// The last matching rule with an API selection also owns its transport options.
+    pub fn effective_api_type(
+        rules: &[Self],
+        model: &str,
+    ) -> Option<(
+        MonoizeProviderType,
+        Option<ChatDialect>,
+        Option<ResponsesOptions>,
+    )> {
+        rules.iter().rev().find_map(|entry| {
+            entry
+                .api_type
+                .filter(|_| entry.matches(model))
+                .map(|api_type| (api_type, entry.chat_dialect, entry.responses))
+        })
+    }
+
     fn matches(&self, model: &str) -> bool {
         self.pattern
             .as_deref()
@@ -335,17 +352,11 @@ impl MonoizeChannel {
         &self,
         model: &str,
     ) -> (MonoizeProviderType, Option<ChatDialect>, ResponsesOptions) {
-        let (api_type, chat_dialect, responses) = self
-            .model_overrides
-            .iter()
-            .rev()
-            .find_map(|entry| {
-                entry
-                    .api_type
-                    .filter(|_| entry.matches(model))
-                    .map(|api_type| (api_type, entry.chat_dialect, entry.responses))
-            })
-            .unwrap_or((self.provider_type, self.chat_dialect, self.responses));
+        let (api_type, chat_dialect, responses) = ChannelModelOverride::effective_api_type(
+            &self.model_overrides,
+            model,
+        )
+        .unwrap_or((self.provider_type, self.chat_dialect, self.responses));
         let responses = if api_type == MonoizeProviderType::Responses {
             responses.unwrap_or_default()
         } else {

@@ -94,9 +94,7 @@ pub(super) async fn resolve_model_suffix(
     if !has_matching_suffix {
         return Ok(());
     }
-    let routes = state.request_routes().await.map_err(|error| {
-        AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", error)
-    })?;
+    let routes = request_catalog(state).await?;
     if routes.contains_exact_model(requested_model) {
         return Ok(());
     }

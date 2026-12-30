@@ -29,8 +29,10 @@ function parseBlock(text: string): EventBlock {
     if (line.startsWith(":")) block.comments.push(line.slice(1).trim());
     else if (line.startsWith("event:"))
       block.event = line.slice("event:".length).trim();
-    else if (line.startsWith("data:"))
-      data.push(line.slice("data:".length).trimStart());
+    else if (line.startsWith("data:")) {
+      const value = line.slice("data:".length);
+      data.push(value.startsWith(" ") ? value.slice(1) : value);
+    }
   }
   block.data = data.join("\n");
   return block;
@@ -137,7 +139,17 @@ class EventStream {
       }
       this.handlers.onConnected(true);
       this.noteActivity();
-      await this.read(controller, response.body.getReader());
+      this.handlers.onOpen();
+      await readEventBlocks(
+        response.body.getReader(),
+        this.handlers.onBlock,
+        () => {
+          if (this.controller !== controller) return false;
+          this.reconnectDelayMs = INITIAL_RECONNECT_DELAY_MS;
+          this.noteActivity();
+          return true;
+        },
+      );
     } catch (error) {
       const aborted =
         error instanceof DOMException && error.name === "AbortError";
@@ -155,37 +167,44 @@ class EventStream {
       }
     }
   }
+}
 
-  private async read(
-    controller: AbortController,
-    reader: ReadableStreamDefaultReader<Uint8Array>,
-  ) {
-    const decoder = new TextDecoder();
-    let buffer = "";
-    this.handlers.onOpen();
-    try {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (this.controller !== controller) return;
-        if (!done) {
-          this.reconnectDelayMs = INITIAL_RECONNECT_DELAY_MS;
-          this.noteActivity();
-        }
-        buffer += decoder.decode(value, { stream: !done }).replaceAll("\r", "");
-        for (
-          let end = buffer.indexOf("\n\n");
-          end !== -1;
-          end = buffer.indexOf("\n\n")
-        ) {
-          const text = buffer.slice(0, end);
-          buffer = buffer.slice(end + 2);
-          if (text.trim()) this.handlers.onBlock(parseBlock(text));
-        }
-        if (done) return;
+/** Read one connection without reconnecting. A terminal event can stop the reader. */
+export async function readEventBlocks(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  onBlock: (block: EventBlock) => void | false,
+  onChunk?: () => boolean,
+) {
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let trailingCR = false;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (!done && onChunk && !onChunk()) return;
+      let chunk = decoder.decode(value, { stream: !done });
+      if (trailingCR) {
+        trailingCR = false;
+        if (chunk.startsWith("\n")) chunk = chunk.slice(1);
       }
-    } finally {
-      void reader.cancel().catch(() => {});
+      if (chunk.endsWith("\r")) {
+        trailingCR = true;
+        chunk = chunk.slice(0, -1) + "\n";
+      }
+      buffer += chunk.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
+      for (
+        let end = buffer.indexOf("\n\n");
+        end !== -1;
+        end = buffer.indexOf("\n\n")
+      ) {
+        const text = buffer.slice(0, end);
+        buffer = buffer.slice(end + 2);
+        if (text.trim() && onBlock(parseBlock(text)) === false) return;
+      }
+      if (done) return;
     }
+  } finally {
+    void reader.cancel().catch(() => {});
   }
 }
 

@@ -30,7 +30,10 @@ export function parsePlaygroundImageSize(
   return { width, height };
 }
 
-export function formatPlaygroundImageSize(width: number, height: number): string {
+export function formatPlaygroundImageSize(
+  width: number,
+  height: number,
+): string {
   return `${width}x${height}`;
 }
 

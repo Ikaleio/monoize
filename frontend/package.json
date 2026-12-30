@@ -13,7 +13,6 @@
     "typecheck": "tsc -b"
   },
   "dependencies": {
-    "@ai-sdk/openai": "^4.0.47",
     "@ai-sdk/react": "^4.0.82",
     "@cap.js/wasm": "0.0.7",
     "@codemirror/lang-javascript": "^6.2.5",
