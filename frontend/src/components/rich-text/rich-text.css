@@ -1,0 +1,70 @@
+.rich-text {
+  min-width: 0;
+  font-size: 0.875rem;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.rich-text > * + * {
+  margin-block: 0.75rem 0;
+}
+.rich-text :is(h1, h2, h3, h4, h5, h6) {
+  margin-block: 1.25rem 0.5rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.rich-text > :first-child {
+  margin-block-start: 0;
+}
+.rich-text h1 {
+  font-size: 1.125rem;
+}
+.rich-text h2 {
+  font-size: 1rem;
+}
+.rich-text :is(h3, h4, h5, h6) {
+  font-size: 0.875rem;
+}
+.rich-text a {
+  color: hsl(var(--primary));
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.rich-text img {
+  max-height: 20rem;
+  max-width: 100%;
+  border-radius: calc(var(--radius) - 2px);
+}
+.rich-text .katex-display {
+  overflow: auto hidden;
+  padding-block: 0.25rem;
+}
+.rich-text li:has(> input[type="checkbox"]) {
+  list-style: none;
+}
+
+/* Streamdown puts a frame around the frame of every code block and table. */
+.rich-text [data-streamdown="table-wrapper"] {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.rich-text [data-streamdown="code-block"] {
+  gap: 0;
+  padding: 0;
+  border-radius: var(--radius);
+  background: hsl(var(--muted) / 0.4);
+}
+.rich-text [data-streamdown="code-block-header"] {
+  padding-inline: 0.75rem;
+}
+.rich-text [data-streamdown="code-block-actions"] {
+  border: 0;
+  background: none;
+  backdrop-filter: none;
+}
+.rich-text [data-streamdown="code-block-body"] {
+  padding: 0.25rem 0.75rem 0.75rem;
+  border: 0;
+  background: none;
+  font-size: 0.75rem;
+}

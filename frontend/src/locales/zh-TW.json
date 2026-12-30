@@ -1877,6 +1877,10 @@
 		"timeRangeOrderError": "開始時間必須早於結束時間",
 		"sessionAffinity": "工作階段親和"
 	},
+	"richText": {
+		"loadImage": "從 {{host}} 載入圖片",
+		"noImage": "圖片無法顯示"
+	},
 	"capture": {
 		"open": "檢視抓包",
 		"title": "請求抓包",
@@ -2017,6 +2021,8 @@
 			"limit": "這份抓包已經達到大小上限。"
 		},
 		"text": {
+			"render": "渲染",
+			"original": "原文",
 			"all": "顯示全部 {{size}} 個字元",
 			"more": "繼續顯示（{{shown}} / {{total}}）",
 			"collapse": "收合",

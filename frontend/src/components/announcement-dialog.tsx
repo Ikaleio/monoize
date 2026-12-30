@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { AnnouncementBody } from "@/components/announcement-body";
+import { RichText } from "@/components/rich-text";
 import {
   AlertDialog,
   AlertDialogContent,
@@ -66,7 +66,7 @@ export default function AnnouncementDialog({
           aria-label={item.title}
           className="rounded-md focus-visible:outline-none md:max-h-[56dvh] md:min-h-16 md:overflow-y-auto md:overscroll-contain md:border md:p-4 md:focus-visible:ring-1 md:focus-visible:ring-ring"
         >
-          <AnnouncementBody content={item.content} />
+          <RichText text={item.content} trusted />
           <div ref={setEnd} />
         </div>
         <div className="sticky -bottom-4 -mx-4 -mb-4 flex shrink-0 items-center justify-end gap-4 bg-background px-4 pb-4 max-md:border-t max-md:pt-3 sm:-bottom-6 sm:-mx-6 sm:-mb-6 sm:px-6 sm:pb-6">

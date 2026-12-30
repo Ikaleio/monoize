@@ -13,7 +13,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { AnimatePresence, useReducedMotion } from "framer-motion";
-import { Streamdown } from "streamdown";
+import { RichText } from "@/components/rich-text";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { motion, transitions } from "@/components/ui/motion";
@@ -385,12 +385,7 @@ export function ChatMessage({
       ))}
       {text && (
         <div className="min-w-0 text-sm leading-relaxed">
-          <Streamdown
-            mode={isStreaming ? "streaming" : "static"}
-            isAnimating={isStreaming}
-          >
-            {text}
-          </Streamdown>
+          <RichText text={text} streaming={isStreaming} />
         </div>
       )}
       {imageParts.map((part, index) => (

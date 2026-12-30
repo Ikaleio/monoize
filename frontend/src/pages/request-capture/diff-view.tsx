@@ -7,17 +7,31 @@ import {
   commonEnds,
   countDiff,
   diffJson,
+  isConversation,
   type DiffCounts,
   type DiffName,
   type DiffNode,
   type History,
 } from "./json-diff";
 import { JsonLeaf, JsonName, JsonTree, ShowMore } from "./json-tree";
+import { isSpoken, isUserText } from "./spoken";
 import { InlineAction, LongText } from "./text-value";
 import { useClipText } from "./use-clip-text";
 
 const STEP = 100;
 const CONTEXT_CHARS = 80;
+const LATEST_MESSAGES = 3;
+const MAX_OPEN_MESSAGES = 20;
+
+/** A request is about what the user said last. Tools can have run many times since. */
+function latestCount(nodes: DiffNode[]): number {
+  let count = 1;
+  for (const node of nodes.slice(-MAX_OPEN_MESSAGES).reverse()) {
+    if (node.kind === "same" && isUserText(node.value)) break;
+    count += 1;
+  }
+  return Math.min(Math.max(count, LATEST_MESSAGES), MAX_OPEN_MESSAGES);
+}
 
 type Side = "left" | "right";
 type Mark = keyof DiffCounts;
@@ -247,10 +261,14 @@ function Value({
 }) {
   if (!isLeaf(value))
     return <JsonTree value={value} {...nameOn(name, side)} openDepth={2} />;
+  const label = nameOn(name, side);
   return (
     <>
       <Label name={name} side={side} />
-      <JsonLeaf value={value} />
+      <JsonLeaf
+        value={value}
+        whole={isSpoken(value, label.name, label.index, undefined)}
+      />
     </>
   );
 }
@@ -283,6 +301,7 @@ function NestedNode({
       <DiffNodes
         nodes={node.children}
         depth={node.name === null ? depth : depth + 1}
+        conversation={node.array && isConversation(node.name)}
       />
     </>
   );
@@ -373,9 +392,17 @@ function foldTitle(nodes: DiffNode[]): string {
 const FOLDS: readonly string[] = ["same", "held", "restored"];
 
 /** Neighbours of one kind that need no attention, folded into one line. */
-function Fold({ nodes, depth }: { nodes: DiffNode[]; depth: number }) {
+function Fold({
+  nodes,
+  depth,
+  startOpen,
+}: {
+  nodes: DiffNode[];
+  depth: number;
+  startOpen?: boolean;
+}) {
   const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(startOpen ?? false);
   const [shown, setShown] = useState(STEP);
   const title = foldTitle(nodes);
   return (
@@ -417,7 +444,10 @@ function Fold({ nodes, depth }: { nodes: DiffNode[]; depth: number }) {
 }
 
 /** Runs to fold become one entry. A single short value costs no more room than its fold. */
-function groupFolds(nodes: DiffNode[]): Array<DiffNode | DiffNode[]> {
+function groupFolds(
+  nodes: DiffNode[],
+  latest: number,
+): Array<DiffNode | DiffNode[]> {
   const groups: Array<DiffNode | DiffNode[]> = [];
   let run: DiffNode[] = [];
   const flush = () => {
@@ -436,20 +466,44 @@ function groupFolds(nodes: DiffNode[]): Array<DiffNode | DiffNode[]> {
       groups.push(node);
     }
   }
+  if (run.length > latest && run[0].kind === "same" && latest > 0) {
+    groups.push(run.slice(0, -latest));
+    run = run.slice(-latest);
+  }
   flush();
   return groups;
 }
 
-function DiffNodes({ nodes, depth }: { nodes: DiffNode[]; depth: number }) {
+function DiffNodes({
+  nodes,
+  depth,
+  conversation = false,
+}: {
+  nodes: DiffNode[];
+  depth: number;
+  conversation?: boolean;
+}) {
   const [shown, setShown] = useState(STEP);
-  const groups = useMemo(() => groupFolds(nodes), [nodes]);
+  const groups = useMemo(
+    () => groupFolds(nodes, conversation ? latestCount(nodes) : 0),
+    [nodes, conversation],
+  );
   return (
     <>
       {groups
         .slice(0, shown)
         .map((group, index) =>
           Array.isArray(group) ? (
-            <Fold key={index} nodes={group} depth={depth} />
+            <Fold
+              key={index}
+              nodes={group}
+              depth={depth}
+              startOpen={
+                conversation &&
+                group[0].kind === "same" &&
+                index === groups.length - 1
+              }
+            />
           ) : (
             <Node key={index} node={group} depth={depth} />
           ),

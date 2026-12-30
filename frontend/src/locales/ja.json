@@ -1877,6 +1877,10 @@
 		"timeRangeOrderError": "開始時刻は終了時刻より前にしてください",
 		"sessionAffinity": "セッションアフィニティ"
 	},
+	"richText": {
+		"loadImage": "{{host}} から画像を読み込む",
+		"noImage": "画像を表示できません"
+	},
 	"capture": {
 		"open": "キャプチャを表示",
 		"title": "リクエストキャプチャ",
@@ -2017,6 +2021,8 @@
 			"limit": "キャプチャがサイズの上限に達しました。"
 		},
 		"text": {
+			"render": "整形",
+			"original": "原文",
 			"all": "全 {{size}} 文字を表示",
 			"more": "続きを表示（{{shown}} / {{total}}）",
 			"collapse": "折りたたむ",

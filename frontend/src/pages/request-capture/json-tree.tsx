@@ -3,7 +3,8 @@ import { useTranslation } from "react-i18next";
 import { ChevronRight } from "lucide-react";
 import { clipOf, type Clip, type Json } from "@/lib/request-capture-types";
 import { cn } from "@/lib/utils";
-import { Marked, TextValue } from "./text-value";
+import { isSpoken, jsonHint } from "./spoken";
+import { Marked, RenderableText, TextValue } from "./text-value";
 
 const OPEN_DEPTH = 3;
 const OPEN_ITEMS = 20;
@@ -25,13 +26,18 @@ export function JsonName({ name, index }: { name: string; index?: boolean }) {
 export function JsonLeaf({
   value,
   escaped,
+  whole,
 }: {
   value: Json;
   escaped?: boolean;
+  whole?: boolean;
 }) {
   if (typeof value === "string" || clipOf(value)) {
-    return (
-      <TextValue value={value as string | Clip} quoted escaped={escaped} />
+    const text = { value: value as string | Clip, quoted: true, whole };
+    return escaped ? (
+      <TextValue {...text} escaped />
+    ) : (
+      <RenderableText {...text} />
     );
   }
   if (value === null)
@@ -54,17 +60,6 @@ export function JsonLeaf({
   );
 }
 
-/** What an object is, from the fields that name it in the known protocols. */
-function jsonHint(value: Json): string {
-  if (value === null || typeof value !== "object" || Array.isArray(value))
-    return "";
-  const fields = value as { [key: string]: Json };
-  return ["type", "role", "name"]
-    .map((key) => fields[key])
-    .filter((item) => typeof item === "string" && item.length <= 64)
-    .join(" · ");
-}
-
 interface JsonTreeProps {
   value: Json;
   name?: string;
@@ -72,6 +67,8 @@ interface JsonTreeProps {
   depth?: number;
   /** Levels that start unfolded. */
   openDepth?: number;
+  /** What `isSpoken` said about the parent. */
+  spoken?: boolean;
 }
 
 /** A foldable view of one JSON value. */
@@ -81,14 +78,17 @@ export function JsonTree({
   index,
   depth = 0,
   openDepth = OPEN_DEPTH,
+  spoken: parent,
 }: JsonTreeProps) {
   const { t } = useTranslation();
   const isLeaf =
     value === null || typeof value !== "object" || clipOf(value) !== null;
   const array = Array.isArray(value);
+  const spoken = isSpoken(value, name, index, parent);
   const entries: Array<[string, Json]> = isLeaf ? [] : Object.entries(value);
   const [open, setOpen] = useState(
-    depth < openDepth && entries.length <= (array ? OPEN_ITEMS : OPEN_KEYS),
+    (depth < openDepth || spoken === true) &&
+      entries.length <= (array ? OPEN_ITEMS : OPEN_KEYS),
   );
   const [shown, setShown] = useState(STEP);
   const label =
@@ -98,7 +98,7 @@ export function JsonTree({
     return (
       <div className="pl-4 [overflow-wrap:anywhere]">
         {label}
-        <JsonLeaf value={value} />
+        <JsonLeaf value={value} whole={spoken} />
       </div>
     );
   }
@@ -139,6 +139,7 @@ export function JsonTree({
                 value={child}
                 depth={depth + 1}
                 openDepth={openDepth}
+                spoken={spoken}
               />
             ))}
             {entries.length > shown ? (

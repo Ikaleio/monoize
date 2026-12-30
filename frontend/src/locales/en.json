@@ -1901,6 +1901,10 @@
 		"timeRangeOrderError": "Start time must be earlier than end time",
 		"sessionAffinity": "Session Affinity"
 	},
+	"richText": {
+		"loadImage": "Load image from {{host}}",
+		"noImage": "Image not available"
+	},
 	"capture": {
 		"open": "View capture",
 		"title": "Request capture",
@@ -2046,6 +2050,8 @@
 			"limit": "The capture had reached its size limit."
 		},
 		"text": {
+			"render": "Render",
+			"original": "Original",
 			"all": "Show all {{size}} characters",
 			"more": "Show more ({{shown}} of {{total}})",
 			"collapse": "Show less",

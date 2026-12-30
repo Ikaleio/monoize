@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import { Bell, ChevronDown, Pencil, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import useSWR from "swr";
-import { AnnouncementBody } from "@/components/announcement-body";
+import { RichText } from "@/components/rich-text";
 import { Button } from "@/components/ui/button";
 import { ConfirmDeleteDialog } from "@/components/ui/confirm-delete-dialog";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -111,7 +111,7 @@ function AnnouncementCard({
             tabIndex={0}
             className="max-h-[min(50dvh,28rem)] overflow-y-auto scrollbar-gutter-stable p-4 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
           >
-            <AnnouncementBody content={item.content} />
+            <RichText text={item.content} trusted />
           </div>
           {canManage && (
             <div className="flex justify-end gap-2 border-t px-4 py-2">

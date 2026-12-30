@@ -369,12 +369,34 @@ function markHistory(node: DiffNode | undefined, history: History) {
   }
 }
 
+/** The fields that hold the messages of a request. */
+export const isConversation = (name: DiffName) =>
+  name === "input" || name === "messages" || name === "contents";
+
+/** An unchanged conversation is still what a request is about, so its messages stay apart. */
+function splitConversation(node: DiffNode): DiffNode {
+  if (
+    node.kind !== "same" ||
+    !isConversation(node.name) ||
+    !Array.isArray(node.value)
+  )
+    return node;
+  const children = node.value.map((value, index): DiffNode => ({
+    name: { left: index, right: index },
+    kind: "same",
+    value,
+  }));
+  return { name: node.name, kind: "nested", array: true, children };
+}
+
 export function diffJson(
   left: Json,
   right: Json,
   history: History | null = null,
 ): DiffNode {
   const root = new Differ().diff(null, left, right);
+  if (root.kind !== "nested") return root;
+  root.children = root.children.map(splitConversation);
   if (history) {
     const input = childOf(root, "input");
     // The common form keeps the conversation in two lists.

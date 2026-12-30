@@ -1,14 +1,19 @@
 import { useContext, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useInView } from "framer-motion";
+import { RichText } from "@/components/rich-text";
+import { looksLikeMarkdown } from "@/components/rich-text/markdown";
 import { Skeleton } from "@/components/ui/skeleton";
 import { formatBytes } from "@/lib/format-bytes";
 import { clipOf, type Clip, type ClipInfo } from "@/lib/request-capture-types";
 import { cn } from "@/lib/utils";
+import { MarkdownContext } from "./markdown-context";
 import { SearchContext } from "./search-context";
 import { useClipText } from "./use-clip-text";
 
 const PREVIEW_CHARS = 400;
+/** What people come to read shows at once, unless it would bury everything after it. */
+const WHOLE_CHARS = 20_000;
 /** Browsers stall on a single text node of many megabytes, so a long text appears in steps. */
 const STEP_CHARS = 100_000;
 /** The start of a base64 text says nothing beyond its type. */
@@ -102,7 +107,12 @@ interface TextProps {
   escaped?: boolean;
   /** Colored as JSON. */
   json?: boolean;
-  limit?: number;
+  /** Shown in full without a click, as soon as it is near the screen. */
+  whole?: boolean;
+  /** Shown as Markdown when it looks like it. */
+  rendered?: boolean;
+  /** Offers to switch `rendered`. */
+  onRender?: (rendered: boolean) => void;
 }
 
 const escapeText = (text: string) => JSON.stringify(text).slice(1, -1);
@@ -114,17 +124,32 @@ function textClass(quoted?: boolean) {
   );
 }
 
+function RenderAction({
+  rendered,
+  onRender,
+}: Pick<TextProps, "rendered"> & { onRender: (rendered: boolean) => void }) {
+  const { t } = useTranslation();
+  return (
+    <InlineAction onClick={() => onRender(!rendered)}>
+      {t(rendered ? "capture.text.original" : "capture.text.render")}
+    </InlineAction>
+  );
+}
+
 export function LongText({
   text,
   quoted,
   escaped,
   json,
-  limit = PREVIEW_CHARS,
+  whole,
+  rendered,
+  onRender,
   startOpen = false,
   onCollapse,
 }: TextProps & { text: string; startOpen?: boolean; onCollapse?: () => void }) {
   const { t } = useTranslation();
   const query = useContext(SearchContext);
+  const limit = whole ? WHOLE_CHARS : PREVIEW_CHARS;
   const [steps, setSteps] = useState<number | null>(startOpen ? 1 : null);
   // A match behind the preview opens the text, or the search would point at nothing.
   const hit = query ? text.toLowerCase().indexOf(query.toLowerCase()) : -1;
@@ -136,15 +161,34 @@ export function LongText({
   const quote = quoted ? '"' : "";
   const collapse =
     onCollapse ?? (text.length > limit ? () => setSteps(null) : undefined);
+  const isMarkdown = !json && !query && looksLikeMarkdown(shown);
+  const isRendered = rendered && isMarkdown;
+  const Frame = isRendered ? "div" : "span";
+  const action =
+    isMarkdown && onRender ? (
+      <RenderAction rendered={rendered} onRender={onRender} />
+    ) : null;
   return (
-    <span className={textClass(quoted)}>
-      {quote}
-      {json ? (
-        <JsonText text={shown} />
+    <Frame
+      className={isRendered ? "font-sans text-foreground" : textClass(quoted)}
+    >
+      {isRendered ? (
+        <>
+          {action}
+          <RichText text={shown} />
+        </>
       ) : (
-        <Marked text={escaped ? escapeText(shown) : shown} />
+        <>
+          {quote}
+          {json ? (
+            <JsonText text={shown} />
+          ) : (
+            <Marked text={escaped ? escapeText(shown) : shown} />
+          )}
+          {shown.length < text.length ? "…" : quote}
+          {action}
+        </>
       )}
-      {shown.length < text.length ? "…" : quote}
       {shown.length < text.length ? (
         <InlineAction onClick={() => setSteps(open + 1)} expanded={open > 0}>
           {open > 0
@@ -160,7 +204,7 @@ export function LongText({
           {t("capture.text.collapse")}
         </InlineAction>
       ) : null}
-    </span>
+    </Frame>
   );
 }
 
@@ -220,11 +264,18 @@ function ClipText({
   quoted,
   escaped,
   json,
-  limit,
+  whole,
+  rendered,
+  onRender,
 }: TextProps & { clip: ClipInfo }) {
   const { t } = useTranslation();
   const query = useContext(SearchContext);
-  const [open, setOpen] = useState(false);
+  const frame = useRef<HTMLSpanElement>(null);
+  const isNear = useInView(frame, { once: true, margin: "600px" });
+  const opensItself =
+    whole === true && !clip.media && clip.chars <= WHOLE_CHARS;
+  const [wanted, setOpen] = useState(false);
+  const open = wanted || (opensItself && isNear);
   const { data, error, isValidating, mutate } = useClipText(
     open ? clip.ref : null,
   );
@@ -240,7 +291,22 @@ function ClipText({
   const isWhole = clip.head.length >= clip.chars;
   const head =
     clip.media && !query ? clip.head.slice(0, MEDIA_HEAD_CHARS) : clip.head;
-  const text = { quoted, escaped, json, limit };
+  const text = { quoted, escaped, json, whole, rendered, onRender };
+  const isMarkdown = !json && !query && !clip.media && looksLikeMarkdown(head);
+  const load = () => {
+    setOpen(true);
+    if (error) void mutate();
+  };
+  const action =
+    isMarkdown && onRender ? (
+      <RenderAction
+        rendered={rendered}
+        onRender={(next) => {
+          onRender(next);
+          if (next) load();
+        }}
+      />
+    ) : null;
   return (
     <>
       {isWhole ? (
@@ -249,26 +315,35 @@ function ClipText({
         <LongText
           text={data}
           {...text}
-          startOpen
+          startOpen={!opensItself}
           onCollapse={() => setOpen(false)}
         />
       ) : (
-        <span className={textClass(quoted)}>
-          {quote}
-          {json ? (
-            <JsonText text={head} />
+        <span
+          ref={frame}
+          className={
+            rendered && isMarkdown
+              ? "font-sans text-foreground"
+              : textClass(quoted)
+          }
+        >
+          {rendered && isMarkdown ? (
+            <>
+              {action}
+              <RichText text={head} />
+            </>
           ) : (
-            <Marked text={escaped ? escapeText(head) : head} />
+            <>
+              {quote}
+              {json ? (
+                <JsonText text={head} />
+              ) : (
+                <Marked text={escaped ? escapeText(head) : head} />
+              )}
+              …{action}
+            </>
           )}
-          …
-          <InlineAction
-            disabled={waiting}
-            expanded={false}
-            onClick={() => {
-              setOpen(true);
-              if (error) void mutate();
-            }}
-          >
+          <InlineAction disabled={waiting} expanded={false} onClick={load}>
             {waiting
               ? t("common.loading")
               : t("capture.text.all", { size: count.format(clip.chars) })}
@@ -293,4 +368,19 @@ export function TextValue({
   const clip = clipOf(value);
   if (clip) return <ClipText clip={clip} {...props} />;
   return <LongText text={value as string} {...props} />;
+}
+
+/** A text of the request. It follows the switch above the tabs until its own is used. */
+export function RenderableText(props: TextProps & { value: string | Clip }) {
+  const all = useContext(MarkdownContext);
+  const [own, setOwn] = useState<{ all: boolean; rendered: boolean } | null>(
+    null,
+  );
+  return (
+    <TextValue
+      {...props}
+      rendered={own?.all === all ? own.rendered : all}
+      onRender={(rendered) => setOwn({ all, rendered })}
+    />
+  );
 }

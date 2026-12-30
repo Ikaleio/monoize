@@ -1,4 +1,4 @@
-import { useMemo, type MouseEvent, type ReactNode } from "react";
+import { useMemo, useState, type MouseEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Link,
@@ -11,10 +11,12 @@ import { SWRConfig } from "swr";
 import { ArrowLeft } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
+import { Label } from "@/components/ui/label";
 import { PageWrapper } from "@/components/ui/motion";
 import { PageHeader } from "@/components/ui/page-header";
 import { QueryError } from "@/components/ui/query-error";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { DashboardApiError } from "@/lib/api";
 import type {
@@ -32,6 +34,7 @@ import {
 import { RawTab } from "./request-capture/raw-tab";
 import { RequestTab } from "./request-capture/request-tab";
 import { ResponseTab } from "./request-capture/response-tab";
+import { MarkdownContext } from "./request-capture/markdown-context";
 import {
   CAPTURE_TABS,
   CaptureTargetContext,
@@ -96,6 +99,7 @@ function CaptureSkeleton() {
 function CaptureContent({ detail }: { detail: CaptureDetail }) {
   const { t } = useTranslation();
   const view = useCaptureView(detail);
+  const [rendered, setRendered] = useState(false);
   const { attempt, call } = view;
   // The log row knows the names of deleted channels and the model of protocols without one in the body.
   const { data: logs } = useRequestLogs(
@@ -125,23 +129,38 @@ function CaptureContent({ detail }: { detail: CaptureDetail }) {
       ) : null}
       <SWRConfig value={pageCache}>
         <Tabs value={view.tab} onValueChange={view.setTab}>
-          <TabsList className="max-sm:grid max-sm:h-11 max-sm:grid-cols-3">
-            {CAPTURE_TABS.map((tab) => (
-              <TabsTrigger key={tab} value={tab} className="max-sm:h-full">
-                {t(`capture.tab.${tab}`)}
-              </TabsTrigger>
-            ))}
-          </TabsList>
+          <div className="flex items-center justify-between gap-3">
+            <TabsList className="max-sm:grid max-sm:h-11 max-sm:flex-1 max-sm:grid-cols-3">
+              {CAPTURE_TABS.map((tab) => (
+                <TabsTrigger key={tab} value={tab} className="max-sm:h-full">
+                  {t(`capture.tab.${tab}`)}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+            {view.tab !== "raw" ? (
+              <Label className="flex min-h-9 items-center gap-2 text-xs font-normal sm:text-sm">
+                Markdown
+                <Switch checked={rendered} onCheckedChange={setRendered} />
+              </Label>
+            ) : null}
+          </div>
           <TabsContent value="request" className="mt-4">
-            <RequestTab
-              key={call?.number}
+            <MarkdownContext.Provider value={rendered}>
+              <RequestTab
+                key={call?.number}
+                detail={detail}
+                attempt={attempt}
+                call={call}
+              />
+            </MarkdownContext.Provider>
+          </TabsContent>
+          <TabsContent value="response" className="mt-4">
+            <ResponseTab
               detail={detail}
               attempt={attempt}
               call={call}
+              rendered={rendered}
             />
-          </TabsContent>
-          <TabsContent value="response" className="mt-4">
-            <ResponseTab detail={detail} attempt={attempt} call={call} />
           </TabsContent>
           <TabsContent value="raw" className="mt-4">
             <RawTab

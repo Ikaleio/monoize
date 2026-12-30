@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { X } from "lucide-react";
-import { AnnouncementBody } from "@/components/announcement-body";
+import { RichText } from "@/components/rich-text";
 import { GroupMultiSelect } from "@/components/groups/GroupPicker";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -243,7 +243,7 @@ export function AnnouncementEditor({
               </div>
               {preview ? (
                 <div className="max-h-64 min-h-36 overflow-y-auto scrollbar-gutter-stable rounded-md border p-3">
-                  <AnnouncementBody content={content.trim()} />
+                  <RichText text={content.trim()} trusted />
                 </div>
               ) : (
                 <Textarea

@@ -13,8 +13,6 @@ import { TextValue } from "./text-value";
 import { gapsOf, startsAsJson } from "./timeline";
 import { TimelineView } from "./timeline-view";
 
-const ANSWER_CHARS = 1500;
-
 function Part({ title, children }: { title: string; children: ReactNode }) {
   return (
     <div className="space-y-1">
@@ -24,14 +22,20 @@ function Part({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-function AnswerParts({ answer }: { answer: CaptureAnswer }) {
+function AnswerParts({
+  answer,
+  rendered,
+}: {
+  answer: CaptureAnswer;
+  rendered: boolean;
+}) {
   const { t } = useTranslation();
   return (
     <div className="space-y-4 p-3 text-sm">
       {answer.reasoning ? (
         <Part title={t("capture.answer.reasoning")}>
           <div className="border-l-2 pl-3 text-muted-foreground">
-            <TextValue value={answer.reasoning} />
+            <TextValue value={answer.reasoning} whole rendered={rendered} />
           </div>
         </Part>
       ) : null}
@@ -41,8 +45,9 @@ function AnswerParts({ answer }: { answer: CaptureAnswer }) {
         ) : (
           <TextValue
             value={answer.text}
-            limit={ANSWER_CHARS}
+            whole
             json={startsAsJson(answer.text)}
+            rendered={rendered}
           />
         )}
       </Part>
@@ -75,9 +80,16 @@ interface AnswerPanelProps {
   flow: CaptureFlow;
   gaps: CaptureGap[];
   complete: boolean;
+  rendered: boolean;
 }
 
-function AnswerPanel({ title, flow, gaps, complete }: AnswerPanelProps) {
+function AnswerPanel({
+  title,
+  flow,
+  gaps,
+  complete,
+  rendered,
+}: AnswerPanelProps) {
   const { t } = useTranslation();
   const partial = gaps.length > 0 || !complete;
   const empty = flow.frames.length === 0;
@@ -102,7 +114,7 @@ function AnswerPanel({ title, flow, gaps, complete }: AnswerPanelProps) {
               {t("capture.answer.partial")}
             </p>
           ) : null}
-          <AnswerParts answer={flow.answer} />
+          <AnswerParts answer={flow.answer} rendered={rendered} />
         </>
       ) : (
         <EmptyNote>
@@ -123,9 +135,16 @@ interface ResponseTabProps {
   detail: CaptureDetail;
   attempt: CaptureAttempt | null;
   call: CaptureCall | null;
+  /** Shows the answers as Markdown. */
+  rendered: boolean;
 }
 
-export function ResponseTab({ detail, attempt, call }: ResponseTabProps) {
+export function ResponseTab({
+  detail,
+  attempt,
+  call,
+  rendered,
+}: ResponseTabProps) {
   const { t } = useTranslation();
   const client = (
     <AnswerPanel
@@ -133,6 +152,7 @@ export function ResponseTab({ detail, attempt, call }: ResponseTabProps) {
       flow={detail.client_response}
       gaps={gapsOf(detail, "client_response", null)}
       complete={detail.is_complete}
+      rendered={rendered}
     />
   );
   return (
@@ -145,6 +165,7 @@ export function ResponseTab({ detail, attempt, call }: ResponseTabProps) {
               flow={call.response}
               gaps={gapsOf(detail, "upstream_response", call)}
               complete={detail.is_complete}
+              rendered={rendered}
             />
           ) : (
             <SidePanel title={t("capture.answer.fromUpstream")}>
