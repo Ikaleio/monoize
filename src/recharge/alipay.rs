@@ -233,8 +233,9 @@ impl PaymentAdapter for Alipay {
         let get = |key: &str| fields.get(key).map(String::as_str);
         let app_id = config_str(config, "app_id");
         let reason = if get("app_id") != Some(app_id)
-            || get("auth_app_id").is_some_and(|v| v != app_id)
-            || get("seller_id").is_some_and(|v| v != config_str(config, "seller_id"))
+            || get("auth_app_id").is_some_and(|v| !v.is_empty() && v != app_id)
+            || get("seller_id")
+                .is_some_and(|v| !v.is_empty() && v != config_str(config, "seller_id"))
             || get("notify_type").is_some_and(|v| v != "trade_status_sync")
         {
             "wrong Alipay application, seller or event type"
@@ -275,7 +276,13 @@ impl PaymentAdapter for Alipay {
         };
         if data["trade_status"] == "WAIT_BUYER_PAY" && data.get("trade_no").is_none() {
             // Alipay may not have assigned a trade number yet.
-            return Ok(None);
+            return Ok(Some(VerifiedNotification {
+                order_id: order.id.clone(),
+                provider_order_id: None,
+                result: NotifyResult::Waiting,
+                paid_amount: field(&data, "total_amount").map(str::to_owned),
+                paid_currency: Some("CNY".into()),
+            }));
         }
         Ok(Some(payment(config, |k| field(&data, k))?))
     }

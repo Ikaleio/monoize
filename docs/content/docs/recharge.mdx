@@ -53,6 +53,8 @@ Use **Alipay** to take CNY directly through Alipay's desktop checkout. If a gate
 4. After you upload the key, copy **Alipay public key** (支付宝公钥) from the same screen. This is a different key. Monoize rejects your own public key in this field.
 5. In **Payments**, click **Add payment channel**, select **Alipay**, and fill in the name, rate and the four values above. You can paste a PEM block or its Base64 contents. The callback address goes with each order. Saving checks the IDs and keys locally, not whether Alipay recognizes them.
 
+After saving, you can replace either key. To change the App ID, PID or environment, create a new channel and disable the old one. Alipay orders use your order lifetime setting, limited to 1 minute through 15 days.
+
 To test, pay the minimum amount from a different buyer account. Check the order and balance in the wallet, then refund the order from **Payments** and check both accounts. If checkout rejects the signature, check that the uploaded key matches the application private key and that the clock is correct. If checkout works but notifications and lookups fail verification, check **Alipay public key** and the environment.
 
 <Callout type="warn">
@@ -95,7 +97,7 @@ Find the payment in **Payments** under **Orders** and look at its status.
 
 **Pending** or **Expired** means Monoize hasn't confirmed payment. Returning to the wallet isn't proof of payment.
 
-For Alipay, Monoize also checks the trade directly, starting about a minute after the order was placed. It keeps checking unpaid orders through a final check at least 15 minutes after expiry. If a lookup fails, it retries even after a restart. Search the server log for `payment query failed` and the order number. Alipay may have no record at all if the buyer never submitted the payment.
+For Alipay, Monoize also checks the trade directly, starting about a minute after the order was placed. If the buyer never submitted the payment, Alipay may have no record. Monoize checks again until Alipay still reports no trade at least 15 minutes after expiry. If Alipay instead says the buyer can still pay, Monoize keeps checking for up to a day after expiry. Repeated errors slow down checks for that channel. Checks resume after a restart. Search the server log for `payment query failed` and the order number.
 
 Look up the notification history on the payment platform and match what Monoize answered:
 
@@ -142,7 +144,7 @@ The full amount credited by the order is deducted, including anything the user h
 If you see **The refund failed.** and the order status hasn't changed, the refund failed before it started and the balance wasn't touched. Usually the channel has been deleted or its key no longer works. If the status changes to **Refund failed**, the platform refused the refund and the balance has already been added back. Fix the cause and you can click **Refund** again.
 
 <Callout type="warn">
-Always refund Stripe, Alipay and EPay V2 orders from Monoize. A refund made elsewhere or a chargeback doesn't automatically remove credited balance. An Alipay refund notice can flag an already paid order with `alipay_refund_review`. Check the ledger before deducting the refunded portion in **Users**.
+Always refund Stripe, Alipay and EPay V2 orders from Monoize. A refund made elsewhere or a chargeback doesn't automatically remove credited balance. If you see **Check refund** instead of **Refund**, compare the Alipay trade with the wallet ledger before adjusting the balance in **Users**. If you issue a partial refund in the Alipay console and both payment and refund notifications are lost, a trade lookup alone can't detect the partial refund. Monoize may credit the full order.
 </Callout>
 
 ## Stuck on "Refund pending"

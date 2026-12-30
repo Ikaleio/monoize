@@ -431,7 +431,7 @@ function AlipaySettings({ form, fieldId, isEdit, update }: ChannelFields) {
         </p>
       )}
       <p className="text-sm text-muted-foreground">
-        {t("payments.alipayHelp")}
+        {t(isEdit ? "payments.alipayFixed" : "payments.alipayHelp")}
       </p>
     </div>
   );
@@ -472,6 +472,11 @@ function Credentials({
             <Input
               id={fieldId(key)}
               type={field.secret ? "password" : "text"}
+              disabled={
+                isEdit &&
+                form.type_id === "alipay" &&
+                (field.key === "app_id" || field.key === "seller_id")
+              }
               autoComplete="off"
               value={form.config[field.key] ?? ""}
               onChange={(e) => setConfig(field.key, e.target.value)}

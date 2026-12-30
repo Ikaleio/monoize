@@ -76,6 +76,51 @@ async fn lookup(
     Ok(Some(RefundOutcome::Succeeded(refund.reference.clone())))
 }
 
+// Alipay can report an earlier success as a conflicting repeat or a closed
+// trade. Do not release the hold on those, system errors, or unknown codes.
+fn refused(data: &Value) -> bool {
+    if data.get("fund_change").is_some() || data.get("refund_fee").is_some() {
+        return false;
+    }
+    match data["code"].as_str() {
+        Some("20001" | "40001" | "40002" | "40006") => true,
+        Some("40004") => matches!(
+            data["sub_code"].as_str(),
+            Some(
+                "ACQ.ALLOC_AMOUNT_VALIDATE_ERROR"
+                    | "ACQ.BUYER_ENABLE_STATUS_FORBID"
+                    | "ACQ.BUYER_ERROR"
+                    | "ACQ.BUYER_NOT_EXIST"
+                    | "ACQ.CURRENCY_NOT_SUPPORT"
+                    | "ACQ.CUSTOMER_VALIDATE_ERROR"
+                    | "ACQ.ENTERPRISE_PAY_BIZ_ERROR"
+                    | "ACQ.INVALID_PARAMETER"
+                    | "ACQ.NOT_ALLOW_PARTIAL_REFUND"
+                    | "ACQ.ONLINE_TRADE_VOUCHER_NOT_ALLOW_REFUND"
+                    | "ACQ.OVERDRAFT_AGREEMENT_NOT_MATCH"
+                    | "ACQ.OVERDRAFT_ASSIGN_ACCOUNT_INVALID"
+                    | "ACQ.REASON_TRADE_BEEN_FREEZEN"
+                    | "ACQ.REASON_TRADE_REFUND_FEE_ERR"
+                    | "ACQ.REASON_TRADE_STATUS_INVALID"
+                    | "ACQ.REFUNDALLOC_UNAUTH_LIMIT"
+                    | "ACQ.REFUND_ACCOUNT_NOT_EXIST"
+                    | "ACQ.REFUND_AMT_NOT_EQUAL_TOTAL"
+                    | "ACQ.REFUND_CHARGE_ERROR"
+                    | "ACQ.REFUND_FEE_ERROR"
+                    | "ACQ.REFUND_ROYALTY_PAYEE_ACCOUNT_NOT_EXIST"
+                    | "ACQ.SELLER_BALANCE_NOT_ENOUGH"
+                    | "ACQ.TRADE_HAS_FINISHED"
+                    | "ACQ.TRADE_NOT_ALLOW_REFUND"
+                    | "ACQ.TRADE_NOT_EXIST"
+                    | "ACQ.TRADE_SETTLE_ERROR"
+                    | "ACQ.TRADE_STATUS_ERROR"
+                    | "ACQ.USER_NOT_MATCH_ERR"
+            )
+        ),
+        _ => false,
+    }
+}
+
 pub(super) async fn refund(
     order: &RechargeOrder,
     refund: &Refund,
@@ -92,25 +137,8 @@ pub(super) async fn refund(
     request["refund_amount"] = order.pay_amount.clone().into();
     let data = post(config, "alipay.trade.refund", &request).await?;
     check_refund(&data, order, refund, config)?;
-    // A refusal on a retry says nothing about the first call. Even on the first
-    // call, system errors, duplicate references and closed trades are ambiguous.
-    if !retry
-        && data["code"] == "40004"
-        && data.get("fund_change").is_none()
-        && data.get("refund_fee").is_none()
-        && matches!(
-            data["sub_code"].as_str(),
-            Some(
-                "ACQ.SELLER_BALANCE_NOT_ENOUGH"
-                    | "ACQ.TRADE_NOT_ALLOW_REFUND"
-                    | "ACQ.TRADE_HAS_FINISHED"
-                    | "ACQ.INVALID_PARAMETER"
-                    | "ACQ.BUYER_NOT_EXIST"
-                    | "ACQ.REFUND_ACCOUNT_NOT_EXIST"
-                    | "ACQ.CURRENCY_NOT_SUPPORT"
-            )
-        )
-    {
+    // A refusal on a retry says nothing about the first call.
+    if !retry && refused(&data) {
         return Ok(RefundOutcome::Failed(None));
     }
     if data["code"] == "10000"

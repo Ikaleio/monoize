@@ -2269,6 +2269,8 @@
 		},
 		"alipayHelp": "Use the App ID and PID for Website Payment. Paste 2048-bit RSA2 keys in PEM or Base64. Get the Alipay public key from the console, not your own key pair.",
 		"sandbox": "Sandbox",
+		"alipayFixed": "To change the App ID, PID or environment, create a new channel. You can replace either key here.",
+		"alipayRefundReview": "Check refund",
 		"sandboxWarning": "Sandbox payments add real wallet balance for every user. Only enable this channel on a test site. Use separate sandbox credentials.",
 		"alipayInvalidConfig": "Check the numeric App ID and PID. Use a 2048-bit RSA2 application private key and Alipay’s public key, not your application public key.",
 		"notifyUrlHelp": "Register this URL as the webhook endpoint in the Stripe dashboard.",

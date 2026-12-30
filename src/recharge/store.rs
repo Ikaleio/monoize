@@ -4,6 +4,7 @@
 //! write pool on SQLite, `SELECT ... FOR UPDATE` row locks on PostgreSQL.
 
 mod queries;
+pub(crate) use queries::PaymentQueries;
 mod transactions;
 
 use crate::recharge::amount::decimals_equal;

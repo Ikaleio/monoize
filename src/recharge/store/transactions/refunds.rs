@@ -118,7 +118,11 @@ impl UserStore {
             RefundOutcome::Failed(_) => {
                 self.post_refund_delta(&tx, &order, &refund.actor, Some(&refund.reference), true)
                     .await?;
-                ("refund_failed", Some("refund_failed"))
+                let error = match order.error_code.as_deref() {
+                    Some("alipay_refund_review") => "alipay_refund_review",
+                    _ => "refund_failed",
+                };
+                ("refund_failed", Some(error))
             }
             _ => return Ok(()),
         };

@@ -354,8 +354,9 @@ fn spawn_recharge_expiry_sweeper(user_store: UserStore, shutdown: Arc<AtomicBool
         };
         // An unreachable gateway must not delay expiry or refund reconciliation.
         let payments = async {
+            let mut queries = crate::recharge::store::PaymentQueries::default();
             while !shutdown.load(Ordering::Acquire) {
-                user_store.query_due_payments().await;
+                queries.run(&user_store).await;
                 wait().await;
             }
         };

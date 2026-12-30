@@ -2231,6 +2231,8 @@
 		},
 		"alipayHelp": "PC サイト決済を有効にしたアプリの ID と加盟店 ID を入力してください。鍵は 2048 ビットの RSA2（PEM または Base64）です。アプリの公開鍵ではなく、管理画面の Alipay 公開鍵を使います。",
 		"sandbox": "サンドボックス",
+		"alipayFixed": "アプリ ID、加盟店 ID、環境を変更するにはチャネルを新規作成してください。鍵はここで更新できます。",
+		"alipayRefundReview": "返金要確認",
 		"sandboxWarning": "テスト決済でも全ユーザーの実際の残高に反映されます。専用の鍵を使い、テスト環境でのみ有効にしてください。",
 		"alipayInvalidConfig": "アプリ ID と加盟店 ID は数字で入力してください。2048 ビットの RSA2 アプリ秘密鍵と、アプリの公開鍵ではなく Alipay の公開鍵が必要です。",
 		"notifyUrlHelp": "Stripe ダッシュボードでこの URL を Webhook エンドポイントとして登録してください。",

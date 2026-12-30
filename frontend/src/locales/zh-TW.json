@@ -2231,6 +2231,8 @@
 		},
 		"alipayHelp": "填入已開通電腦網站支付的應用程式 ID 和商戶號碼。請使用 2048 位元 RSA2 金鑰，支援 PEM 或 Base64。支付寶公鑰請從開放平台複製，並非自行產生的應用程式公鑰。",
 		"sandbox": "沙箱",
+		"alipayFixed": "如要變更應用程式 ID、商戶號碼或環境，請新增渠道。金鑰可在這裡更換。",
+		"alipayRefundReview": "核對退款",
 		"sandboxWarning": "沙箱付款也會為所有使用者儲值真實餘額。請使用獨立的沙箱金鑰，只在測試網站啟用此管道。",
 		"alipayInvalidConfig": "應用程式 ID 和商戶號碼須為數字。請使用 2048 位元 RSA2 應用程式私鑰和支付寶公鑰，請勿將應用程式公鑰填入支付寶公鑰欄位。",
 		"notifyUrlHelp": "在 Stripe 後台將此位址登記為 Webhook 端點。",

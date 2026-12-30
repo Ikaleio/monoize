@@ -41,6 +41,8 @@ fn pending_recharge_order(
     if channel.type_id == "stripe" {
         // Leave a minute for transport and clock skew at Checkout's 30-minute minimum.
         ttl = ttl.clamp(31 * 60, 24 * 3600);
+    } else if channel.type_id == "alipay" {
+        ttl = ttl.clamp(60, 15 * 24 * 3600);
     }
     let expires = Timestamp::from_second(now.as_second() + ttl).expect("bounded order lifetime");
     // RC-D3: 32 lowercase hex chars, doubling as the merchant order number.

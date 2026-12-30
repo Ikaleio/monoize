@@ -124,9 +124,10 @@ impl UserStore {
     ) -> Result<NotifyOutcome, String> {
         // Our own refund is settled by the signed refund API / refund query,
         // not by a trade notification carrying a cumulative refund amount.
-        if matches!(order.status.as_str(), "refunded" | "refund_pending")
-            && reference.is_some()
-            && reference == order.meta_json["refund"]["reference"].as_str()
+        if order.status == "refunded"
+            || (order.status == "refund_pending"
+                && reference.is_some()
+                && reference == order.meta_json["refund"]["reference"].as_str())
         {
             return Ok(NotifyOutcome::Duplicate);
         }

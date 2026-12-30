@@ -1,7 +1,7 @@
 import { useFilterInput } from "@/hooks/use-filter-input";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ReceiptText, Undo2 } from "lucide-react";
+import { ReceiptText, TriangleAlert, Undo2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -230,6 +230,12 @@ function OrderRow({
   onRefund: (order: RechargeOrder) => void;
 }) {
   const { t } = useTranslation();
+  const warning = order.error_code === "alipay_refund_review" && (
+    <span className="inline-flex items-center gap-1 text-xs font-medium text-error-foreground">
+      <TriangleAlert className="size-4 shrink-0" aria-hidden="true" />
+      {t("payments.alipayRefundReview")}
+    </span>
+  );
   return (
     <DataListRow>
       <DataListDetails
@@ -244,7 +250,7 @@ function OrderRow({
             {order.channel_name} · {formatDateTime(order.created_at)}
           </>
         }
-        value={<OrderStatusBadge status={order.status} />}
+        value={warning || <OrderStatusBadge status={order.status} />}
       >
         <DataListCell label={t("common.created")}>
           <span className="tabular-nums text-muted-foreground">
@@ -281,18 +287,19 @@ function OrderRow({
         <DataListCell label={t("wallet.orderId")}>
           <OrderId id={order.id} errorCode={order.error_code} />
         </DataListCell>
-        <DataListActions>
-          {(order.status === "succeeded" ||
-            order.status === "refund_failed") && (
-            <Button
-              variant="ghost"
-              className="h-11 px-3 sm:h-9"
-              onClick={() => onRefund(order)}
-            >
-              <Undo2 aria-hidden="true" />
-              {t("payments.refund")}
-            </Button>
-          )}
+        <DataListActions className={warning ? "max-md:hidden" : undefined}>
+          {warning ||
+            ((order.status === "succeeded" ||
+              order.status === "refund_failed") && (
+              <Button
+                variant="ghost"
+                className="h-11 px-3 sm:h-9"
+                onClick={() => onRefund(order)}
+              >
+                <Undo2 aria-hidden="true" />
+                {t("payments.refund")}
+              </Button>
+            ))}
         </DataListActions>
       </DataListDetails>
     </DataListRow>

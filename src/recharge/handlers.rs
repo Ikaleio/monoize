@@ -511,11 +511,15 @@ pub async fn update_payment_channel(
         channel.sort_order = sort_order;
     }
     if let Some(mut config) = body.config {
-        if channel.type_id == "alipay" && config["environment"] != channel.config["environment"] {
+        if channel.type_id == "alipay"
+            && ["environment", "app_id", "seller_id"]
+                .iter()
+                .any(|&key| config[key] != channel.config[key])
+        {
             return Err(AppError::new(
                 StatusCode::BAD_REQUEST,
                 "invalid_channel_config",
-                "Create a separate channel for each Alipay environment",
+                "Create a new channel to change the Alipay environment, App ID or PID",
             ));
         }
         // RC-P6: an empty-string secret field keeps the stored value.

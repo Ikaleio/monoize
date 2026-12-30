@@ -139,10 +139,13 @@ struct Envelope<'a> {
 
 pub(super) async fn post(config: &Value, method: &str, biz: &Value) -> Result<Value, String> {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    let fields = signed_fields(config, method, biz, None)?;
+    // Alipay selects the response encoding from the URL, not the form body.
+    let mut fields = signed_fields(config, method, biz, None)?;
+    let charset = fields.remove("charset").expect("signed Alipay charset");
     let response = CLIENT
         .get_or_init(reqwest::Client::new)
         .post(endpoint(config)?)
+        .query(&[("charset", charset)])
         .timeout(Duration::from_secs(10))
         .form(&fields)
         .send()
