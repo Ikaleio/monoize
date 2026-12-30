@@ -68,14 +68,20 @@ jobs:
         run: |
           openssl genpkey -algorithm ED25519 -out key.pem
           openssl pkey -in key.pem -pubout -outform DER | tail -c 32 | base64 > crates/update/public-key.b64
-          openssl req -x509 -newkey rsa:2048 -nodes -keyout tls.pem -out crates/update/localhost.pem -days 1 -subj '//CN=localhost' -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' -addext 'basicConstraints=critical,CA:false' 2>/dev/null || \
-            openssl req -x509 -newkey rsa:2048 -nodes -keyout tls.pem -out crates/update/localhost.pem -days 1 -subj '/CN=localhost' -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' -addext 'basicConstraints=critical,CA:false'
+          export MSYS_NO_PATHCONV=1
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout root.pem -out crates/update/localhost.pem -days 1 -subj '/CN=Monoize Desktop Fixture CA' -addext 'basicConstraints=critical,CA:true' -addext 'keyUsage=critical,keyCertSign,cRLSign' 2>/dev/null
+          openssl req -new -newkey rsa:2048 -nodes -keyout tls.pem -out server.csr -subj '/CN=localhost' 2>/dev/null
+          printf 'subjectAltName=DNS:localhost,IP:127.0.0.1\nbasicConstraints=critical,CA:false\nextendedKeyUsage=serverAuth\n' > extensions
+          openssl x509 -req -in server.csr -CA crates/update/localhost.pem -CAkey root.pem -CAcreateserial -out server.crt -days 1 -extfile extensions
+          unset MSYS_NO_PATHCONV
           python3 - <<'PY'
           from pathlib import Path
           p = Path('Cargo.toml')
           p.write_text(p.read_text().replace('version = "2.0.3"', 'version = "2.0.2"', 1))
           p = Path('crates/update/src/lib.rs')
-          p.write_text(p.read_text().replace('https://monoize.dev/releases','https://127.0.0.1:18443/releases').replace('.https_only(true)', '.https_only(true).add_root_certificate(reqwest::Certificate::from_pem(include_bytes!("../localhost.pem")).unwrap())'))
+          code=p.read_text().replace('https://monoize.dev/releases','https://127.0.0.1:18443/releases')
+          assert '127.0.0.1:18443' in code
+          p.write_text(code.replace('.https_only(true)', '.https_only(true).add_root_certificate(reqwest::Certificate::from_pem(include_bytes!("../localhost.pem")).unwrap())'))
           PY
           cargo build -p monoize-lite --bin monoize-lite
           cd crates/desktop
@@ -139,6 +145,13 @@ jobs:
           github-token: ${{ github.token }}
           name: release-desktop-${{ matrix.platform }}
           path: installers
+      - name: Trust the disposable test root on the Windows runner
+        if: runner.os == 'Windows'
+        timeout-minutes: 1
+        run: |
+          Copy-Item crates/update/localhost.pem root.crt
+          Import-Certificate -FilePath .\root.crt -CertStoreLocation Cert:\LocalMachine\Root
+
       - name: Stage the installed prior app
         shell: bash
         timeout-minutes: 4
@@ -217,7 +230,7 @@ jobs:
                               self.connection.shutdown(socket.SHUT_RDWR); self.connection.close(); return
           server=http.server.ThreadingHTTPServer(('127.0.0.1',18443),Handler)
           tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-          tls.load_cert_chain('crates/update/localhost.pem','tls.pem')
+          tls.load_cert_chain('server.crt','tls.pem')
           server.socket=tls.wrap_socket(server.socket,server_side=True)
           threading.Thread(target=server.serve_forever,daemon=True).start()
           config=home/'.config/monoize/lite.toml'
@@ -235,6 +248,9 @@ jobs:
               start=time.monotonic(); clicked=False; done=False
               while time.monotonic()-start < 140:
                   text=proof.read_text()
+                  if time.monotonic()-start > 20 and not tries:
+                      print('Checking diagnostic',sp.run([lite,'update','--desktop','--check'],capture_output=True))
+                      break
                   if 'click Update' in text and not clicked:
                       clicked=True; shot('offer')
                   if len(tries)==3 and not Path('shots/progress.png').exists(): shot('progress')
