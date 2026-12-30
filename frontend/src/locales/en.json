@@ -1997,7 +1997,10 @@
 			"addedCount": "{{count}} added",
 			"removedCount": "{{count}} removed",
 			"equal": "Both requests are the same.",
+			"onlyHistory": "Apart from the earlier conversation, both requests are the same.",
 			"same": "{{count}} unchanged",
+			"held": "{{count}} already held by the upstream, not sent again",
+			"restored": "{{count}} filled in from the earlier conversation",
 			"wholeText": "Show whole text",
 			"findChange": "Show what changed in this text"
 		},

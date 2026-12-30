@@ -4,8 +4,10 @@ import type {
   CaptureCall,
   CaptureDetail,
   CaptureTransform,
+  Json,
 } from "@/lib/request-capture-types";
 import { DiffView } from "./diff-view";
+import type { History } from "./json-diff";
 import { JsonPane } from "./json-tree";
 import {
   EmptyNote,
@@ -42,6 +44,22 @@ function Transforms({ transforms }: { transforms: CaptureTransform[] }) {
   );
 }
 
+function continuesResponse(body: Json): boolean {
+  return (
+    body !== null &&
+    typeof body === "object" &&
+    !Array.isArray(body) &&
+    typeof body.previous_response_id === "string"
+  );
+}
+
+/** Takes the bodies as they were sent, because the common form has another name for the field. */
+function historyOf(client: Json, upstream: Json): History | null {
+  const isContinued = continuesResponse(client);
+  if (isContinued === continuesResponse(upstream)) return null;
+  return isContinued ? "restored" : "held";
+}
+
 interface RequestTabProps {
   detail: CaptureDetail;
   attempt: CaptureAttempt | null;
@@ -73,7 +91,7 @@ export function RequestTab({ detail, attempt, call }: RequestTabProps) {
           {t("capture.request.commonForm")}
         </p>
       ) : null}
-      {call?.compare ? (
+      {sent && call?.compare ? (
         <div className="overflow-clip rounded-lg border bg-card">
           <div className="hidden grid-cols-2 border-b bg-muted/30 text-sm font-medium md:grid">
             <h3 className="px-3 py-2">{t("capture.request.client")}</h3>
@@ -84,6 +102,7 @@ export function RequestTab({ detail, attempt, call }: RequestTabProps) {
           <DiffView
             client={call.compare.client}
             upstream={call.compare.upstream}
+            history={historyOf(sent.body, call.body)}
           />
         </div>
       ) : attempt ? (

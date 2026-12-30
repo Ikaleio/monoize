@@ -1973,7 +1973,10 @@
 			"addedCount_other": "追加 {{count}} 件",
 			"removedCount_other": "削除 {{count}} 件",
 			"equal": "両方のリクエストは同じです。",
+			"onlyHistory": "以前の会話を除き、両方のリクエストは同じです。",
 			"same_other": "変更なし {{count}} 件",
+			"held_other": "上流が保持済みのため再送なし {{count}} 件",
+			"restored_other": "以前の会話から補完 {{count}} 件",
 			"wholeText": "全文を表示",
 			"findChange": "このテキストの変更箇所を表示"
 		},

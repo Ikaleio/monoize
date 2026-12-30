@@ -10,6 +10,7 @@ import {
   type DiffCounts,
   type DiffName,
   type DiffNode,
+  type History,
 } from "./json-diff";
 import { JsonLeaf, JsonName, JsonTree, ShowMore } from "./json-tree";
 import { InlineAction, LongText } from "./text-value";
@@ -311,6 +312,24 @@ function Node({ node, depth }: { node: DiffNode; depth: number }) {
           <NoCell />
         </Row>
       );
+    case "held":
+      return (
+        <Row>
+          <Cell side="left" depth={depth}>
+            <Value name={node.name} side="left" value={node.value} />
+          </Cell>
+          <NoCell />
+        </Row>
+      );
+    case "restored":
+      return (
+        <Row>
+          <NoCell />
+          <Cell side="right" depth={depth}>
+            <Value name={node.name} side="right" value={node.value} />
+          </Cell>
+        </Row>
+      );
     case "same":
       if (isLeaf(node.value)) {
         return (
@@ -345,13 +364,16 @@ function foldTitle(nodes: DiffNode[]): string {
     return names.join(", ") + (nodes.length > names.length ? ", …" : "");
   }
   const last = nodes[nodes.length - 1].name;
-  const from = first.name.right;
-  const to = last !== null && typeof last === "object" ? last.right : from;
+  const side = first.name.right === null ? "left" : "right";
+  const from = first.name[side];
+  const to = last !== null && typeof last === "object" ? last[side] : from;
   return from === to ? `[${from}]` : `[${from}–${to}]`;
 }
 
-/** Neighbours that both sides share, folded into one line. */
-function SameFold({ nodes, depth }: { nodes: DiffNode[]; depth: number }) {
+const FOLDS: readonly string[] = ["same", "held", "restored"];
+
+/** Neighbours of one kind that need no attention, folded into one line. */
+function Fold({ nodes, depth }: { nodes: DiffNode[]; depth: number }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [shown, setShown] = useState(STEP);
@@ -372,10 +394,10 @@ function SameFold({ nodes, depth }: { nodes: DiffNode[]; depth: number }) {
             open && "rotate-90",
           )}
         />
-        <span className="shrink-0">
-          {t("capture.diff.same", { count: nodes.length })}
+        <span>
+          {t(`capture.diff.${nodes[0].kind}`, { count: nodes.length })}
         </span>
-        <span className="truncate font-mono">{title}</span>
+        <span className="min-w-12 truncate font-mono">{title}</span>
       </button>
       {open
         ? nodes
@@ -394,8 +416,8 @@ function SameFold({ nodes, depth }: { nodes: DiffNode[]; depth: number }) {
   );
 }
 
-/** Runs of equal neighbours become one entry. A single short value costs no more room than its fold. */
-function groupSame(nodes: DiffNode[]): Array<DiffNode | DiffNode[]> {
+/** Runs to fold become one entry. A single short value costs no more room than its fold. */
+function groupFolds(nodes: DiffNode[]): Array<DiffNode | DiffNode[]> {
   const groups: Array<DiffNode | DiffNode[]> = [];
   let run: DiffNode[] = [];
   const flush = () => {
@@ -406,7 +428,8 @@ function groupSame(nodes: DiffNode[]): Array<DiffNode | DiffNode[]> {
     run = [];
   };
   for (const node of nodes) {
-    if (node.kind === "same") {
+    if (FOLDS.includes(node.kind)) {
+      if (run[0]?.kind !== node.kind) flush();
       run.push(node);
     } else {
       flush();
@@ -419,14 +442,14 @@ function groupSame(nodes: DiffNode[]): Array<DiffNode | DiffNode[]> {
 
 function DiffNodes({ nodes, depth }: { nodes: DiffNode[]; depth: number }) {
   const [shown, setShown] = useState(STEP);
-  const groups = useMemo(() => groupSame(nodes), [nodes]);
+  const groups = useMemo(() => groupFolds(nodes), [nodes]);
   return (
     <>
       {groups
         .slice(0, shown)
         .map((group, index) =>
           Array.isArray(group) ? (
-            <SameFold key={index} nodes={group} depth={depth} />
+            <Fold key={index} nodes={group} depth={depth} />
           ) : (
             <Node key={index} node={group} depth={depth} />
           ),
@@ -445,12 +468,17 @@ function DiffNodes({ nodes, depth }: { nodes: DiffNode[]; depth: number }) {
 export function DiffView({
   client,
   upstream,
+  history,
 }: {
   client: Json;
   upstream: Json;
+  history: History | null;
 }) {
   const { t } = useTranslation();
-  const root = useMemo(() => diffJson(client, upstream), [client, upstream]);
+  const root = useMemo(
+    () => diffJson(client, upstream, history),
+    [client, upstream, history],
+  );
   const counts = useMemo(() => countDiff(root), [root]);
   const marks = (Object.keys(MARKS) as Mark[]).filter(
     (mark) => counts[mark] > 0,
@@ -458,7 +486,15 @@ export function DiffView({
   return (
     <>
       <p className="flex flex-wrap gap-x-4 gap-y-1 border-b px-3 py-2 text-xs">
-        {marks.length === 0 ? <span>{t("capture.diff.equal")}</span> : null}
+        {marks.length === 0 ? (
+          <span>
+            {t(
+              root.kind === "same"
+                ? "capture.diff.equal"
+                : "capture.diff.onlyHistory",
+            )}
+          </span>
+        ) : null}
         {marks.map((mark) => (
           <span key={mark} className={cn("tabular-nums", MARKS[mark].text)}>
             <span aria-hidden="true" className="mr-1 font-mono font-semibold">
@@ -470,7 +506,7 @@ export function DiffView({
       </p>
       <div className="py-1 font-mono text-xs leading-relaxed">
         {root.kind === "same" ? (
-          <SameFold nodes={[root]} depth={0} />
+          <Fold nodes={[root]} depth={0} />
         ) : (
           <Node node={root} depth={0} />
         )}

@@ -1973,7 +1973,10 @@
 			"addedCount_other": "{{count}} 处新增",
 			"removedCount_other": "{{count}} 处删除",
 			"equal": "两边的请求完全一样。",
+			"onlyHistory": "除了之前的对话，两边的请求完全一样。",
 			"same_other": "{{count}} 项没有变化",
+			"held_other": "前 {{count}} 条上游已经有了，没有重发",
+			"restored_other": "从之前的对话补上了 {{count}} 条",
 			"wholeText": "显示全文",
 			"findChange": "显示这段文本改了哪里"
 		},

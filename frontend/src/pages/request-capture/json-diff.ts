@@ -4,8 +4,14 @@ import { clipOf, type Json } from "@/lib/request-capture-types";
 export type DiffName =
   string | { left: number | null; right: number | null } | null;
 
+/**
+ * Why one side has the earlier conversation and the other does not: the upstream `held` it from
+ * its last response, or it was `restored` for a client that named its last response.
+ */
+export type History = "held" | "restored";
+
 export type DiffNode = { name: DiffName } & (
-  | { kind: "same" | "added" | "removed"; value: Json }
+  | { kind: "same" | "added" | "removed" | History; value: Json }
   | { kind: "changed"; left: Json; right: Json }
   | { kind: "nested"; array: boolean; children: DiffNode[] }
 );
@@ -338,15 +344,56 @@ class Differ {
   }
 }
 
-export function diffJson(left: Json, right: Json): DiffNode {
-  return new Differ().diff(null, left, right);
+function childOf(node: DiffNode | undefined, name: string) {
+  return node?.kind === "nested"
+    ? node.children.find((child) => child.name === name)
+    : undefined;
+}
+
+/** The history is the first run of items that only one side has. */
+function markHistory(node: DiffNode | undefined, history: History) {
+  if (node?.kind !== "nested" || !node.array) return;
+  const [own, other] =
+    history === "held" ? ["removed", "added"] : ["added", "removed"];
+  const nodes = node.children;
+  const start = nodes.findIndex(({ kind }) => kind === own);
+  if (start < 0) return;
+  let end = start;
+  while (nodes[end]?.kind === own) end += 1;
+  // Without a shared item after it, the run also has the new items that were rewritten.
+  if (nodes.slice(end).every(({ kind }) => kind === other))
+    end -= nodes.filter(({ kind }) => kind === other).length;
+  for (let index = start; index < end; index += 1) {
+    const { name, value } = nodes[index] as Extract<DiffNode, { value: Json }>;
+    nodes[index] = { name, value, kind: history };
+  }
+}
+
+export function diffJson(
+  left: Json,
+  right: Json,
+  history: History | null = null,
+): DiffNode {
+  const root = new Differ().diff(null, left, right);
+  if (history) {
+    const input = childOf(root, "input");
+    // The common form keeps the conversation in two lists.
+    for (const list of [
+      input,
+      childOf(input, "messages"),
+      childOf(input, "nodes"),
+    ])
+      markHistory(list, history);
+  }
+  return root;
 }
 
 export function countDiff(node: DiffNode): DiffCounts {
   const counts: DiffCounts = { changed: 0, added: 0, removed: 0 };
   const visit = (current: DiffNode) => {
     if (current.kind === "nested") current.children.forEach(visit);
-    else if (current.kind !== "same") counts[current.kind] += 1;
+    else if (current.kind in counts)
+      counts[current.kind as keyof DiffCounts] += 1;
   };
   visit(node);
   return counts;
