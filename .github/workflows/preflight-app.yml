@@ -107,7 +107,14 @@ jobs:
               const item = '[role=menuitem]';
               if (!document.querySelector(item) && !document.querySelector('#app_update')) {
                 const trigger = visible('button','127.0.0.1:40550') || visible('button','Running');
-                if (!trigger) return;
+                if (!trigger) {
+                  const open = document.querySelector('button[aria-label="Open navigation"]');
+                  if (open && open.getBoundingClientRect().width) {
+                    open.click();
+                    await pause(500);
+                  }
+                  return;
+                }
                 trigger.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,pointerType:'mouse'}));
                 await pause(400);
               }
@@ -117,6 +124,7 @@ jobs:
               }
               const action = document.querySelector('#app_update') || visible(item,last === 'failed' ? 'Check again' : 'Update to');
               if (!action || action.disabled) return;
+              action.scrollIntoView({block:'nearest'});
               if (last === 'available') phase++;
               proof('click '+action.textContent+' '+phase);
               await pause(900);
@@ -248,7 +256,7 @@ jobs:
               start=time.monotonic(); clicked=False; done=False
               while time.monotonic()-start < 140:
                   text=proof.read_text()
-                  if time.monotonic()-start > 20 and not tries:
+                  if time.monotonic()-start > 30 and not tries:
                       print('Checking diagnostic',sp.run([lite,'update','--desktop','--check'],capture_output=True))
                       break
                   if 'click Update' in text and not clicked:
