@@ -3,6 +3,7 @@
 //! dashboard API handlers.
 
 pub mod amount;
+mod alipay;
 mod epay;
 pub mod handlers;
 mod refunds;
@@ -158,6 +159,7 @@ static STRIPE: stripe::StripeAdapter = stripe::StripeAdapter;
 /// Resolves the protocol selected when the channel was created.
 pub fn adapter_for(type_id: &str) -> Option<&'static dyn PaymentAdapter> {
     match type_id {
+        "alipay" => Some(&alipay::Alipay),
         "epay" => Some(&EPAY),
         "epay_v2" => Some(&EPAY_V2),
         "stripe" => Some(&STRIPE),
