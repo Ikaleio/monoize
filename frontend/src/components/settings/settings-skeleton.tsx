@@ -9,11 +9,8 @@ import { SettingsBody } from "./settings-layout";
 export function SettingsPageSkeleton() {
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex flex-col gap-2 pb-1 max-md:hidden">
-        <Skeleton className="h-8 w-40" />
-        <Skeleton className="h-4 w-64 max-w-full" />
-      </div>
       <SettingsBody
+        header={<Skeleton className="mb-1 h-9 w-40 max-md:hidden" />}
         aside={
           <>
             <Skeleton className="h-9 w-full" />

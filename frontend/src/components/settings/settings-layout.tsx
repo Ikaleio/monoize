@@ -17,20 +17,23 @@ import { useSettingsRowState } from "./settings-context";
 import { useEntryVisible, useGroupVisible } from "./settings-search";
 
 interface SettingsBodyProps {
+  header: ReactNode;
   /** Search input and category navigation. */
   aside: ReactNode;
   children: ReactNode;
 }
 
 /**
- * Settings body geometry (SSU-5): a sticky 13rem left column beside the content from
- * a 56rem container width; one stacked column below it.
+ * Settings body geometry (SSU-5): a 13rem left column beside the content from a 56rem
+ * container width; one stacked column below it. The left column starts at the top of the
+ * scroll pane, title included, so it is stuck from the first pixel and never moves.
  */
-export function SettingsBody({ aside, children }: SettingsBodyProps) {
+export function SettingsBody({ header, aside, children }: SettingsBodyProps) {
   return (
     <div className="min-w-0 [container-type:inline-size]">
       <div className="flex flex-col gap-3 md:gap-6 [@container(min-width:56rem)]:grid [@container(min-width:56rem)]:grid-cols-[13rem_minmax(0,1fr)] [@container(min-width:56rem)]:items-start [@container(min-width:56rem)]:gap-10">
         <div className="flex min-w-0 flex-col gap-2 md:gap-3 [@container(min-width:56rem)]:sticky [@container(min-width:56rem)]:top-0">
+          {header}
           {aside}
         </div>
         <div className="flex min-w-0 flex-col gap-6">{children}</div>

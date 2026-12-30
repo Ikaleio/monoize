@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
-import { CircleAlert, CreditCard, Pencil, Trash2 } from "lucide-react";
+import { CreditCard, Pencil, Trash2, TriangleAlert } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -81,7 +81,7 @@ export function ChannelsTab({ onEdit }: ChannelsTabProps) {
     <>
       {originUnset ? (
         <Alert variant="destructive" className="mb-3">
-          <CircleAlert aria-hidden="true" />
+          <TriangleAlert aria-hidden="true" />
           <AlertTitle>{t("payments.originUnsetTitle")}</AlertTitle>
           <AlertDescription>
             <Link

@@ -561,8 +561,8 @@ export function SettingsPage() {
 
   return (
     <PageWrapper className="flex min-w-0 flex-col gap-6">
-      {header}
       <SettingsBody
+        header={header}
         aside={
           <>
             <TableToolbarSearch

@@ -113,7 +113,7 @@ export function SettingsCategoryNav({
       <LayoutGroup id="settings-category-nav">
         <div
           ref={listRef}
-          className="flex gap-1 overflow-x-auto [@container(min-width:56rem)]:max-h-[calc(100dvh-9rem)] [@container(min-width:56rem)]:flex-col [@container(min-width:56rem)]:gap-4 [@container(min-width:56rem)]:overflow-y-auto"
+          className="flex gap-1 overflow-x-auto [@container(min-width:56rem)]:max-h-[calc(100dvh-10rem)] [@container(min-width:56rem)]:flex-col [@container(min-width:56rem)]:gap-4 [@container(min-width:56rem)]:overflow-y-auto"
         >
           {SECTIONS.map((section) => (
             <div key={section.id} className="shrink-0">
