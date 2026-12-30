@@ -94,6 +94,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261227_000084_channel_ip_version::Migration),
             Box::new(m20261227_000085_request_capture_files::Migration),
             Box::new(m20261230_000086_recharge_queries::Migration),
+            Box::new(m20261230_000088_request_log_arrived_at_once::Migration),
         ]
     }
 }
@@ -323,3 +324,4 @@ mod m20261225_000083_forwarding_from_whitelist;
 mod m20261227_000084_channel_ip_version;
 mod m20261227_000085_request_capture_files;
 mod m20261230_000086_recharge_queries;
+mod m20261230_000088_request_log_arrived_at_once;

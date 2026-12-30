@@ -312,6 +312,7 @@ fn base_request_log(
         session_affinity_value: None,
         session_ids: auth.client_session_ids.clone(),
         upstream_dispatch: None,
+        arrived_at_once: false,
         created_at: request_created_at(context.started_at),
     }
 }
@@ -553,6 +554,7 @@ pub(super) fn spawn_request_log(
     log.tried_providers_json = tried_providers_json(&success.tried_providers);
     log.upstream_response_model = success.upstream_response_model;
     log.upstream_dispatch = success.upstream_dispatch;
+    log.arrived_at_once = success.meter.is_some_and(|meter| meter.arrived_at_once());
     apply_usage_fields(&mut log, success.usage);
     apply_client_gone_if_needed(&mut log, success.client_gone);
     submit_terminal_log(state, claim, log);

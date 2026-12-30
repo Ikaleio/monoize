@@ -1730,6 +1730,7 @@
 		"requestIp": "IP",
 		"streamBadge": "流",
 		"nonStreamBadge": "非流",
+		"arrivedAtOnce": "正文是一下子到齐的，上游攒完才发，没有真正流式输出。",
 		"searchPlaceholder": "搜索日志、会话 ID 或用量",
 		"searchHelp": "搜索语法",
 		"searchTime": "空格表示同时满足。时间按本地时区，可加日期或范围，如 2026/12/15 14:30-14:35。",

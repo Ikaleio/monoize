@@ -1730,6 +1730,7 @@
 		"requestIp": "IP",
 		"streamBadge": "S",
 		"nonStreamBadge": "N",
+		"arrivedAtOnce": "本文が一度に届きました。アップストリームはためてから送っており、実際にはストリーミングしていません。",
 		"searchPlaceholder": "ログ、セッション ID、使用量を検索",
 		"searchHelp": "検索構文",
 		"searchTime": "スペースで区切るとすべての条件を適用します。日時は現地時間で指定します。例 2026/12/15 14:30-14:35",

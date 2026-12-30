@@ -1730,6 +1730,7 @@
 		"requestIp": "IP",
 		"streamBadge": "串",
 		"nonStreamBadge": "非串",
+		"arrivedAtOnce": "正文是一口氣到齊的，上游攢完才送，沒有真正串流輸出。",
 		"searchPlaceholder": "搜尋日誌、會話 ID 或用量",
 		"searchHelp": "搜尋語法",
 		"searchTime": "空格表示同時符合。時間使用本地時區，可加日期或範圍，如 2026/12/15 14:30-14:35。",

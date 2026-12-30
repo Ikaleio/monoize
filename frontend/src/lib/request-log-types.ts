@@ -97,6 +97,8 @@ export interface RequestLog {
   session_affinity_value?: string | null;
   /** Admin-only: how the serving attempt sent its input to a Responses upstream. */
   upstream_dispatch?: UpstreamDispatch;
+  /** Admin-only: the upstream sent the whole text of the stream in one go. */
+  arrived_at_once?: boolean;
   provider: RequestLogProvider;
   channel: RequestLogChannel;
   affinity?: RequestLogAffinity;

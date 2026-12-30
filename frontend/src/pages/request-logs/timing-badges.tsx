@@ -42,6 +42,11 @@ function TimingTooltip({
       {ttft != null && row(t("requestLogs.ttft"), ttft)}
       {ttfb != null && row(t("requestLogs.ttfb"), ttfb)}
       {row(t("requestLogs.tps"), tps ? `${tps.value.toFixed(2)} t/s` : "—")}
+      {log.arrived_at_once && (
+        <p className="max-w-56 border-t border-border/50 pt-1 text-warning-foreground">
+          {t("requestLogs.arrivedAtOnce")}
+        </p>
+      )}
       {attemptRows.length > 0 && (
         <div className="border-t border-border/50 pt-1 mt-1">
           <RetryAttemptList rows={attemptRows} t={t} />
@@ -95,12 +100,17 @@ export function TimingBadges({
           )}
           <Badge
             variant="secondary"
-            className={log.is_stream ? infoBadge : warningBadge}
+            className={
+              log.is_stream && !log.arrived_at_once ? infoBadge : warningBadge
+            }
           >
             {t(
               log.is_stream
                 ? "requestLogs.streamBadge"
                 : "requestLogs.nonStreamBadge",
+            )}
+            {log.arrived_at_once && (
+              <span className="sr-only">{t("requestLogs.arrivedAtOnce")}</span>
             )}
           </Badge>
         </>

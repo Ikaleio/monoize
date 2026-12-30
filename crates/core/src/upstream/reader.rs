@@ -189,6 +189,14 @@ pub enum Ending {
     Error(ApiError),
 }
 
+/// The text of a stream while it arrived from the upstream.
+#[derive(Debug)]
+struct Arrival {
+    first: Instant,
+    last: Instant,
+    bytes: u64,
+}
+
 /// What the gateway settles and logs a stream by.
 #[derive(Debug, Default)]
 pub struct Meter {
@@ -215,9 +223,45 @@ pub struct Meter {
     pub ending: Option<Ending>,
     /// The gateway stopped the answer because the client had left.
     pub is_cut: bool,
+    arrival: Option<Arrival>,
 }
 
 impl Meter {
+    /// Whether an upstream sent a long text faster than any model writes, so that it had held the
+    /// text back instead of streaming it. In recorded streams, texts that were streamed came at
+    /// 21 KB/s or less, and those that were held back at 200 KB/s or more.
+    pub fn arrived_at_once(&self) -> bool {
+        const MIN_BYTES: u64 = 1000;
+        const BYTES_PER_SECOND: f64 = 50_000.0;
+        self.arrival.as_ref().is_some_and(|text| {
+            let seconds = text.last.duration_since(text.first).as_secs_f64();
+            text.bytes >= MIN_BYTES && text.bytes as f64 >= seconds * BYTES_PER_SECOND
+        })
+    }
+
+    fn note_arrival(&mut self, events: &[StreamEvent]) {
+        let bytes: usize = events
+            .iter()
+            .map(|event| match &event.kind {
+                EventKind::NodeDelta {
+                    delta: Delta::Text { text, .. },
+                    ..
+                } => payload::text_len(text),
+                _ => 0,
+            })
+            .sum();
+        if bytes > 0 {
+            let now = Instant::now();
+            let arrival = self.arrival.get_or_insert(Arrival {
+                first: now,
+                last: now,
+                bytes: 0,
+            });
+            arrival.last = now;
+            arrival.bytes += bytes as u64;
+        }
+    }
+
     /// The accounts of a complete response.
     pub(crate) fn of(response: &Response) -> Self {
         let Response { head, output, end } = response;
@@ -507,6 +551,18 @@ impl EventReader {
                 }
             }
         };
+        // What the gateway replays itself says nothing about the upstream.
+        let is_live = !matches!(
+            self.feed,
+            Feed::Replay(_)
+                | Feed::Native {
+                    source: Source::Local(_),
+                    ..
+                }
+        );
+        if is_live {
+            self.meter.note_arrival(&events);
+        }
         self.meter.observe(&events, self.started_at);
         Ok(Some(events))
     }

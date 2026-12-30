@@ -66,6 +66,7 @@ pub struct InsertRequestLog {
     pub affinity_target: Option<String>,
     pub session_affinity_value: Option<String>,
     pub upstream_dispatch: Option<monoize_core::upstream_websocket::UpstreamDispatch>,
+    pub arrived_at_once: bool,
     pub created_at: Timestamp,
 }
 
@@ -94,6 +95,7 @@ impl InsertRequestLog {
             tried_providers: self.tried_providers_json.clone(),
             session_affinity_value: self.session_affinity_value.clone(),
             upstream_dispatch: self.upstream_dispatch,
+            arrived_at_once: self.arrived_at_once,
             // RCV-L3: SSE snapshots are emitted before capture persistence
             // completes, so live rows always report no capture.
             has_capture: Some(false),

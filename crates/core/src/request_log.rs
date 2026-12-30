@@ -125,6 +125,9 @@ pub struct RequestLogRow {
     pub session_affinity_value: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub upstream_dispatch: Option<crate::upstream_websocket::UpstreamDispatch>,
+    /// The upstream sent the whole text of a stream in one go. Only admins see it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub arrived_at_once: bool,
     pub provider: RequestLogProvider,
     pub channel: RequestLogChannel,
     pub affinity: RequestLogAffinity,
@@ -167,10 +170,11 @@ impl RequestLogRow {
         }
     }
     /// RL-API15: removes upstream details that only admins read: the actual
-    /// upstream response model and how the input was sent.
+    /// upstream response model, how the input was sent and how the text came.
     pub fn hide_admin_details(&mut self) {
         self.upstream_response_model = None;
         self.upstream_dispatch = None;
+        self.arrived_at_once = false;
     }
 }
 

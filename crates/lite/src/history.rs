@@ -146,6 +146,7 @@ impl History {
             }
             .into();
             row.upstream_dispatch = success.upstream_dispatch;
+            row.arrived_at_once = success.meter.is_some_and(|meter| meter.arrived_at_once());
             row.upstream_response_model = success.upstream_response_model.clone();
         }
         if let Some(error) = error {

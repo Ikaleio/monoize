@@ -70,6 +70,7 @@ pub struct Model {
     pub session_ids_json: Option<String>,
     #[sea_orm(column_type = "Text")]
     pub upstream_dispatch_json: Option<String>,
+    pub arrived_at_once: Option<i32>,
     #[sea_orm(column_type = "Text")]
     pub created_at: String,
     pub created_at_unix_ms: Option<i64>,

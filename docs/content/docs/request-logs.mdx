@@ -30,6 +30,8 @@ The **Duration** column has a few small badges. From left to right:
 
 Hover over them to see **TTFT** and TPS as well. TTFT is the time until the first content token arrived, and it's what decides how fast a reply feels. If the first byte came quickly but TTFT is long, the upstream accepted the request right away and the model was queued or thinking. TPS is output tokens per second. For streaming requests it's measured from the first token.
 
+Admins see **S** in yellow when a long reply arrived all at once. The upstream collected the text and then sent it in one go, so the client asked for a stream but didn't really get one.
+
 The small text under **In** shows how many tokens were read from the cache and what share of total input that is. Hover over **Cost** for the full breakdown, which [How a request is billed](./billing.mdx) explains. IP addresses are blurred until you click the eye icon to the right of the search box.
 
 Below the model name, admins also see the Channel and two kinds of marker. **Sticky** means the request stayed on the route its session was already bound to. [How a request picks its route](./routing.mdx) explains why. The small square next to it is **Upstream dispatch**, which tells you how the conversation was sent to the upstream. **Full input** means all of it was sent. **Delta continuation** means only the new part was sent. **Replayed full input** means the upstream couldn't find the earlier content, so everything had to be sent again. The last two are covered in [WebSocket and incremental requests](./websocket.mdx).
