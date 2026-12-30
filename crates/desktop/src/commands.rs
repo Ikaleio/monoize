@@ -149,6 +149,27 @@ fn engine(argument: &str) -> Result<String, Failure> {
 }
 
 fn install() -> Result<(), Failure> {
+    #[cfg(target_os = "macos")]
+    {
+        // launchd records an absolute path, even when upgrading an existing service.
+        use crate::preferences::Language;
+        let path = env::current_exe().map_err(Failure::other)?;
+        if path.starts_with("/Volumes")
+            || path
+                .components()
+                .any(|p| p.as_os_str() == "AppTranslocation")
+        {
+            let language = Preferences::load().unwrap_or_default().language.resolved();
+            return Err(Failure::other(match language {
+                Language::Chinese => "请先将 Monoize 移到“应用程序”文件夹，再从那里打开它。",
+                Language::Traditional => "請先將 Monoize 移到「應用程式」檔案夾，再從那裡打開它。",
+                Language::Japanese => {
+                    "先に Monoize を「アプリケーション」フォルダに移して、そこから開いてください。"
+                }
+                _ => "Move Monoize to Applications first, then open it there.",
+            }));
+        }
+    }
     engine("install").map(|_| ())
 }
 

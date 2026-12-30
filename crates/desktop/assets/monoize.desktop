@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Monoize
+Comment=Manage your local AI gateway
+Exec=monoize-desktop
+Icon=monoize
+Terminal=false
+Categories=Development;Network;
+StartupWMClass=monoize-desktop

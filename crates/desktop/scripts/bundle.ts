@@ -3,28 +3,20 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readdirSync,
   renameSync,
   rmSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
-
-const desktop = resolve(import.meta.dir, "..");
-const root = resolve(desktop, "../..");
-const frontend = join(root, "frontend");
-const target = join(desktop, "target");
+import { basename, join } from "node:path";
+import {
+  desktop,
+  frontend,
+  licences,
+  root,
+  run,
+  target,
+  version,
+} from "./package";
 const output = join(target, "Monoize.app");
-
-function run(cwd: string, ...cmd: string[]) {
-  const result = Bun.spawnSync(cmd, {
-    cwd,
-    stdin: "ignore",
-    stdout: "inherit",
-    stderr: "inherit",
-  });
-  if (!result.success)
-    throw new Error(cmd.join(" ") + " failed with exit " + result.exitCode);
-}
 
 function icon(stage: string, resources: string) {
   const icons = join(stage, "Monoize.iconset");
@@ -86,28 +78,19 @@ async function bundle(stage: string) {
   const contents = join(app, "Contents");
   const bin = join(contents, "MacOS");
   const resources = join(contents, "Resources");
-  const licences = join(resources, "Licenses");
-  const fonts = join(frontend, "src/features/fonts");
+  const notices = join(resources, "Licenses");
   mkdirSync(bin, { recursive: true });
-  mkdirSync(licences, { recursive: true });
+  mkdirSync(notices, { recursive: true });
   copyFileSync(join(target, "release/monoize-desktop"), join(bin, "Monoize"));
   copyFileSync(
     join(root, "target/release/monoize-lite"),
     join(bin, "monoize-lite"),
   );
-  const manifest = Bun.TOML.parse(
-    await Bun.file(join(root, "Cargo.toml")).text(),
-  );
-  const version = manifest.workspace.package.version.split("-")[0];
-  await Bun.write(join(contents, "Info.plist"), plist(version));
+  await Bun.write(join(contents, "Info.plist"), plist(version.split("-")[0]));
   run(contents, "plutil", "-lint", "Info.plist");
   icon(stage, resources);
-  const notices = readdirSync(fonts).filter((name) =>
-    name.endsWith("-OFL.txt"),
-  );
-  if (!notices.length) throw new Error("No font licences found");
-  for (const name of notices)
-    copyFileSync(join(fonts, name), join(licences, name));
+  for (const source of licences())
+    copyFileSync(source, join(notices, basename(source)));
   // Sign inside out, so that the outer seal covers the bundled engine.
   run(bin, "codesign", "--force", "--sign", "-", "monoize-lite");
   run(stage, "codesign", "--force", "--sign", "-", app);
@@ -125,9 +108,12 @@ async function bundle(stage: string) {
 
 if (process.platform !== "darwin")
   throw new Error("Building Monoize.app requires macOS");
-run(frontend, "bun", "run", "build:desktop");
-run(root, "mbx", "build", "--release", "--locked", "-p", "monoize-lite");
-run(desktop, "mbx", "build", "--release", "--locked");
+if (!process.argv.includes("--prebuilt")) {
+  const cargo = Bun.which("mbx") ?? "cargo";
+  run(frontend, "bun", "run", "build:desktop");
+  run(root, cargo, "build", "--release", "--locked", "-p", "monoize-lite");
+  run(desktop, cargo, "build", "--release", "--locked");
+}
 const stage = mkdtempSync(join(target, ".bundle-"));
 try {
   await bundle(stage);

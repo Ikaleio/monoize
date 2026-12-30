@@ -91,22 +91,7 @@ struct Labels {
 
 fn labels(language: Language) -> Labels {
     use Language::*;
-    let locale = sys_locale::get_locale()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let lang = match language {
-        System if locale.starts_with("ja") => Japanese,
-        System
-            if locale.starts_with("zh")
-                && ["hant", "tw", "hk", "mo"]
-                    .iter()
-                    .any(|tag| locale.contains(tag)) =>
-        {
-            Traditional
-        }
-        System if locale.starts_with("zh") => Chinese,
-        other => other,
-    };
+    let lang = language.resolved();
     let text = |en, zh, tw, ja| match lang {
         Chinese => zh,
         Traditional => tw,

@@ -23,6 +23,29 @@ pub enum Language {
     Japanese,
 }
 
+impl Language {
+    pub fn resolved(self) -> Self {
+        if !matches!(self, Self::System) {
+            return self;
+        }
+        let locale = sys_locale::get_locale()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if locale.starts_with("ja") {
+            Self::Japanese
+        } else if !locale.starts_with("zh") {
+            Self::English
+        } else if ["hant", "tw", "hk", "mo"]
+            .iter()
+            .any(|tag| locale.contains(tag))
+        {
+            Self::Traditional
+        } else {
+            Self::Chinese
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Appearance {

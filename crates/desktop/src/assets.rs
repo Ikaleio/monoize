@@ -15,6 +15,7 @@ pub fn changes_clients(request: &wry::http::Request<Vec<u8>>) -> bool {
 }
 
 pub async fn api(request: wry::http::Request<Vec<u8>>) -> Response<Vec<u8>> {
+    let trace = std::env::var_os("MONOIZE_DESKTOP_TRACE").map(|_| request.uri().clone());
     let mut response = crate::connection::fetch(request)
         .await
         .unwrap_or_else(|error| {
@@ -29,6 +30,13 @@ pub async fn api(request: wry::http::Request<Vec<u8>>) -> Response<Vec<u8>> {
                 .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
             response
         });
+    if let Some(uri) = trace {
+        eprintln!(
+            "Monoize page: {} {}",
+            response.status().as_u16(),
+            uri.path()
+        );
+    }
     response
         .headers_mut()
         .insert(CONTENT_SECURITY_POLICY, POLICY);
