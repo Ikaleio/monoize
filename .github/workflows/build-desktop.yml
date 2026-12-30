@@ -15,7 +15,7 @@ on:
     outputs:
       assets:
         description: Immutable artifact identifier and filename-to-SHA256 map, only after a successful install trial
-        value: ${{ jobs.try-install.result == 'success' && jobs.build.outputs.assets || '' }}
+        value: ${{ jobs.try-install.outputs.passed == 'true' && jobs.build.outputs.assets || '' }}
 
 permissions:
   contents: read
@@ -169,6 +169,8 @@ jobs:
   try-install:
     name: Install and update ${{ inputs.platform }}
     needs: build
+    outputs:
+      passed: ${{ steps.verified.outputs.passed }}
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 30
     steps:
@@ -513,3 +515,7 @@ jobs:
           path: screenshots/
           if-no-files-found: error
           retention-days: 7
+
+      - id: verified
+        shell: bash
+        run: echo 'passed=true' >> "$GITHUB_OUTPUT"
