@@ -16,10 +16,24 @@ function Close-App {
     }
 }
 
+function Get-Lite {
+    Get-Process -Name monoize-lite -ErrorAction SilentlyContinue | Where-Object Path -eq $lite
+}
+
+function Wait-Lite($running) {
+    # Task Scheduler acknowledges Stop before Windows releases the executable.
+    foreach ($process in $running) {
+        if (!$process.WaitForExit(15000)) { throw 'Stop Monoize Lite and try again.' }
+    }
+}
+
 if ($Action -eq 'Remove') {
     Close-App
+    $running = Get-Lite
     & $lite uninstall
     if ($LASTEXITCODE) { throw 'Could not restore all clients. Resolve the error before removing Monoize.' }
+    Wait-Lite $running
+    Remove-Item -LiteralPath $lite -Force
     exit 0
 }
 
@@ -29,12 +43,9 @@ if ($task -and $task.Actions.Execute -ne $lite) { $task = $null }
 
 function Stop-Lite {
     if (!$task) { return }
-    $running = Get-Process -Name monoize-lite -ErrorAction SilentlyContinue |
-        Where-Object Path -eq $lite
+    $running = Get-Lite
     Stop-ScheduledTask -InputObject $task
-    foreach ($process in $running) {
-        if (!$process.WaitForExit(15000)) { throw 'Stop Monoize Lite and try again.' }
-    }
+    Wait-Lite $running
 }
 
 function Start-Lite {
