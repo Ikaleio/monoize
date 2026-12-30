@@ -175,19 +175,19 @@ pub(super) fn install(
     version(&staged, update.version)?;
     let config = crate::install::service_config(exe)?;
     let backup = work.path().join("previous");
-    if let Err(error) = exchange(exe, &staged, &backup) {
-        #[cfg(windows)]
-        if backup.exists()
-            && let Err(rollback) = fs::rename(&backup, exe)
-        {
-            let dir = work.keep();
-            return Err(format!(
-                "{error} Restore {} manually: {rollback}",
-                dir.join("previous").display()
-            ));
-        }
-        return Err(error);
+    let exchanged = exchange(exe, &staged, &backup);
+    #[cfg(windows)]
+    if let Err(error) = &exchanged
+        && backup.exists()
+        && let Err(rollback) = fs::rename(&backup, exe)
+    {
+        let dir = work.keep();
+        return Err(format!(
+            "{error} Restore {} manually: {rollback}",
+            dir.join("previous").display()
+        ));
     }
+    exchanged?;
     if let Err(error) = activate(exe, update.version, config.as_deref()) {
         if let Err(e) = fs::rename(&backup, exe) {
             let dir = work.keep();
