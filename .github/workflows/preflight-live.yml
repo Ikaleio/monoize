@@ -15,7 +15,7 @@ jobs:
       matrix:
         os: [windows-2025]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    timeout-minutes: 23
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -192,7 +192,7 @@ jobs:
               faulthandler.dump_traceback_later(110,exit=True)
               proc=subprocess.run([LITE,*args],capture_output=True,timeout=90)
               out=(proc.stdout+proc.stderr).decode(errors='replace')
-              print(args,proc.returncode,out[:400],flush=True)
+              print(args,proc.returncode,out[:1300],flush=True)
               assert (proc.returncode==0)==ok, out
               return out
 
@@ -238,6 +238,8 @@ jobs:
                   FAULT.write_text(fault)
                   command('update',ok=False)
                   FAULT.unlink()
+                  if WIN:
+                      subprocess.run(['powershell.exe','-NoProfile','-Command',"Get-CimInstance Win32_Process -Filter \"Name='monoize-lite.exe'\" | Select-Object ProcessId,ParentProcessId,CommandLine | Format-List"],check=True,timeout=10)
                   serving()
                   print('PASS service rollback',fault,flush=True)
               for phase in ('download','before-rename','before-restart','after-restart'):
