@@ -678,17 +678,27 @@ mod platform {
 function Stop-Lite {{
     $task = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
     if (!$task -or $task.State -ne 'Running') {{ return }}
-    $running = Get-CimInstance Win32_Process -Filter "Name='monoize-lite.exe'" |
-        Where-Object {{ $_.CommandLine -match '\sservice\s+-c\s' -and ($task.Actions.Execute -eq $_.ExecutablePath -or $task.Actions.Arguments.Contains($_.ExecutablePath.Replace("'", "''"))) }}
+    # Stop-ScheduledTask ends the PowerShell action, but a non-responsive Lite child can
+    # survive. Take handles only to children of this exact action before stopping it.
+    $running = Get-CimInstance Win32_Process -Filter "Name='monoize-lite.exe'" | ForEach-Object {{
+        if (!$_.ExecutablePath -or $_.CommandLine -notmatch '\sservice\s+-c\s') {{ return }}
+        $parent = Get-CimInstance Win32_Process -Filter "ProcessId=$($_.ParentProcessId)"
+        if ($parent.ExecutablePath -ne $task.Actions.Execute -or !$parent.CommandLine) {{ return }}
+        if (!$parent.CommandLine.EndsWith($task.Actions.Arguments,[StringComparison]::OrdinalIgnoreCase)) {{ return }}
+        $process = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue
+        if ($process -and !$process.HasExited) {{ $null = $process.Handle; $process }}
+    }}
     Stop-ScheduledTask -TaskName $name
     $deadline = [DateTime]::UtcNow.AddSeconds(15)
     while ((Get-ScheduledTask -TaskName $name).State -eq 'Running') {{
         if ([DateTime]::UtcNow -gt $deadline) {{ throw 'Timed out stopping Lite.' }}
         Start-Sleep -Milliseconds 100
     }}
-    foreach ($p in $running) {{
-        $process = Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue
-        if ($process -and !$process.WaitForExit(5000)) {{ throw 'Lite still holds its listening port.' }}
+    foreach ($process in $running) {{
+        if (!$process.WaitForExit(1000)) {{
+            $process.Kill()
+            if (!$process.WaitForExit(5000)) {{ throw 'The previous Lite service did not exit.' }}
+        }}
     }}
 }}
 {script}"#,
