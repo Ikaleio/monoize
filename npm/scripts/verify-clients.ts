@@ -210,7 +210,6 @@ async function verifyClient(
   };
   registry.resetDownloads();
   await run([...command, ...rootTarballs], project, environment);
-  for (const product of products) await verifyInstallation(project, product, environment);
 
   const downloads = [...new Set(registry.downloadedVersions)].sort();
   const expected = products.map((product) => `${product}-${expectedPlatformVersion}.tgz`).sort();
@@ -219,6 +218,7 @@ async function verifyClient(
       `${name} downloaded the wrong native package set; expected=${expected.join(",")}; actual=${downloads.join(",")}`,
     );
   }
+  for (const product of products) await verifyInstallation(project, product, environment);
 }
 
 async function main(): Promise<void> {
@@ -248,7 +248,11 @@ async function main(): Promise<void> {
     const clients = {
       npm: ["npm", "install", "--ignore-scripts", "--no-audit", "--no-fund"],
       bun: [process.execPath, "add", "--ignore-scripts"],
-      pnpm: [pnpm, "add", "--ignore-scripts", "--store-dir", path.join(workingDirectory, "pnpm-store")],
+      // pnpm 11 no longer takes its registry from npm_config_registry.
+      pnpm: [
+        pnpm, "add", "--ignore-scripts", "--registry", registry.url,
+        "--store-dir", path.join(workingDirectory, "pnpm-store"),
+      ],
     };
     for (const [name, command] of Object.entries(clients)) {
       await verifyClient(name, command, products, rootTarballs, workingDirectory, registry, expectedPlatformVersion);
