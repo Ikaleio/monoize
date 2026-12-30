@@ -24,7 +24,8 @@ impl Guard {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000200);
+            cmd.creation_flags(0x08000200)
+                .env("MONOIZE_UPDATE_PID", std::process::id().to_string());
         }
         let mut child = cmd
             .args(["update", "--guard"])
@@ -96,11 +97,15 @@ pub(super) fn watch(exe: &Path) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let mut ack = [0; 2];
     if io::stdin().read_exact(&mut ack).is_ok() && &ack == b"ok" {
+        #[cfg(windows)]
+        cleanup_mapped_image(work);
         return Ok(());
     }
-    if !prior.exists() {
+    if !prior.exists() || work.path().join("candidate").exists() {
         return Ok(());
     }
+    #[cfg(windows)]
+    fs::hard_link(exe, work.path().join("failed")).map_err(|e| e.to_string())?;
     if let Err(error) = fs::rename(&prior, exe) {
         // A failed rollback is not disposable scratch space; keep the sole backup
         // separate from stale staging directories swept by the next invocation.
@@ -116,4 +121,28 @@ pub(super) fn watch(exe: &Path) -> Result<(), String> {
     }
     eprintln!("Restored Monoize Lite {}.", super::CURRENT);
     Ok(())
+}
+
+// NTFS cannot delete the last link to this running image until both processes exit.
+// The next update also sweeps the staging directory if cleanup was interrupted.
+#[cfg(windows)]
+fn cleanup_mapped_image(work: tempfile::TempDir) {
+    use std::os::windows::process::CommandExt;
+    let Some(root) = std::env::var_os("SystemRoot") else {
+        return;
+    };
+    let shell = PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    let _ = Command::new(shell)
+        .creation_flags(0x08000000)
+        .env("MONOIZE_GUARD_PID",std::process::id().to_string())
+        .env("MONOIZE_UPDATE_STAGE",work.keep())
+        .args(["-NoProfile","-NonInteractive","-Command",r#"
+Wait-Process -Id $env:MONOIZE_UPDATE_PID,$env:MONOIZE_GUARD_PID -Timeout 30 -ErrorAction SilentlyContinue
+for ($i=0; $i -lt 20; $i++) {
+    Remove-Item -LiteralPath $env:MONOIZE_UPDATE_STAGE -Force -Recurse -ErrorAction SilentlyContinue
+    if (!(Test-Path -LiteralPath $env:MONOIZE_UPDATE_STAGE)) { break }
+    Start-Sleep -Milliseconds 200
+}
+"#])
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
 }

@@ -158,17 +158,12 @@ pub(super) fn install(
     version(exe, super::CURRENT, runtime)?;
     let previous = crate::install::current_service(exe)?;
     let backup = work.join("previous");
-    // Replace in one rename on both platforms. A separate file, not a hard link to a
-    // mapped Windows image, can always be deleted by the guard after success.
-    #[cfg(unix)]
+    // The candidate name disappears only at the atomic commit point. On Windows
+    // NTFS also needs a second link before replacing a mapped executable.
+    fs::rename(&staged, work.join("candidate")).map_err(|e| e.to_string())?;
+    let staged = work.join("candidate");
     fs::hard_link(exe, &backup)
         .map_err(|e| format!("Cannot preserve the previous executable: {e}"))?;
-    #[cfg(windows)]
-    {
-        let copy = work.join("backup");
-        fs::copy(exe, &copy).map_err(|e| e.to_string())?;
-        fs::rename(copy, &backup).map_err(|e| e.to_string())?;
-    }
     fs::rename(staged, exe).map_err(|e| format!("Cannot replace {}: {e}", exe.display()))?;
     version(exe, update.version, runtime)?;
     if let Some(service) = previous {

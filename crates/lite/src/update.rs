@@ -272,7 +272,12 @@ pub fn update(args: &[String]) -> Result<(), String> {
         return Ok(());
     };
     let result = replace::install(&exe, &rt, &http, &update, &guard.work);
-    guard.complete(result.is_ok())?;
+    if let Err(error) = guard.complete(result.is_ok()) {
+        return Err(match result {
+            Ok(()) => error,
+            Err(reason) => format!("{reason} {error}"),
+        });
+    }
     result?;
     println!("Updated Monoize Lite to {}.", update.version);
     Ok(())
