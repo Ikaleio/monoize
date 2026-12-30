@@ -75,7 +75,7 @@ jobs:
             bash -ec '
               export DEBIAN_FRONTEND=noninteractive PATH="/rust/bin:$PATH"
               apt-get update -qq
-              apt-get install -y --no-install-recommends build-essential ca-certificates pkg-config libwebkit2gtk-4.1-dev libxdo-dev
+              apt-get install -y --no-install-recommends build-essential ca-certificates pkg-config libwebkit2gtk-4.1-dev
               cargo clippy --locked --release -- -D warnings
               cargo build --locked --release
             '
@@ -373,7 +373,9 @@ jobs:
               fi && useradd -m -s /bin/bash tester && desktop-file-validate /usr/share/applications/monoize.desktop
           CMD ["/sbin/init"]
           DOCKER
-            docker run -d --name session --privileged --cgroupns=private --tmpfs /run --tmpfs /tmp --shm-size=1g monoize-session
+            docker run -d --name session --network none --cap-add SYS_ADMIN --security-opt apparmor=unconfined \
+              --cgroupns=private --tmpfs /run --tmpfs /tmp --shm-size=1g monoize-session \
+              bash -ec 'mount -o remount,rw /sys/fs/cgroup; exec /sbin/init'
             trap 'docker logs session; docker cp session:/home/tester/screenshot.png "screenshots/$distro.png" || true; docker rm -f session' EXIT
             docker exec -i session bash -se <<'LINUX'
           timeout 45 bash -c 'until test -S /run/systemd/private; do sleep .2; done'
@@ -390,15 +392,20 @@ jobs:
             Xvfb :90 -screen 0 1440x1000x24 -nolisten tcp >x.log 2>&1 &
             sleep 1
             openbox >wm.log 2>&1 &
+            sleep 1
+            mkdir -p .config/lxqt
+            printf "panels=panel1\n[panel1]\nposition=Top\nplugins=taskbar,statusnotifier,worldclock\n[taskbar]\ntype=taskbar\n[statusnotifier]\ntype=statusnotifier\nalignment=Right\n[worldclock]\ntype=worldclock\n" >.config/lxqt/panel.conf
             lxqt-panel >panel.log 2>&1 &
+            timeout 15 gdbus wait --session org.kde.StatusNotifierWatcher
             export MONOIZE_DESKTOP_TRACE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1
             monoize-desktop 2>page.log >out.log &
             echo $! >app.pid
             for i in {1..90}; do grep -q "Monoize page: 200 /api/dashboard/" page.log && break; sleep .5; done
+            timeout 20 xdotool search --sync --onlyvisible --name "^Monoize$"
             sleep 2
             cat page.log
             import -window root screenshot.png
-            xdotool search --onlyvisible --name "^Monoize$"
+            busctl --user --no-pager list | grep StatusNotifierItem
             grep -q "Monoize page: 200 /api/dashboard/" page.log
           '
           if command -v apt-get; then apt-get install --reinstall -y ./*.deb; else dnf reinstall -y ./*.rpm; fi

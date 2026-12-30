@@ -176,6 +176,12 @@ fn window(target: &EventLoopWindowTarget<Action>, frame: Option<Frame>) -> Resul
         height = height.min(area.height);
     }
     let builder = WindowBuilder::new();
+    #[cfg(target_os = "linux")]
+    let builder = builder.with_window_icon(Some(tao::window::Icon::from_rgba(
+        include_bytes!("../assets/tray.rgba").to_vec(),
+        36,
+        36,
+    )?));
     #[cfg(windows)]
     let builder = {
         use tao::platform::windows::{IconExtWindows, WindowBuilderExtWindows};
@@ -185,18 +191,26 @@ fn window(target: &EventLoopWindowTarget<Action>, frame: Option<Frame>) -> Resul
             .with_window_icon(icon.clone())
             .with_taskbar_icon(icon)
     };
+    let compact = area.is_some_and(|area| height >= area.height || width >= area.width);
+    let min_height = if compact { 600 } else { 680 };
+    let requested = LogicalSize::new(width.max(960), height.max(min_height));
     let window = builder
         .with_title("Monoize")
         .with_visible(false)
-        .with_inner_size(LogicalSize::new(width.max(960), height.max(680)))
-        .with_min_inner_size(LogicalSize::new(960, 680))
+        .with_inner_size(requested)
+        .with_min_inner_size(LogicalSize::new(960, min_height))
         .build(target)?;
-    if let Some(monitor) = monitor {
+    if compact {
+        // A monitor includes the Dock or taskbar. Let the window manager fit the frame.
+        window.set_maximized(true);
+    } else if let Some(monitor) = monitor {
         let origin = monitor.position();
         let area = monitor.size();
         let size = window.outer_size();
-        let dx = area.width.saturating_sub(size.width) as i32;
-        let dy = area.height.saturating_sub(size.height) as i32;
+        // GTK reports the pre-layout size until the first draw.
+        let min = requested.to_physical::<u32>(monitor.scale_factor());
+        let dx = area.width.saturating_sub(size.width.max(min.width)) as i32;
+        let dy = area.height.saturating_sub(size.height.max(min.height)) as i32;
         let (x, y) = match frame.filter(|_| restore) {
             Some(f) => (
                 f.x.clamp(origin.x, origin.x + dx),
