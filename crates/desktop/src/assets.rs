@@ -31,7 +31,9 @@ pub async fn api(request: wry::http::Request<Vec<u8>>) -> Response<Vec<u8>> {
             response
         });
     if let Some(uri) = trace {
-        eprintln!(
+        use std::io::Write;
+        let _ = writeln!(
+            std::io::stderr(),
             "Monoize page: {} {}",
             response.status().as_u16(),
             uri.path()

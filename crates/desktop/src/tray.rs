@@ -85,7 +85,10 @@ struct Labels {
     all: &'static str,
     offline: &'static str,
     running: &'static str,
-    issue: &'static str,
+    no_provider: &'static str,
+    key_missing: &'static str,
+    config_error: &'static str,
+    address_failed: &'static str,
     restart: &'static str,
     #[cfg(target_os = "macos")]
     edit: &'static str,
@@ -115,32 +118,40 @@ fn labels(language: Language) -> Labels {
             "結束 Monoize",
             "Monoize を終了",
         ),
-        settings: text("Settings…", "设置…", "設定…", "設定…"),
+        settings: text(
+            "System Settings…",
+            "系统设置…",
+            "系統設定…",
+            "システム設定…",
+        ),
         launch: text("Launch", "启动", "啟動", "起動"),
-        all: text("All upstreams", "全部上游", "所有上游", "すべての接続先"),
-        offline: text(
-            "Lite is offline",
-            "Lite 未连接",
-            "未連線至 Lite",
-            "Lite 未接続",
+        all: text(
+            "All Providers",
+            "全部 Provider",
+            "所有 Provider",
+            "すべての Provider",
         ),
-        running: text(
-            "Lite is running",
-            "Lite 运行中",
-            "Lite 執行中",
-            "Lite 稼働中",
+        offline: text("Not running", "未运行", "未執行", "停止中"),
+        running: text("Running", "运行中", "執行中", "稼働中"),
+        restart: text("Restart needed", "需要重启", "需要重新啟動", "再起動が必要"),
+        no_provider: text(
+            "No Provider yet",
+            "还没有 Provider",
+            "還沒有 Provider",
+            "Provider 未設定",
         ),
-        issue: text(
-            "Check Lite settings",
-            "请检查 Lite 设置",
-            "請檢查 Lite 設定",
-            "Lite の設定を確認",
+        key_missing: text("Key missing", "缺少密钥", "缺少金鑰", "キーがありません"),
+        config_error: text(
+            "Config file error",
+            "配置文件有误",
+            "設定檔有誤",
+            "設定ファイルのエラー",
         ),
-        restart: text(
-            "Restart Lite to apply changes",
-            "重启 Lite 以应用更改",
-            "重新啟動 Lite 以套用變更",
-            "Lite を再起動して変更を適用",
+        address_failed: text(
+            "Address unavailable",
+            "地址不可用",
+            "位址無法使用",
+            "アドレス使用不可",
         ),
         #[cfg(target_os = "macos")]
         edit: text("Edit", "编辑", "編輯", "編集"),
@@ -156,11 +167,14 @@ impl Labels {
         profiles: &[Profile],
         clients: &[(ClientKind, String)],
     ) -> Result<Menu> {
-        let status = match state {
+        let status = match state.map(|s| &s.health) {
             None => self.offline,
-            Some(s) if !matches!(s.health, Health::Running) => self.issue,
-            Some(s) if s.restart_required => self.restart,
-            Some(_) => self.running,
+            Some(Health::NeedsUpstream) => self.no_provider,
+            Some(Health::MissingVariable { .. }) => self.key_missing,
+            Some(Health::InvalidConfig { .. }) => self.config_error,
+            Some(Health::ListenFailed { .. }) => self.address_failed,
+            Some(Health::Running) if state.is_some_and(|s| s.restart_required) => self.restart,
+            Some(Health::Running) => self.running,
         };
         let status = match state {
             Some(s) => format!("{status} · {}", s.serving.as_deref().unwrap_or(&s.listen)),

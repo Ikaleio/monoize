@@ -178,9 +178,9 @@ fn window(target: &EventLoopWindowTarget<Action>, frame: Option<Frame>) -> Resul
     let builder = WindowBuilder::new();
     #[cfg(target_os = "linux")]
     let builder = builder.with_window_icon(Some(tao::window::Icon::from_rgba(
-        include_bytes!("../assets/tray.rgba").to_vec(),
-        36,
-        36,
+        include_bytes!("../assets/tray-linux.rgba").to_vec(),
+        42,
+        42,
     )?));
     #[cfg(windows)]
     let builder = {
