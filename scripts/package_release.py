@@ -4,9 +4,9 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
 import gzip
 import hashlib
-import io
 import os
 from pathlib import Path
 import sys
@@ -18,10 +18,43 @@ import zipfile
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DOCUMENTS = ("LICENSE", "README.md", "README.zh-CN.md")
 TARGETS = {
-    "x86_64-unknown-linux-musl": ("tar.gz", "monoize"),
-    "aarch64-unknown-linux-musl": ("tar.gz", "monoize"),
-    "aarch64-apple-darwin": ("tar.gz", "monoize"),
-    "x86_64-pc-windows-msvc": ("zip", "monoize.exe"),
+    "x86_64-unknown-linux-musl": ("tar.gz", ""),
+    "aarch64-unknown-linux-musl": ("tar.gz", ""),
+    "aarch64-apple-darwin": ("tar.gz", ""),
+    "x86_64-pc-windows-msvc": ("zip", ".exe"),
+}
+DESKTOP_INSTALLERS = (
+    "windows-x64-setup.exe",
+    "macos-arm64.dmg",
+    "linux-x64.deb",
+    "linux-arm64.deb",
+    "linux-x64.rpm",
+    "linux-arm64.rpm",
+)
+
+
+@dataclass(frozen=True)
+class Product:
+    """Inputs to one family of native release archives."""
+
+    name: str
+    executable: str
+    documents: tuple[str, ...]
+    targets: dict[str, tuple[str, str]]
+
+    def archive_name(self, tag: str, target: str) -> str:
+        """Return the basename for a supported native target."""
+
+        archive_format, _ = self.targets[target]
+        return f"{self.name}-{tag}-{target}.{archive_format}"
+
+
+PRODUCTS = {
+    product.name: product
+    for product in (
+        Product("monoize", "monoize", DOCUMENTS, TARGETS),
+        Product("monoize-lite", "monoize-lite", DOCUMENTS, TARGETS),
+    )
 }
 
 
@@ -55,26 +88,14 @@ def validate_tag(root: Path, tag: str) -> str:
     return version
 
 
-def archive_name(tag: str, target: str) -> str:
-    """Return the required archive basename for one supported target."""
-
-    try:
-        archive_format, _ = TARGETS[target]
-    except KeyError as error:
-        raise ReleasePackagingError(f"unsupported release target: {target}") from error
-    suffix = ".tar.gz" if archive_format == "tar.gz" else ".zip"
-    return f"monoize-{tag}-{target}{suffix}"
-
-
 def allowed_asset_names(tag: str) -> set[str]:
-    """Return every archive and checksum basename allowed for one release."""
+    """Return the archives and installers allowed for one release, without sidecars."""
 
-    names: set[str] = set()
-    for target in TARGETS:
-        archive = archive_name(tag, target)
-        names.add(archive)
-        names.add(f"{archive}.sha256")
-    return names
+    return {
+        product.archive_name(tag, target)
+        for product in PRODUCTS.values()
+        for target in product.targets
+    } | {f"monoize-desktop-{tag}-{installer}" for installer in DESKTOP_INSTALLERS}
 
 
 def sha256_file(path: Path) -> str:
@@ -85,20 +106,6 @@ def sha256_file(path: Path) -> str:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
-
-
-def _required_sources(root: Path, target: str) -> tuple[Path, tuple[Path, ...], str]:
-    try:
-        _, executable_name = TARGETS[target]
-    except KeyError as error:
-        raise ReleasePackagingError(f"unsupported release target: {target}") from error
-
-    executable = root / "target" / target / "release" / executable_name
-    documents = tuple(root / name for name in DOCUMENTS)
-    for path in (executable, *documents):
-        if not path.is_file():
-            raise ReleasePackagingError(f"required release file does not exist: {path}")
-    return executable, documents, executable_name
 
 
 def _tar_info(name: str, mode: int, size: int = 0, is_directory: bool = False) -> tarfile.TarInfo:
@@ -120,9 +127,9 @@ def _write_tar_gz(archive: Path, root_name: str, files: tuple[tuple[Path, str, i
             with tarfile.open(fileobj=compressed, mode="w", format=tarfile.GNU_FORMAT) as bundle:
                 bundle.addfile(_tar_info(f"{root_name}/", 0o755, is_directory=True))
                 for source, basename, mode in files:
-                    data = source.read_bytes()
-                    info = _tar_info(f"{root_name}/{basename}", mode, len(data))
-                    bundle.addfile(info, io.BytesIO(data))
+                    info = _tar_info(f"{root_name}/{basename}", mode, source.stat().st_size)
+                    with source.open("rb") as handle:
+                        bundle.addfile(info, handle)
 
 
 def _zip_info(name: str, mode: int, is_directory: bool = False) -> zipfile.ZipInfo:
@@ -141,23 +148,32 @@ def _write_zip(archive: Path, root_name: str, files: tuple[tuple[Path, str, int]
             bundle.writestr(_zip_info(f"{root_name}/{basename}", mode), source.read_bytes())
 
 
-def package_release(root: Path, tag: str, target: str, output_dir: Path) -> tuple[Path, Path]:
+def package_release(
+    root: Path, tag: str, product: Product, target: str, output_dir: Path
+) -> tuple[Path, Path]:
     """Build one deterministic archive and its SHA-256 sidecar."""
 
     validate_tag(root, tag)
-    executable, documents, executable_name = _required_sources(root, target)
+    if target not in product.targets:
+        raise ReleasePackagingError(f"unsupported release target for {product.name}: {target}")
+    archive_format, extension = product.targets[target]
+    executable_name = product.executable + extension
+    executable = root / "target" / target / "release" / executable_name
+    documents = tuple(root / name for name in product.documents)
+    for path in (executable, *documents):
+        if not path.is_file():
+            raise ReleasePackagingError(f"required release file does not exist: {path}")
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    basename = archive_name(tag, target)
+    basename = product.archive_name(tag, target)
     archive = output_dir / basename
     checksum = output_dir / f"{basename}.sha256"
-    root_name = f"monoize-{tag}-{target}"
+    root_name = basename.removesuffix(f".{archive_format}")
     files = (
         (executable, executable_name, 0o755),
         *((document, document.name, 0o644) for document in documents),
     )
 
-    archive_format, _ = TARGETS[target]
     if archive_format == "tar.gz":
         _write_tar_gz(archive, root_name, files)
     else:
@@ -175,27 +191,28 @@ def verify_release_directory(root: Path, tag: str, directory: Path) -> tuple[Pat
         raise ReleasePackagingError(f"release asset directory does not exist: {directory}")
 
     entries = tuple(sorted(directory.iterdir(), key=lambda path: path.name))
-    if any(not entry.is_file() for entry in entries):
+    if not entries:
+        raise ReleasePackagingError("release asset directory contains no supported target")
+    if any(entry.is_symlink() or not entry.is_file() for entry in entries):
         raise ReleasePackagingError("release asset directory contains a non-file entry")
 
     actual = {entry.name for entry in entries}
     allowed = allowed_asset_names(tag)
-    additional = sorted(actual - allowed)
+    additional = sorted(actual - allowed - {f"{name}.sha256" for name in allowed})
     if additional:
         raise ReleasePackagingError(
             f"release asset set contains unknown files; additional={additional!r}"
         )
 
-    present_targets: list[str] = []
-    for target in TARGETS:
-        name = archive_name(tag, target)
+    for name in sorted(allowed):
         archive = directory / name
         checksum = directory / f"{name}.sha256"
-        if archive.is_file() != checksum.is_file():
-            raise ReleasePackagingError(f"release asset pair is incomplete for target {target}")
-        if not archive.is_file():
+        if (name in actual) != (checksum.name in actual):
+            raise ReleasePackagingError(f"release asset pair is incomplete for {name}")
+        if name not in actual:
             continue
-        present_targets.append(target)
+        if not archive.stat().st_size:
+            raise ReleasePackagingError(f"empty release asset: {name}")
         expected_line = f"{sha256_file(archive)}  {name}\n"
         try:
             actual_line = checksum.read_text(encoding="utf-8")
@@ -203,9 +220,6 @@ def verify_release_directory(root: Path, tag: str, directory: Path) -> tuple[Pat
             raise ReleasePackagingError(f"cannot read checksum file {checksum}: {error}") from error
         if actual_line != expected_line:
             raise ReleasePackagingError(f"checksum mismatch or malformed checksum file: {checksum}")
-
-    if not present_targets:
-        raise ReleasePackagingError("release asset directory contains no supported target")
 
     return entries
 
@@ -221,6 +235,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     package = subparsers.add_parser("package", help="create one target archive and checksum")
     package.add_argument("--tag", required=True)
+    package.add_argument("--product", required=True, choices=tuple(PRODUCTS))
     package.add_argument("--target", required=True, choices=tuple(TARGETS))
     package.add_argument("--output-dir", type=_path, required=True)
 
@@ -237,7 +252,9 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         if args.command == "package":
-            assets = package_release(args.root, args.tag, args.target, args.output_dir)
+            assets = package_release(
+                args.root, args.tag, PRODUCTS[args.product], args.target, args.output_dir
+            )
         elif args.command == "verify":
             assets = verify_release_directory(args.root, args.tag, args.directory)
         else:

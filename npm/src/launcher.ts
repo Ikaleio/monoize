@@ -4,7 +4,9 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { nativeTargetFor, type NativeTarget } from "./targets.ts";
+import { executableName, nativeTargetFor, packageAlias, type NativeTarget, type Product } from "./targets.ts";
+
+declare const MONOIZE_PACKAGE: Product;
 
 // pnpm keeps optional dependencies beside the canonical package directory in its virtual store.
 const canonicalLauncherPath = realpathSync(fileURLToPath(import.meta.url));
@@ -45,11 +47,11 @@ export function detectPackageManager(
 export function reinstallCommand(packageManager: PackageManager): string {
   switch (packageManager) {
     case "bun":
-      return "bun install -g monoize@latest";
+      return `bun install -g ${MONOIZE_PACKAGE}@latest`;
     case "pnpm":
-      return "pnpm add -g monoize@latest";
+      return `pnpm add -g ${MONOIZE_PACKAGE}@latest`;
     default:
-      return "npm install -g monoize@latest";
+      return `npm install -g ${MONOIZE_PACKAGE}@latest`;
   }
 }
 
@@ -69,18 +71,18 @@ export function resolveNativeExecutable(
   resolvePackage = resolveFromInstalledPackage,
   fileExists = existsSync,
 ): string {
+  const alias = packageAlias(MONOIZE_PACKAGE, target);
   let packageJson: string;
   try {
-    packageJson = resolvePackage(`${target.packageAlias}/package.json`);
+    packageJson = resolvePackage(`${alias}/package.json`);
   } catch {
-    throw new Error(`missing optional dependency ${target.packageAlias}`);
+    throw new Error(`missing optional dependency ${alias}`);
   }
 
-  const executable = path.join(path.dirname(packageJson), "bin", target.executable);
+  const filename = executableName(MONOIZE_PACKAGE, target);
+  const executable = path.join(path.dirname(packageJson), "bin", filename);
   if (!fileExists(executable)) {
-    throw new Error(
-      `missing optional dependency ${target.packageAlias}: expected ${target.executable}`,
-    );
+    throw new Error(`missing optional dependency ${alias}: expected ${filename}`);
   }
   return executable;
 }
@@ -136,9 +138,9 @@ export async function launchNativeExecutable(
 export function formatLauncherError(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
   if (!message.startsWith("missing optional dependency")) {
-    return `monoize: ${message}`;
+    return `${MONOIZE_PACKAGE}: ${message}`;
   }
 
   const command = reinstallCommand(detectPackageManager());
-  return `monoize: ${message}. Reinstall with: ${command}`;
+  return `${MONOIZE_PACKAGE}: ${message}. Reinstall with: ${command}`;
 }

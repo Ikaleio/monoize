@@ -1,47 +1,39 @@
 export type SupportedPlatform = "linux" | "darwin" | "win32";
 export type SupportedArchitecture = "x64" | "arm64";
+export const PRODUCTS = ["monoize", "monoize-lite"] as const;
+export type Product = (typeof PRODUCTS)[number];
 
 export interface NativeTarget {
   readonly rustTarget: string;
-  readonly packageAlias: string;
   readonly versionSuffix: string;
   readonly platform: SupportedPlatform;
   readonly architecture: SupportedArchitecture;
-  readonly executable: "monoize" | "monoize.exe";
 }
 
 export const NATIVE_TARGETS: readonly NativeTarget[] = [
   {
     rustTarget: "x86_64-unknown-linux-musl",
-    packageAlias: "monoize-linux-x64",
     versionSuffix: "linux-x64",
     platform: "linux",
     architecture: "x64",
-    executable: "monoize",
   },
   {
     rustTarget: "aarch64-unknown-linux-musl",
-    packageAlias: "monoize-linux-arm64",
     versionSuffix: "linux-arm64",
     platform: "linux",
     architecture: "arm64",
-    executable: "monoize",
   },
   {
     rustTarget: "aarch64-apple-darwin",
-    packageAlias: "monoize-darwin-arm64",
     versionSuffix: "darwin-arm64",
     platform: "darwin",
     architecture: "arm64",
-    executable: "monoize",
   },
   {
     rustTarget: "x86_64-pc-windows-msvc",
-    packageAlias: "monoize-win32-x64",
     versionSuffix: "win32-x64",
     platform: "win32",
     architecture: "x64",
-    executable: "monoize.exe",
   },
 ] as const;
 
@@ -60,4 +52,12 @@ export function nativeTargetForRustTarget(rustTarget: string): NativeTarget | un
 
 export function platformVersion(version: string, target: NativeTarget): string {
   return `${version}-${target.versionSuffix}`;
+}
+
+export function packageAlias(product: Product, target: NativeTarget): string {
+  return `${product}-${target.versionSuffix}`;
+}
+
+export function executableName(product: Product, target: NativeTarget): string {
+  return target.platform === "win32" ? `${product}.exe` : product;
 }

@@ -192,7 +192,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
 
   package-npm:
-    name: Verify available npm package set
+    name: Verify ${{ matrix.product }} npm packages
+    strategy:
+      fail-fast: false
+      matrix:
+        product: [monoize, monoize-lite]
+    env:
+      PRODUCT: ${{ matrix.product }}
     if: ${{ always() && needs.validate.result == 'success' && needs.verify.result == 'success' }}
     needs: [validate, build-linux-x64, build-linux-arm64, build-macos-arm64, build-windows, verify]
     runs-on: ubuntu-24.04
@@ -222,21 +228,22 @@ jobs:
         shell: bash
         run: |
           bun npm/scripts/package.ts stage-root \
+            --product "$PRODUCT" \
             --tag "$RELEASE_TAG" \
             --output-dir npm-stage
           bun npm/scripts/package.ts pack \
             --packages-dir npm-stage \
-            --output-dir npm-dist
+            --output-dir "npm-dist/$PRODUCT"
 
       - name: Verify available npm package set
-        run: bun npm/scripts/package.ts verify --tag "$RELEASE_TAG" --directory npm-dist
+        run: bun npm/scripts/package.ts verify --product "$PRODUCT" --tag "$RELEASE_TAG" --directory "npm-dist/$PRODUCT"
 
       - name: Detect packaging runner platform package
         id: client-platform
         shell: bash
         run: |
           version="${RELEASE_TAG#v}"
-          if [[ -f "npm-dist/monoize-${version}-linux-x64.tgz" ]]; then
+          if [[ -f "npm-dist/$PRODUCT/$PRODUCT-${version}-linux-x64.tgz" ]]; then
             echo "available=true" >> "$GITHUB_OUTPUT"
           else
             echo "available=false" >> "$GITHUB_OUTPUT"
@@ -255,6 +262,7 @@ jobs:
         shell: bash
         run: >-
           bun npm/scripts/verify-clients.ts
+          --product "$PRODUCT"
           --tag "$RELEASE_TAG"
           --directory npm-dist
           --pnpm target/npm-tools/node_modules/.bin/pnpm
@@ -262,18 +270,24 @@ jobs:
       - name: Upload available npm package set
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: npm-package-set
-          path: npm-dist/*.tgz
+          name: npm-package-set-${{ matrix.product }}
+          path: npm-dist/${{ matrix.product }}/*.tgz
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
 
   publish-npm:
-    name: Publish npm package set
-    # The root package lists every platform, so this waits for all builds: the
-    # implicit success() also covers the jobs that package-npm depends on.
-    if: github.event_name == 'release'
+    name: Publish ${{ matrix.product }} to npm
+    # Each leg consumes only its own verified artifact. A failed sibling (or
+    # desktop build) must not block it. The publisher requires all four targets.
+    if: ${{ !cancelled() && github.event_name == 'release' && needs.validate.result == 'success' && needs.package-npm.result != 'skipped' }}
     needs: [validate, package-npm]
+    strategy:
+      fail-fast: false
+      matrix:
+        product: [monoize, monoize-lite]
+    env:
+      PRODUCT: ${{ matrix.product }}
     runs-on: ubuntu-24.04
     # npm can take a while to serve the platform packages, and the root package waits for them.
     timeout-minutes: 60
@@ -290,7 +304,7 @@ jobs:
       - name: Download npm package set
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: npm-package-set
+          name: npm-package-set-${{ matrix.product }}
           path: npm-dist
 
       - name: Install Bun
@@ -313,7 +327,26 @@ jobs:
 
       - name: Publish platform packages, then root package
         shell: bash
-        run: bun npm/scripts/package.ts publish --tag "$RELEASE_TAG" --directory npm-dist
+        run: |
+          if [[ "$PRODUCT" == monoize-lite ]]; then
+            status=$(curl -sS -o /dev/null -w '%{http_code}' https://registry.npmjs.org/monoize-lite)
+            if [[ "$status" == 404 ]]; then
+              echo "::warning::Skipping monoize-lite until its owner publishes it once and enables Trusted Publishing."
+              cat >> "$GITHUB_STEP_SUMMARY" <<EOF
+          ### First monoize-lite publication
+          From this tag's checkout with Bun and npm 12, sign in as the package owner with 2FA:
+          ~~~bash
+          gh run download $GITHUB_RUN_ID -n npm-package-set-monoize-lite -D artifacts/npm-lite-$RELEASE_TAG
+          npm login
+          bun npm/scripts/package.ts publish --product monoize-lite --tag $RELEASE_TAG --directory artifacts/npm-lite-$RELEASE_TAG
+          npm trust github monoize-lite --repo $GITHUB_REPOSITORY --file release.yml --allow-publish
+          EOF
+              echo '~~~' >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            test "$status" = 200
+          fi
+          bun npm/scripts/package.ts publish --product "$PRODUCT" --tag "$RELEASE_TAG" --directory npm-dist
 
   build-container-amd64:
     name: Build container linux/amd64

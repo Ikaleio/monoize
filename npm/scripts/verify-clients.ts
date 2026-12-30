@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { NATIVE_TARGETS, nativeTargetFor, platformVersion } from "../src/targets.ts";
+import { NATIVE_TARGETS, PRODUCTS, nativeTargetFor, packageAlias, platformVersion, type Product } from "../src/targets.ts";
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -89,62 +89,48 @@ async function registryManifest(
   };
 }
 
-async function startRegistry(packageDirectory: string): Promise<RegistryHarness> {
-  const archives = (await readdir(packageDirectory))
-    .filter((entry) => entry.startsWith("monoize-") && entry.endsWith(".tgz"))
-    .sort();
-  const archiveByFilename = new Map(
-    archives.map((filename) => [filename, path.join(packageDirectory, filename)]),
-  );
+async function startRegistry(packageDirectory: string, products: Product[], version: string): Promise<RegistryHarness> {
+  const archiveByPath = new Map<string, string>();
   const downloadedVersions: string[] = [];
-  let registryUrl = "";
-  let versions: Record<string, RegistryManifest> = {};
+  const packages = new Map<string, Record<string, RegistryManifest>>();
 
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     fetch(request) {
       const pathname = decodeURIComponent(new URL(request.url).pathname);
-      if (pathname === "/monoize") {
+      const archive = archiveByPath.get(pathname);
+      if (archive) {
+        downloadedVersions.push(path.basename(archive));
+        return new Response(Bun.file(archive));
+      }
+      const [, name, requested] = pathname.split("/");
+      const versions = packages.get(name);
+      if (versions && !requested) {
         return Response.json({
-          name: "monoize",
-          "dist-tags": { latest: Object.keys(versions).find((version) => !version.includes("-")) },
+          name,
+          "dist-tags": { latest: version },
           versions,
         });
       }
-
-      const versionMatch = pathname.match(/^\/monoize\/([^/]+)$/);
-      if (versionMatch) {
-        const manifest = versions[versionMatch[1]];
-        return manifest ? Response.json(manifest) : new Response("not found", { status: 404 });
-      }
-
-      const tarballMatch = pathname.match(/^\/monoize\/-\/(monoize-(.+)\.tgz)$/);
-      if (tarballMatch) {
-        const archive = archiveByFilename.get(tarballMatch[1]);
-        if (!archive) {
-          return new Response("not found", { status: 404 });
-        }
-        downloadedVersions.push(tarballMatch[2]);
-        return new Response(Bun.file(archive));
-      }
+      if (versions?.[requested]) return Response.json(versions[requested]);
       return new Response("not found", { status: 404 });
     },
   });
 
-  registryUrl = `http://${server.hostname}:${server.port}`;
-  versions = Object.fromEntries(
-    await Promise.all(
-      archives.map(async (filename) => {
-        const archive = archiveByFilename.get(filename)!;
-        const manifest = await registryManifest(
-          archive,
-          `${registryUrl}/monoize/-/${encodeURIComponent(filename)}`,
-        );
-        return [manifest.version, manifest];
-      }),
-    ),
-  );
+  const registryUrl = `http://${server.hostname}:${server.port}`;
+  for (const product of products) {
+    const directory = path.join(packageDirectory, product);
+    const versions: Record<string, RegistryManifest> = {};
+    for (const filename of await readdir(directory)) {
+      const archive = path.join(directory, filename);
+      const route = `/${product}/-/${filename}`;
+      const manifest = await registryManifest(archive, registryUrl + route);
+      versions[manifest.version] = manifest;
+      archiveByPath.set(route, archive);
+    }
+    packages.set(product, versions);
+  }
 
   return {
     url: `${registryUrl}/`,
@@ -158,13 +144,13 @@ async function startRegistry(packageDirectory: string): Promise<RegistryHarness>
   };
 }
 
-async function verifyInstallation(project: string): Promise<void> {
+async function verifyInstallation(project: string, product: Product, environment: NodeJS.ProcessEnv): Promise<void> {
   const current = nativeTargetFor(process.platform, process.arch);
   if (!current) {
     throw new Error(`unsupported verification platform: ${process.platform} (${process.arch})`);
   }
 
-  const rootPackage = path.join(project, "node_modules", "monoize", "package.json");
+  const rootPackage = path.join(project, "node_modules", product, "package.json");
   if (!(await Bun.file(rootPackage).exists())) {
     throw new Error(`client did not install the root package: ${project}`);
   }
@@ -173,15 +159,17 @@ async function verifyInstallation(project: string): Promise<void> {
   const resolveFromRoot = createRequire(await realpath(rootPackage)).resolve;
   for (const target of NATIVE_TARGETS) {
     try {
-      resolveFromRoot(`${target.packageAlias}/package.json`);
-      installed.push(target.packageAlias);
+      const alias = packageAlias(product, target);
+      resolveFromRoot(`${alias}/package.json`);
+      installed.push(alias);
     } catch {
       // A non-matching optional dependency must not resolve from the root package.
     }
   }
-  if (JSON.stringify(installed) !== JSON.stringify([current.packageAlias])) {
+  const expected = packageAlias(product, current);
+  if (JSON.stringify(installed) !== JSON.stringify([expected])) {
     throw new Error(
-      `client installed the wrong platform package set; expected=${current.packageAlias}; actual=${installed.join(",")}`,
+      `client installed the wrong platform package set; expected=${expected}; actual=${installed.join(",")}`,
     );
   }
 
@@ -189,17 +177,21 @@ async function verifyInstallation(project: string): Promise<void> {
     project,
     "node_modules",
     ".bin",
-    process.platform === "win32" ? "monoize.cmd" : "monoize",
+    process.platform === "win32" ? `${product}.cmd` : product,
   );
   if (!(await Bun.file(binaryLink).exists())) {
-    throw new Error(`client did not expose the monoize binary link: ${project}`);
+    throw new Error(`client did not expose the ${product} binary link: ${project}`);
   }
+  await run([binaryLink, "--version"], project, environment);
+  const lite = product === "monoize" ? [binaryLink, "lite"] : [binaryLink];
+  await run([...lite, "--help"], project, environment);
 }
 
 async function verifyClient(
   name: string,
   command: string[],
-  rootTarball: string,
+  products: Product[],
+  rootTarballs: string[],
   workingDirectory: string,
   registry: RegistryHarness,
   expectedPlatformVersion: string,
@@ -217,13 +209,14 @@ async function verifyClient(
     BUN_INSTALL_CACHE_DIR: path.join(workingDirectory, "bun-cache"),
   };
   registry.resetDownloads();
-  await run([...command, rootTarball], project, environment);
-  await verifyInstallation(project);
+  await run([...command, ...rootTarballs], project, environment);
+  for (const product of products) await verifyInstallation(project, product, environment);
 
-  const downloads = [...new Set(registry.downloadedVersions)];
-  if (JSON.stringify(downloads) !== JSON.stringify([expectedPlatformVersion])) {
+  const downloads = [...new Set(registry.downloadedVersions)].sort();
+  const expected = products.map((product) => `${product}-${expectedPlatformVersion}.tgz`).sort();
+  if (JSON.stringify(downloads) !== JSON.stringify(expected)) {
     throw new Error(
-      `${name} downloaded the wrong native package set; expected=${expectedPlatformVersion}; actual=${downloads.join(",")}`,
+      `${name} downloaded the wrong native package set; expected=${expected.join(",")}; actual=${downloads.join(",")}`,
     );
   }
 }
@@ -243,37 +236,23 @@ async function main(): Promise<void> {
   const expectedPlatformVersion = platformVersion(version, current);
   const packageDirectory = path.resolve(requiredOption(options, "directory"));
   const pnpm = path.resolve(requiredOption(options, "pnpm"));
-  const rootTarball = path.join(packageDirectory, `monoize-${version}.tgz`);
+  const products = PRODUCTS.filter((name) => !options.has("product") || options.get("product") === name);
+  if (!products.length) throw new Error("unknown product");
+  const rootTarballs = products.map((product) => path.join(packageDirectory, product, `${product}-${version}.tgz`));
   const workingDirectory = path.join(PROJECT_ROOT, "target", "npm-client-verification");
   await rm(workingDirectory, { recursive: true, force: true });
   await mkdir(workingDirectory, { recursive: true });
 
-  const registry = await startRegistry(packageDirectory);
+  const registry = await startRegistry(packageDirectory, products, version);
   try {
-    await verifyClient(
-      "npm",
-      ["npm", "install", "--ignore-scripts", "--no-audit", "--no-fund"],
-      rootTarball,
-      workingDirectory,
-      registry,
-      expectedPlatformVersion,
-    );
-    await verifyClient(
-      "bun",
-      [process.execPath, "add", "--ignore-scripts"],
-      rootTarball,
-      workingDirectory,
-      registry,
-      expectedPlatformVersion,
-    );
-    await verifyClient(
-      "pnpm",
-      [pnpm, "add", "--ignore-scripts", "--store-dir", path.join(workingDirectory, "pnpm-store")],
-      rootTarball,
-      workingDirectory,
-      registry,
-      expectedPlatformVersion,
-    );
+    const clients = {
+      npm: ["npm", "install", "--ignore-scripts", "--no-audit", "--no-fund"],
+      bun: [process.execPath, "add", "--ignore-scripts"],
+      pnpm: [pnpm, "add", "--ignore-scripts", "--store-dir", path.join(workingDirectory, "pnpm-store")],
+    };
+    for (const [name, command] of Object.entries(clients)) {
+      await verifyClient(name, command, products, rootTarballs, workingDirectory, registry, expectedPlatformVersion);
+    }
   } finally {
     registry.stop();
   }
@@ -282,7 +261,7 @@ async function main(): Promise<void> {
     .filter((entry) => entry.isDirectory() && ["bun", "npm", "pnpm"].includes(entry.name))
     .map((entry) => entry.name)
     .sort();
-  console.log(`verified package installation with ${projects.join(", ")}`);
+  console.log(`verified ${products.join(" and ")} installation with ${projects.join(", ")}`);
 }
 
 try {

@@ -85,15 +85,8 @@ jobs:
           shared-key: release-${{ inputs.target }}
           cache-on-failure: true
 
-      - name: Build Windows release binary
-        if: runner.os == 'Windows'
-        shell: bash
-        run: cargo build --locked --release --target "$TARGET"
-        env:
-          MONOIZE_PREBUILT_FRONTEND: "1"
-
       # GitHub is short of macOS runners and cancels jobs that wait 15 minutes.
-      - name: Cross-compile macOS release binary
+      - name: Prepare macOS cross-compiler
         if: ${{ endsWith(inputs.target, '-apple-darwin') }}
         shell: bash
         run: |
@@ -102,36 +95,44 @@ jobs:
           pip install --quiet cargo-zigbuild==0.25.1 ziglang==0.17.1
           export SDKROOT="$RUNNER_TEMP/macos-sdk"
           scripts/macos-sdk.sh "$SDKROOT"
-          cargo zigbuild --locked --release --target "$TARGET"
-        env:
-          CMAKE: ${{ github.workspace }}/scripts/macos-cmake.sh
+          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
+          echo "SDKROOT=$SDKROOT" >> "$GITHUB_ENV"
+          echo "CMAKE=$GITHUB_WORKSPACE/scripts/macos-cmake.sh" >> "$GITHUB_ENV"
           # Without it, Zig targets macOS 15 and older systems reject the binary.
-          MACOSX_DEPLOYMENT_TARGET: "11.0"
-          MONOIZE_PREBUILT_FRONTEND: "1"
+          echo "MACOSX_DEPLOYMENT_TARGET=11.0" >> "$GITHUB_ENV"
 
-      - name: Build static musl release binary
-        if: ${{ inputs.builder_image != '' }}
+      - name: Build Monoize and Lite
         shell: bash
         run: |
-          mkdir -p "$HOME/.cargo/registry" "$HOME/.cargo/git"
-          docker run --rm \
-            --volume "$GITHUB_WORKSPACE:/home/rust/src" \
-            --volume "$HOME/.cargo/registry:/root/.cargo/registry" \
-            --volume "$HOME/.cargo/git:/root/.cargo/git" \
-            --workdir /home/rust/src \
-            --env "MONOIZE_MUSL_LINKER=$LINKER" \
-            --env "MONOIZE_MUSL_STATIC_LIBGCC=$STATIC_LIBGCC" \
-            --env MONOIZE_PREBUILT_FRONTEND \
-            --env RUSTFLAGS \
-            "$BUILDER_IMAGE" \
-            cargo build \
-              --config "target.${TARGET}.linker=\"/home/rust/src/scripts/musl-linker.sh\"" \
-              --locked \
-              --release \
-              --target "$TARGET"
+          if [[ -n "$BUILDER_IMAGE" ]]; then
+            mkdir -p "$HOME/.cargo/registry" "$HOME/.cargo/git"
+            build=(docker run --rm
+              --volume "$GITHUB_WORKSPACE:/home/rust/src"
+              --volume "$HOME/.cargo/registry:/root/.cargo/registry"
+              --volume "$HOME/.cargo/git:/root/.cargo/git"
+              --workdir /home/rust/src
+              --env "MONOIZE_MUSL_LINKER=$LINKER"
+              --env "MONOIZE_MUSL_STATIC_LIBGCC=$STATIC_LIBGCC"
+              --env MONOIZE_PREBUILT_FRONTEND
+              --env "RUSTFLAGS=-C target-feature=+crt-static -C link-arg=-static -C link-arg=-static-libstdc++"
+              "$BUILDER_IMAGE" cargo build
+              --config "target.${TARGET}.linker=\"/home/rust/src/scripts/musl-linker.sh\"")
+          elif [[ "$TARGET" == *-apple-darwin ]]; then
+            build=(cargo zigbuild)
+          else
+            build=(cargo build)
+          fi
+          build+=(--locked --release --target "$TARGET" -p monoize)
+          if "${build[@]}" -p monoize-lite --keep-going; then
+            echo "PRODUCTS=monoize monoize-lite" >> "$GITHUB_ENV"
+          else
+            # Only ship outputs Cargo confirmed for this revision, never a cached executable.
+            echo "::warning::Combined build failed; building only monoize"
+            "${build[@]}"
+            echo "PRODUCTS=monoize" >> "$GITHUB_ENV"
+          fi
         env:
           MONOIZE_PREBUILT_FRONTEND: "1"
-          RUSTFLAGS: -C target-feature=+crt-static -C link-arg=-static -C link-arg=-static-libstdc++
 
       - name: Restore runner ownership after Linux build
         if: ${{ inputs.builder_image != '' && always() }}
@@ -142,29 +143,44 @@ jobs:
             sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE/target"
           fi
 
-      - name: Verify static musl linkage
-        if: ${{ inputs.builder_image != '' }}
+      - name: Check static linkage and package native binaries
         shell: bash
+        env:
+          STAGE_NPM: ${{ inputs.stage_npm }}
         run: |
-          binary="target/$TARGET/release/monoize"
-          file "$binary"
-          if readelf --program-headers "$binary" | grep -q 'INTERP'; then
-            echo "$binary contains an ELF interpreter" >&2
-            exit 1
-          fi
-          if readelf --dynamic "$binary" | grep -q '(NEEDED)'; then
-            echo "$binary contains a dynamic-library dependency" >&2
-            exit 1
-          fi
-          echo "$binary has no ELF interpreter or dynamic-library dependency"
+          package() {
+            local product=$1 binary="target/$TARGET/release/$1" elf
+            if [[ -n "$BUILDER_IMAGE" ]]; then
+              elf=$(readelf --program-headers --dynamic "$binary") || return 1
+              if grep -Eq 'INTERP|\(NEEDED\)' <<< "$elf"; then
+                echo "$binary contains an ELF interpreter or dynamic-library dependency" >&2
+                return 1
+              fi
+              echo "$binary has no ELF interpreter or dynamic-library dependency"
+            elif [[ "$TARGET" == *-pc-windows-msvc ]]; then
+              binary="$binary.exe"
+            fi
+            "$PYTHON" scripts/package_release.py package \
+              --product "$product" --tag "$RELEASE_TAG" --target "$TARGET" \
+              --output-dir "stage/$product" || return 1
+            mv "stage/$product/"* dist/ || return 1
+            if [[ "$STAGE_NPM" == true ]]; then
+              bun npm/scripts/package.ts stage-platform \
+                --product "$product" --tag "$RELEASE_TAG" --target "$TARGET" \
+                --binary "$binary" --output-dir "npm-stage/$product" || return 1
+              bun npm/scripts/package.ts pack \
+                --packages-dir "npm-stage/$product" --output-dir "stage/$product" || return 1
+              mv "stage/$product" "npm-dist/$product" || return 1
+            fi
+          }
 
-      - name: Package release asset
-        shell: bash
-        run: >-
-          "$PYTHON" scripts/package_release.py package
-          --tag "$RELEASE_TAG"
-          --target "$TARGET"
-          --output-dir dist
+          mkdir -p dist npm-dist
+          for product in $PRODUCTS; do
+            if ! package "$product"; then
+              if [[ "$product" == monoize ]]; then exit 1; fi
+              echo "::warning::Could not finish packaging $product for $TARGET"
+            fi
+          done
 
       - name: Stage target artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -175,29 +191,12 @@ jobs:
           retention-days: 7
           compression-level: 0
 
-      - name: Stage npm platform package
-        if: ${{ inputs.stage_npm }}
-        shell: bash
-        run: |
-          binary="target/$TARGET/release/monoize"
-          if [[ "$TARGET" == *-pc-windows-msvc ]]; then
-            binary="${binary}.exe"
-          fi
-          bun npm/scripts/package.ts stage-platform \
-            --tag "$RELEASE_TAG" \
-            --target "$TARGET" \
-            --binary "$binary" \
-            --output-dir npm-stage
-          bun npm/scripts/package.ts pack \
-            --packages-dir npm-stage \
-            --output-dir npm-dist
-
-      - name: Upload npm platform package
+      - name: Upload npm platform packages
         if: ${{ inputs.stage_npm }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: npm-${{ inputs.target }}
-          path: npm-dist/*.tgz
+          path: npm-dist/
           if-no-files-found: error
           retention-days: 7
           compression-level: 0

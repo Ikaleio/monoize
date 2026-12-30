@@ -7,14 +7,20 @@ import { fileURLToPath } from "node:url";
 
 import {
   NATIVE_TARGETS,
+  PRODUCTS,
+  executableName,
   nativeTargetForRustTarget,
+  packageAlias,
   platformVersion,
   type NativeTarget,
+  type Product,
 } from "../src/targets.ts";
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const PACKAGE_DESCRIPTION =
-  "A protocol-normalizing AI gateway with provider routing, fail-forward, transforms, and billing.";
+const DESCRIPTIONS: Record<Product, string> = {
+  monoize: "A protocol-normalizing AI gateway with provider routing, fail-forward, transforms, and billing.",
+  "monoize-lite": "A local AI gateway with TOML configuration, no database and no dashboard.",
+};
 const REPOSITORY = {
   type: "git",
   url: "git+https://github.com/Ikaleio/monoize.git",
@@ -90,20 +96,20 @@ async function copyPackageDocuments(directory: string, includeReadme: boolean): 
   }
 }
 
-function rootManifest(version: string): PackageManifest {
+function rootManifest(product: Product, version: string): PackageManifest {
   const optionalDependencies = Object.fromEntries(
     NATIVE_TARGETS.map((target) => [
-      target.packageAlias,
-      `npm:monoize@${platformVersion(version, target)}`,
+      packageAlias(product, target),
+      `npm:${product}@${platformVersion(version, target)}`,
     ]),
   );
   return {
-    name: "monoize",
+    name: product,
     version,
-    description: PACKAGE_DESCRIPTION,
+    description: DESCRIPTIONS[product],
     license: "MIT",
     type: "module",
-    bin: { monoize: "bin/monoize.js" },
+    bin: { [product]: `bin/${product}.js` },
     engines: { node: ">=18" },
     files: ["bin"],
     repository: REPOSITORY,
@@ -114,11 +120,11 @@ function rootManifest(version: string): PackageManifest {
   };
 }
 
-function platformManifest(version: string, target: NativeTarget): PackageManifest {
+function platformManifest(product: Product, version: string, target: NativeTarget): PackageManifest {
   return {
-    name: "monoize",
+    name: product,
     version: platformVersion(version, target),
-    description: `${PACKAGE_DESCRIPTION} Native binary for ${target.platform} ${target.architecture}.`,
+    description: `${DESCRIPTIONS[product]} Native binary for ${target.platform} ${target.architecture}.`,
     license: "MIT",
     os: [target.platform],
     cpu: [target.architecture],
@@ -130,9 +136,9 @@ function platformManifest(version: string, target: NativeTarget): PackageManifes
   };
 }
 
-async function stageRoot(tag: string, outputDirectory: string): Promise<void> {
+async function stageRoot(product: Product, tag: string, outputDirectory: string): Promise<void> {
   const version = await versionForTag(tag);
-  const packageDirectory = path.resolve(outputDirectory, "root");
+  const packageDirectory = path.resolve(outputDirectory, product);
   await resetDirectory(packageDirectory);
   const binDirectory = path.join(packageDirectory, "bin");
   await mkdir(binDirectory, { recursive: true });
@@ -143,18 +149,20 @@ async function stageRoot(tag: string, outputDirectory: string): Promise<void> {
     format: "esm",
     minify: true,
     outdir: binDirectory,
-    naming: "monoize.js",
+    naming: `${product}.js`,
+    define: { MONOIZE_PACKAGE: JSON.stringify(product) },
   });
   if (!build.success) {
     const messages = build.logs.map((log) => log.message).join("\n");
     throw new Error(`launcher build failed${messages ? `:\n${messages}` : ""}`);
   }
-  await chmod(path.join(binDirectory, "monoize.js"), 0o755);
-  await writeManifest(packageDirectory, rootManifest(version));
+  await chmod(path.join(binDirectory, `${product}.js`), 0o755);
+  await writeManifest(packageDirectory, rootManifest(product, version));
   await copyPackageDocuments(packageDirectory, true);
 }
 
 async function stagePlatform(
+  product: Product,
   tag: string,
   rustTarget: string,
   binary: string,
@@ -171,16 +179,16 @@ async function stagePlatform(
     throw new Error(`native executable does not exist: ${source}`);
   }
 
-  const packageDirectory = path.resolve(outputDirectory, target.packageAlias);
+  const packageDirectory = path.resolve(outputDirectory, packageAlias(product, target));
   await resetDirectory(packageDirectory);
   const binDirectory = path.join(packageDirectory, "bin");
   await mkdir(binDirectory, { recursive: true });
-  const destination = path.join(binDirectory, target.executable);
+  const destination = path.join(binDirectory, executableName(product, target));
   await copyFile(source, destination);
   if (target.platform !== "win32") {
     await chmod(destination, 0o755);
   }
-  await writeManifest(packageDirectory, platformManifest(version, target));
+  await writeManifest(packageDirectory, platformManifest(product, version, target));
   await copyPackageDocuments(packageDirectory, false);
 }
 
@@ -209,10 +217,10 @@ async function packageDirectories(packagesDirectory: string, outputDirectory: st
   }
 }
 
-function expectedTarballs(version: string, targets: readonly NativeTarget[]): string[] {
+function expectedTarballs(product: Product, version: string, targets: readonly NativeTarget[]): string[] {
   return [
-    `monoize-${version}.tgz`,
-    ...targets.map((target) => `monoize-${platformVersion(version, target)}.tgz`),
+    `${product}-${version}.tgz`,
+    ...targets.map((target) => `${product}-${platformVersion(version, target)}.tgz`),
   ].sort();
 }
 
@@ -248,31 +256,32 @@ async function archiveEntries(archive: string): Promise<string[]> {
     .filter(Boolean);
 }
 
-async function verifyRootArchive(archive: string, version: string): Promise<void> {
+async function verifyRootArchive(archive: string, product: Product, version: string): Promise<void> {
   const manifest = JSON.parse(await archiveText(archive, "package/package.json")) as PackageManifest;
-  const expectedDependencies = rootManifest(version).optionalDependencies;
+  const expected = rootManifest(product, version);
   if (
-    manifest.name !== "monoize" ||
+    manifest.name !== product ||
     manifest.version !== version ||
-    JSON.stringify(manifest.bin) !== JSON.stringify({ monoize: "bin/monoize.js" }) ||
-    JSON.stringify(manifest.optionalDependencies) !== JSON.stringify(expectedDependencies)
+    JSON.stringify(manifest.bin) !== JSON.stringify(expected.bin) ||
+    JSON.stringify(manifest.optionalDependencies) !== JSON.stringify(expected.optionalDependencies)
   ) {
     throw new Error(`invalid root package manifest in ${archive}`);
   }
   const entries = await archiveEntries(archive);
-  if (!entries.includes("package/bin/monoize.js")) {
-    throw new Error(`root package does not contain bin/monoize.js: ${archive}`);
+  if (!entries.includes(`package/bin/${product}.js`)) {
+    throw new Error(`root package does not contain bin/${product}.js: ${archive}`);
   }
 }
 
 async function verifyPlatformArchive(
   archive: string,
+  product: Product,
   version: string,
   target: NativeTarget,
 ): Promise<void> {
   const manifest = JSON.parse(await archiveText(archive, "package/package.json")) as PackageManifest;
   if (
-    manifest.name !== "monoize" ||
+    manifest.name !== product ||
     manifest.version !== platformVersion(version, target) ||
     JSON.stringify(manifest.os) !== JSON.stringify([target.platform]) ||
     JSON.stringify(manifest.cpu) !== JSON.stringify([target.architecture]) ||
@@ -281,48 +290,44 @@ async function verifyPlatformArchive(
     throw new Error(`invalid platform package manifest in ${archive}`);
   }
   const entries = await archiveEntries(archive);
-  const expectedExecutable = `package/bin/${target.executable}`;
-  const nativeExecutables = entries.filter(
-    (entry) => entry === "package/bin/monoize" || entry === "package/bin/monoize.exe",
-  );
+  const expectedExecutable = `package/bin/${executableName(product, target)}`;
+  const nativeExecutables = entries.filter((entry) => entry.startsWith("package/bin/"));
   if (nativeExecutables.length !== 1 || nativeExecutables[0] !== expectedExecutable) {
     throw new Error(`platform package contains the wrong native executable: ${archive}`);
   }
 }
 
-async function verifyPackageSet(tag: string, directory: string): Promise<readonly NativeTarget[]> {
+async function verifyPackageSet(product: Product, tag: string, directory: string): Promise<readonly NativeTarget[]> {
   const version = await versionForTag(tag);
   const packageDirectory = path.resolve(directory);
-  const actual = (await readdir(packageDirectory))
-    .filter((entry) => entry.endsWith(".tgz"))
-    .sort();
+  const actual = (await readdir(packageDirectory)).sort();
   const presentTargets = NATIVE_TARGETS.filter((target) =>
-    actual.includes(`monoize-${platformVersion(version, target)}.tgz`),
+    actual.includes(`${product}-${platformVersion(version, target)}.tgz`),
   );
   if (presentTargets.length === 0) {
     throw new Error("npm package set contains no platform package");
   }
-  const expected = expectedTarballs(version, presentTargets);
+  const expected = expectedTarballs(product, version, presentTargets);
   if (JSON.stringify(actual) !== JSON.stringify(expected)) {
     throw new Error(
       `npm package set mismatch; expected=${JSON.stringify(expected)}; actual=${JSON.stringify(actual)}`,
     );
   }
 
-  await verifyRootArchive(path.join(packageDirectory, `monoize-${version}.tgz`), version);
+  await verifyRootArchive(path.join(packageDirectory, `${product}-${version}.tgz`), product, version);
   for (const target of presentTargets) {
     const archive = path.join(
       packageDirectory,
-      `monoize-${platformVersion(version, target)}.tgz`,
+      `${product}-${platformVersion(version, target)}.tgz`,
     );
-    await verifyPlatformArchive(archive, version, target);
+    await verifyPlatformArchive(archive, product, version, target);
   }
   return presentTargets;
 }
 
 /** Reads a field of a published version, or `undefined` if npm does not list the version. */
-async function publishedField(versionOrTag: string, field: string): Promise<string | undefined> {
-  const child = Bun.spawn(["npm", "view", `monoize@${versionOrTag}`, field, "--json"], {
+async function publishedField(product: Product, versionOrTag: string, field: string): Promise<string | undefined> {
+  const child = Bun.spawn(["npm", "view", `${product}@${versionOrTag}`, field, "--json"], {
     stdout: "pipe",
     stderr: "ignore",
   });
@@ -337,21 +342,22 @@ async function publishedField(versionOrTag: string, field: string): Promise<stri
 
 async function publishArchive(
   archive: string,
+  product: Product,
   version: string,
   distTag: string,
 ): Promise<void> {
   const bytes = new Uint8Array(await Bun.file(archive).arrayBuffer());
   const localIntegrity = `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
-  const remoteIntegrity = await publishedField(version, "dist.integrity");
+  const remoteIntegrity = await publishedField(product, version, "dist.integrity");
 
   if (remoteIntegrity) {
     if (remoteIntegrity !== localIntegrity) {
-      throw new Error(`npm already contains monoize@${version} with different bytes`);
+      throw new Error(`npm already contains ${product}@${version} with different bytes`);
     }
-    const taggedVersion = await publishedField(distTag, "version");
+    const taggedVersion = await publishedField(product, distTag, "version");
     if (taggedVersion !== version) {
       throw new Error(
-        `npm already contains monoize@${version}, but dist-tag ${distTag} does not resolve to it`,
+        `npm already contains ${product}@${version}, but dist-tag ${distTag} does not resolve to it`,
       );
     }
     return;
@@ -361,8 +367,8 @@ async function publishArchive(
 }
 
 /** Whether a client could install this version now. A failed check counts as no. */
-async function isDownloadable(version: string): Promise<boolean> {
-  const tarball = await publishedField(version, "dist.tarball");
+async function isDownloadable(product: Product, version: string): Promise<boolean> {
+  const tarball = await publishedField(product, version, "dist.tarball");
   if (!tarball) {
     return false;
   }
@@ -370,11 +376,11 @@ async function isDownloadable(version: string): Promise<boolean> {
   return response?.ok ?? false;
 }
 
-async function waitUntilDownloadable(versions: string[]): Promise<void> {
+async function waitUntilDownloadable(product: Product, versions: string[]): Promise<void> {
   const deadline = Date.now() + AVAILABILITY_TIMEOUT_MS;
   let waiting = versions;
   while (true) {
-    const downloadable = await Promise.all(waiting.map(isDownloadable));
+    const downloadable = await Promise.all(waiting.map((version) => isDownloadable(product, version)));
     waiting = waiting.filter((_, index) => !downloadable[index]);
     if (waiting.length === 0) {
       return;
@@ -402,24 +408,29 @@ async function runNpm(args: string[]): Promise<void> {
   }
 }
 
-async function publishPackageSet(tag: string, directory: string): Promise<void> {
-  const presentTargets = await verifyPackageSet(tag, directory);
+async function publishPackageSet(product: Product, tag: string, directory: string): Promise<void> {
+  const presentTargets = await verifyPackageSet(product, tag, directory);
+  if (presentTargets.length !== NATIVE_TARGETS.length) {
+    throw new Error(`refusing to publish ${product} without all platform packages`);
+  }
   const version = await versionForTag(tag);
   const packageDirectory = path.resolve(directory);
 
   for (const target of presentTargets) {
     const targetVersion = platformVersion(version, target);
     await publishArchive(
-      path.join(packageDirectory, `monoize-${targetVersion}.tgz`),
+      path.join(packageDirectory, `${product}-${targetVersion}.tgz`),
+      product,
       targetVersion,
       `platform-${target.versionSuffix}`,
     );
   }
   // Clients skip an optional dependency that they cannot download, and the launcher then has no
   // binary to start.
-  await waitUntilDownloadable(presentTargets.map((target) => platformVersion(version, target)));
+  await waitUntilDownloadable(product, presentTargets.map((target) => platformVersion(version, target)));
   await publishArchive(
-    path.join(packageDirectory, `monoize-${version}.tgz`),
+    path.join(packageDirectory, `${product}-${version}.tgz`),
+    product,
     version,
     "latest",
   );
@@ -428,40 +439,42 @@ async function publishPackageSet(tag: string, directory: string): Promise<void> 
 function usage(): string {
   return [
     "usage:",
-    "  bun npm/scripts/package.ts stage-root --tag <tag> --output-dir <dir>",
-    "  bun npm/scripts/package.ts stage-platform --tag <tag> --target <rust-target> --binary <path> --output-dir <dir>",
+    "  bun npm/scripts/package.ts stage-root --product <name> --tag <tag> --output-dir <dir>",
+    "  bun npm/scripts/package.ts stage-platform --product <name> --tag <tag> --target <rust-target> --binary <path> --output-dir <dir>",
     "  bun npm/scripts/package.ts pack --packages-dir <dir> --output-dir <dir>",
-    "  bun npm/scripts/package.ts verify --tag <tag> --directory <dir>",
-    "  bun npm/scripts/package.ts publish --tag <tag> --directory <dir>",
+    "  bun npm/scripts/package.ts verify --product <name> --tag <tag> --directory <dir>",
+    "  bun npm/scripts/package.ts publish --product <name> --tag <tag> --directory <dir>",
   ].join("\n");
 }
 
 async function main(): Promise<void> {
   const [command, ...args] = process.argv.slice(2);
   const options = parseOptions(args);
+  if (command === "pack") {
+    await packageDirectories(requiredOption(options, "packages-dir"), requiredOption(options, "output-dir"));
+    return;
+  }
+  const product = PRODUCTS.find((name) => name === options.get("product"));
+  if (!product) throw new Error(`expected --product ${PRODUCTS.join(" or ")}`);
+  const tag = requiredOption(options, "tag");
   switch (command) {
     case "stage-root":
-      await stageRoot(requiredOption(options, "tag"), requiredOption(options, "output-dir"));
+      await stageRoot(product, tag, requiredOption(options, "output-dir"));
       break;
     case "stage-platform":
       await stagePlatform(
-        requiredOption(options, "tag"),
+        product,
+        tag,
         requiredOption(options, "target"),
         requiredOption(options, "binary"),
         requiredOption(options, "output-dir"),
       );
       break;
-    case "pack":
-      await packageDirectories(
-        requiredOption(options, "packages-dir"),
-        requiredOption(options, "output-dir"),
-      );
-      break;
     case "verify":
-      await verifyPackageSet(requiredOption(options, "tag"), requiredOption(options, "directory"));
+      await verifyPackageSet(product, tag, requiredOption(options, "directory"));
       break;
     case "publish":
-      await publishPackageSet(requiredOption(options, "tag"), requiredOption(options, "directory"));
+      await publishPackageSet(product, tag, requiredOption(options, "directory"));
       break;
     default:
       throw new Error(usage());

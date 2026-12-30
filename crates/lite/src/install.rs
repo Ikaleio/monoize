@@ -247,14 +247,43 @@ fn running(config: &Path) -> bool {
     })
 }
 
+fn temporary_executable(exe: &Path) -> bool {
+    // npm exec uses _npx even in a custom cache. Bun uses .bunx-<uid> on Unix
+    // and bunx-<user>-<package> in the Windows temp directory.
+    if exe.ancestors().filter_map(Path::file_name).any(|name| {
+        let name = name.to_string_lossy();
+        name.eq_ignore_ascii_case("_npx") || name.starts_with(".bunx-") || name.starts_with("bunx-")
+    }) {
+        return true;
+    }
+    let temp = std::env::temp_dir();
+    let canonical = exe.canonicalize().unwrap_or_else(|_| exe.to_owned());
+    if canonical.starts_with(temp.canonicalize().unwrap_or(temp)) {
+        return true;
+    }
+    #[cfg(unix)]
+    for dir in ["/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp"] {
+        if canonical.starts_with(dir) {
+            return true;
+        }
+    }
+    false
+}
+
 pub(super) fn install(config: &Path, standalone: bool) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    if temporary_executable(&exe) {
+        return Err(
+            "Cannot install a service from an npx, bunx or temporary directory; run npm install -g monoize-lite or move the binary to a permanent location, then run monoize-lite install."
+                .into(),
+        );
+    }
     if !config.try_exists().map_err(|e| e.to_string())? {
         let starter = format!(
             "# Add an upstream in Monoize Desktop or below.\nlisten = \"{DEFAULT_LISTEN}\"\n"
         );
         write_config(config, &starter, false)?;
     }
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     platform::install(&exe, config, standalone)?;
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {

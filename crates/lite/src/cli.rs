@@ -28,7 +28,7 @@ Usage: monoize lite [run] [FILE.toml] [OPTIONS]
 Config search: $MONOIZE_LITE_CONFIG, ./monoize-lite.toml, then
 $XDG_CONFIG_HOME/monoize/lite.toml (default ~/.config/monoize/lite.toml).";
 
-const STARTER: &str = r#"# Start with `monoize lite`. Keep this listener private.
+const STARTER: &str = r#"# Start with `monoize-lite` or `monoize lite`. Keep this listener private.
 listen = "127.0.0.1:40550"
 storage = "auto" # Use "memory" to keep payloads off disk, or "tempdir" for files.
 memory_limit = "auto"
