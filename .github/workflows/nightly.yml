@@ -107,19 +107,52 @@ jobs:
       platform: windows-x64
       runner: windows-2025
 
-  desktop-macos-arm64:
+  build-desktop-macos-arm64:
     name: Desktop macos-arm64
     needs: validate
     if: needs.validate.outputs.current == 'true'
     uses: ./.github/workflows/build-desktop.yml
     permissions:
       contents: read
-      actions: read
-      checks: read
     with:
       revision: ${{ github.sha }}
       platform: macos-arm64
       runner: ubuntu-24.04
+
+  try-desktop-macos-arm64:
+    name: Try
+    needs: build-desktop-macos-arm64
+    uses: ./.github/workflows/try-desktop.yml
+    permissions:
+      contents: read
+    with:
+      assets: ${{ needs.build-desktop-macos-arm64.outputs.assets }}
+      platform: macos-arm64
+      runner: macos-15
+
+  # Passes the package on after a successful trial, or when GitHub had no Mac for one.
+  desktop-macos-arm64:
+    name: Accept macos-arm64
+    needs: [validate, build-desktop-macos-arm64, try-desktop-macos-arm64]
+    if: ${{ !cancelled() && needs.build-desktop-macos-arm64.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    outputs:
+      assets: ${{ needs.build-desktop-macos-arm64.outputs.assets }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Require proof that no Mac was available
+        if: needs.try-desktop-macos-arm64.outputs.passed != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/macos-capacity.sh
 
   build-linux-x64:
     name: Build x86_64-unknown-linux-musl

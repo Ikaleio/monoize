@@ -17,4 +17,3 @@ gh api "$repo/check-runs/$id/annotations" | jq -e '
 message="GitHub could not assign a macOS runner. The Linux-built DMG passed cross-compilation and Clippy, but its installation test did not run."
 echo "::warning::$message"
 echo "**Warning:** $message [Unassigned job]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/job/$id)" >> "$GITHUB_STEP_SUMMARY"
-echo 'unassigned=true' >> "$GITHUB_OUTPUT"
