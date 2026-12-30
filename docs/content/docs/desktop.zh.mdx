@@ -57,6 +57,6 @@ sudo dnf install ./monoize-desktop-v2.0.3-linux-x64.rpm
 
 ## 第一次打开和卸载后保留的内容
 
-第一次打开时点**安装并启动 Lite**，再添加上游。以后每次登录，Lite 都会自动启动。设置里的登录启动选项只控制托盘程序。关闭窗口后，桌面版留在托盘或菜单栏。即使退出桌面版，客户端也能继续使用 Lite。
+第一次打开时点**安装并启动**，再添加上游。以后每次登录，Lite 都会自动启动。设置里的登录启动选项只控制托盘程序。关闭窗口后，桌面版留在托盘或菜单栏。即使退出桌面版，客户端也能继续使用 Lite。
 
 `monoize-lite uninstall` 会还原 Lite 改过的客户端设置，并移除登录服务。如果遇到配置冲突，先按提示处理，再删除程序。还原后重启客户端。你的配置仍然保存在主目录里，默认是 `~/.config/monoize/lite.toml`，Windows 上是 `%USERPROFILE%\.config\monoize\lite.toml`。这个文件里可能有 API 密钥。

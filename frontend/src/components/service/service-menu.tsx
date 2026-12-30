@@ -311,7 +311,7 @@ function MenuItems({
       </DropdownMenuGroup>
       {service && (
         <p className="px-2 py-1.5 text-xs text-muted-foreground">
-          Monoize Lite {service.version}
+          Monoize {service.version}
         </p>
       )}
     </>
