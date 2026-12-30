@@ -18,7 +18,7 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\Monoize"
 !define WEBVIEW "Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 Page instfiles
-UninstallText "Monoize will close, restore your coding client settings and remove its login service. Your configuration in your home folder will be kept."
+UninstallText "Monoize will close. If the bundled Lite manages your service, it will restore your coding client settings and remove its login service. Your configuration in your home folder will be kept."
 UninstPage uninstConfirm
 UninstPage instfiles
 
@@ -31,11 +31,16 @@ UninstPage instfiles
 !macro lifecycle action
   InitPluginsDir
   File /oname=$PLUGINSDIR\lifecycle.ps1 "lifecycle.ps1"
-  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "$PLUGINSDIR\lifecycle.ps1" ${action} "$INSTDIR" "$9"'
+  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "$PLUGINSDIR\lifecycle.ps1" ${action} "$INSTDIR\." "$9"'
   Pop $0
   Pop $1
   DetailPrint "$1"
   ${If} $0 != 0
+    !if "${action}" == "Install"
+      ${IfNot} ${FileExists} "$9\*.old"
+        RMDir /r "$9"
+      ${EndIf}
+    !endif
     !insertmacro fail "Monoize: ${action} failed ($0). $1"
   ${EndIf}
 !macroend
@@ -60,12 +65,13 @@ Section
   File "..\target\release\monoize-desktop.exe"
   File "..\..\..\target\release\monoize-lite.exe"
   WriteUninstaller "$9\Uninstall.exe"
+  SetOutPath "$INSTDIR"
+  !insertmacro lifecycle Install
+  RMDir /r "$9"
   SetOutPath "$INSTDIR\Licenses"
   File "..\..\..\LICENSE"
   File "..\..\..\frontend\src\features\fonts\*-OFL.txt"
   SetOutPath "$INSTDIR"
-  !insertmacro lifecycle Install
-  RMDir /r "$9"
   CreateShortcut "$SMPROGRAMS\Monoize.lnk" "$INSTDIR\monoize-desktop.exe"
   WriteRegStr HKCU "${UNINSTALL}" DisplayName "Monoize"
   WriteRegStr HKCU "${UNINSTALL}" DisplayVersion "${VERSION}"

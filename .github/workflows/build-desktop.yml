@@ -6,32 +6,26 @@ on:
       revision:
         required: true
         type: string
+      platform:
+        required: true
+        type: string
+      runner:
+        required: true
+        type: string
+    outputs:
+      assets:
+        description: Immutable artifact identifier and filename-to-SHA256 map, only after a successful install trial
+        value: ${{ jobs.try-install.result == 'success' && jobs.build.outputs.assets || '' }}
 
 permissions:
   contents: read
 
 jobs:
   build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: windows-2025
-            platform: windows-x64
-          - runner: macos-15
-            platform: macos-arm64
-          - runner: ubuntu-24.04
-            platform: linux-x64
-            arch: x86_64
-            builder: ghcr.io/rust-cross/rust-musl-cross:x86_64-musl@sha256:ce75e9174325d4fbb3de85c309e2d7ca29f7500169bc4b5d2c611ff7e86d549a
-            nfpm_sha256: 494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15
-          - runner: ubuntu-24.04-arm
-            platform: linux-arm64
-            arch: aarch64
-            builder: ghcr.io/rust-cross/rust-musl-cross:aarch64-musl@sha256:ecae5dd62d1c938c14f8071d36c16fa699860aace03bfb5284fb1216474d2643
-            nfpm_sha256: c8fbda66464c76d0dff238ac6edbca5d818c14b333a10611f7dd9a492b7cefde
-    name: Build ${{ matrix.platform }}
-    runs-on: ${{ matrix.runner }}
+    name: Build ${{ inputs.platform }}
+    runs-on: ${{ inputs.runner }}
+    outputs:
+      assets: ${{ steps.record.outputs.assets }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -56,7 +50,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
-          shared-key: desktop-${{ matrix.platform }}
+          shared-key: desktop-${{ inputs.platform }}
           workspaces: |
             .
             crates/desktop
@@ -80,11 +74,15 @@ jobs:
       - name: Build static Linux gateway
         if: runner.os == 'Linux'
         env:
-          ARCH: ${{ matrix.arch }}
-          BUILDER: ${{ matrix.builder }}
-          MONOIZE_MUSL_STATIC_LIBGCC: ${{ matrix.arch == 'aarch64' }}
+          MONOIZE_MUSL_STATIC_LIBGCC: ${{ runner.arch == 'ARM64' }}
           RUSTFLAGS: -C target-feature=+crt-static -C link-arg=-static -C link-arg=-static-libstdc++
         run: |
+          ARCH=$(uname -m)
+          if [[ $ARCH == aarch64 ]]; then
+            BUILDER=ghcr.io/rust-cross/rust-musl-cross:aarch64-musl@sha256:ecae5dd62d1c938c14f8071d36c16fa699860aace03bfb5284fb1216474d2643
+          else
+            BUILDER=ghcr.io/rust-cross/rust-musl-cross:x86_64-musl@sha256:ce75e9174325d4fbb3de85c309e2d7ca29f7500169bc4b5d2c611ff7e86d549a
+          fi
           target="$ARCH-unknown-linux-musl"
           docker run --rm -v "$PWD:/home/rust/src" -w /home/rust/src \
             -v "$HOME/.cargo/registry:/root/.cargo/registry" \
@@ -115,10 +113,13 @@ jobs:
 
       - name: Install nFPM
         if: runner.os == 'Linux'
-        env:
-          SHA256: ${{ matrix.nfpm_sha256 }}
         run: |
           arch=$(uname -m)
+          if [[ $arch == aarch64 ]]; then
+            SHA256=c8fbda66464c76d0dff238ac6edbca5d818c14b333a10611f7dd9a492b7cefde
+          else
+            SHA256=494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15
+          fi
           curl -fLsS -o "$RUNNER_TEMP/nfpm.tgz" "https://github.com/goreleaser/nfpm/releases/download/v2.49.2/nfpm_2.49.2_Linux_${arch/aarch64/arm64}.tar.gz"
           echo "$SHA256  $RUNNER_TEMP/nfpm.tgz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/nfpm.tgz" -C "$RUNNER_TEMP" nfpm
@@ -137,36 +138,44 @@ jobs:
         run: bun crates/desktop/scripts/package.ts
 
       - name: Stage desktop installers
+        id: upload
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: desktop-${{ matrix.platform }}
+          name: release-desktop-${{ inputs.platform }}
           path: crates/desktop/target/installers/
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
 
+      - name: Record build digests
+        id: record
+        shell: bash
+        working-directory: crates/desktop/target/installers
+        env:
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+        run: |
+          bun - <<'EOF'
+          import { appendFileSync, readdirSync } from 'node:fs';
+          const hashes = {};
+          for (const file of readdirSync('.')) {
+            const sha = new Bun.CryptoHasher('sha256');
+            for await (const chunk of Bun.file(file).stream()) sha.update(chunk);
+            hashes[file] = sha.digest('hex');
+          }
+          const record = { artifact_id: process.env.ARTIFACT_ID, hashes };
+          appendFileSync(process.env.GITHUB_OUTPUT, `assets=${JSON.stringify(record)}\n`);
+          EOF
+
   try-install:
-    name: Install and update ${{ matrix.platform }}
+    name: Install and update ${{ inputs.platform }}
     needs: build
-    if: ${{ !cancelled() }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: windows-2025
-            platform: windows-x64
-          - runner: macos-15
-            platform: macos-arm64
-          - runner: ubuntu-24.04
-            platform: linux-x64
-          - runner: ubuntu-24.04-arm
-            platform: linux-arm64
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 30
     steps:
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: desktop-${{ matrix.platform }}
+          artifact-ids: ${{ fromJSON(needs.build.outputs.assets).artifact_id }}
+          merge-multiple: true
           path: installers
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -252,6 +261,8 @@ jobs:
           Install
           bun exercise.ts $lite install
           if ($LASTEXITCODE) { throw 'Lite failed' }
+          Install
+          if (Test-Path "$HOME\.config\monoize\updates\attempt") { throw 'Installer performed a network update check' }
           $p = Start-Process $app -RedirectStandardError page.log -PassThru
           $end = (Get-Date).AddSeconds(45)
           do {
@@ -288,25 +299,63 @@ jobs:
           if (!(Select-String 'Monoize page: 200 /api/dashboard/' page.log)) { throw 'No dashboard response' }
           if (Select-String 'Monoize page: 5.. /api/dashboard/' page.log) { throw 'Dashboard request failed' }
           $lock = [IO.File]::OpenRead("$dir\Uninstall.exe")
+          $oldApp = (Get-FileHash $app).Hash
+          $oldLite = (Get-FileHash $lite).Hash
+          Write-Host "Before failed upgrade: $oldApp, $oldLite, pid=$($p.Id)"
           try { Install -ExpectFailure } finally { $lock.Dispose() }
           bun exercise.ts $lite rollback
           if ($LASTEXITCODE) { throw 'Rollback failed' }
+          if ((Get-FileHash $app).Hash -ne $oldApp -or (Get-FileHash $lite).Hash -ne $oldLite) { throw 'Rollback did not restore both programs' }
           if (!$p.HasExited) { throw 'Setup left the old app running' }
           $reopened = Get-Process monoize-desktop
+          Write-Host "After rollback: both hashes restored, pid=$($reopened.Id)"
           Install
           if (!$reopened.HasExited) { throw 'Update did not replace the app' }
           Get-Process monoize-desktop
           bun exercise.ts $lite update
           if ($LASTEXITCODE) { throw 'Updated Lite failed' }
-          $p = Start-Process "$dir\Uninstall.exe" -ArgumentList '/S' -PassThru -Wait
-          if ($p.ExitCode -or (Test-Path $dir) -or (Test-Path $entry) -or (Test-Path $shortcut)) {
-            Get-Content "$env:TEMP\monoize-setup.log" -Tail 60
-            Get-ChildItem $dir -Force -ErrorAction Continue
-            throw "Uninstall exited $($p.ExitCode), installed apps: $(Test-Path $entry), shortcut: $(Test-Path $shortcut)"
+          function Remove-Desktop {
+            $p = Start-Process "$dir\Uninstall.exe" -ArgumentList '/S' -PassThru -Wait
+            if ($p.ExitCode -or (Test-Path $dir) -or (Test-Path $entry) -or (Test-Path $shortcut)) {
+              Get-Content "$env:TEMP\monoize-setup.log" -Tail 60
+              Get-ChildItem $dir -Force -ErrorAction Continue
+              throw "Uninstall exited $($p.ExitCode), installed apps: $(Test-Path $entry), shortcut: $(Test-Path $shortcut)"
+            }
           }
+          Remove-Desktop
           $name = 'Monoize Lite ' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
           if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) { throw 'Task not removed' }
           bun exercise.ts $lite removed
+          if ($LASTEXITCODE) { throw 'Configuration was not preserved' }
+          Install
+          $other = "$env:RUNNER_TEMP\monoize-lite.exe"
+          Copy-Item $lite $other
+          & $other install
+          if ($LASTEXITCODE) { throw 'Could not install a separate Lite' }
+          $before = (Get-Process monoize-lite | Where-Object Path -eq $other).Id
+          Write-Host "Before removing desktop: standalone service pid=$before"
+          Remove-Desktop
+          & $other status | Write-Host
+          if ($LASTEXITCODE -or !(Get-ScheduledTask -TaskName $name) -or !(Get-Process -Id $before)) { throw 'Separate service disturbed' }
+          Write-Host "After removal: standalone task and pid=$before preserved"
+          & $other uninstall
+          if ($LASTEXITCODE) { throw 'Cannot remove standalone test service' }
+          Install
+          Remove-Item $lite
+          Write-Host 'Before: desktop installed, gateway executable missing'
+          Remove-Desktop
+          Write-Host 'After: no program files, shortcut or registry entry'
+          Install
+          $manual = Start-Process $lite -ArgumentList 'service' -PassThru
+          bun exercise.ts $lite manual
+          if ($LASTEXITCODE) { throw 'Manual Lite failed' }
+          Write-Host "Before: manually started Lite pid=$($manual.Id)"
+          Start-Process "$dir\Uninstall.exe" -ArgumentList '/S' -Wait
+          if ($manual.HasExited -or !(Test-Path $entry) -or !(Test-Path $app) -or !(Test-Path $lite)) { throw 'Manual gateway disturbed' }
+          Write-Host "After: removal refused, same pid=$($manual.Id)"
+          Stop-Process -Id $manual.Id
+          $manual.WaitForExit()
+          Remove-Desktop
 
       - name: Try the disk image
         if: runner.os == 'macOS'
@@ -424,6 +473,35 @@ jobs:
             docker cp session:/home/tester/screenshot.png "screenshots/$distro.png"
             docker rm -f session
             trap - EXIT
+            for mode in standalone missing manual; do
+              docker run --rm --network none -e MODE="$mode" monoize-session bash -ec '
+                home=/home/tester
+                lite=/usr/bin/monoize-lite
+                if [[ $MODE == standalone ]]; then cp "$lite" /opt/standalone-lite; lite=/opt/standalone-lite; fi
+                if [[ $MODE == missing ]]; then
+                  rm "$lite"
+                else
+                  cp /usr/bin/monoize-lite /opt/lite-probe
+                  runuser -u tester -- mkdir -p "$home/.config/monoize"
+                  echo "listen = \"127.0.0.1:40550\"" > "$home/.config/monoize/lite.toml"
+                  chown tester "$home/.config/monoize/lite.toml"
+                  runuser -u tester -- "$lite" service >/tmp/service.log 2>&1 &
+                  timeout 20 bash -c "until test -S $home/.config/monoize/run/lite.sock; do sleep .2; done"
+                  runuser -u tester -- /opt/lite-probe status > /tmp/before
+                  cat /tmp/before
+                fi
+                echo "Before removing package: $MODE"
+                test -x /usr/bin/monoize-desktop
+                if command -v apt-get; then apt-get purge -y monoize-desktop; else rpm -e monoize-desktop; fi
+                test ! -e /usr/bin/monoize-desktop
+                if [[ $MODE != missing ]]; then
+                  test -S "$home/.config/monoize/run/lite.sock"
+                  runuser -u tester -- /opt/lite-probe status > /tmp/after
+                  cat /tmp/after
+                fi
+                echo "After: $MODE; package removed without stopping user processes"
+              '
+            done
             echo '::endgroup::'
           done
 
@@ -431,16 +509,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: screenshots-${{ matrix.platform }}
+          name: screenshots-${{ inputs.platform }}
           path: screenshots/
           if-no-files-found: error
           retention-days: 7
-
-      - name: Stage tested installers for the release
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: release-desktop-${{ matrix.platform }}
-          path: installers/
-          if-no-files-found: error
-          retention-days: 7
-          compression-level: 0
