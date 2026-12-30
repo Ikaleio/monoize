@@ -7,6 +7,34 @@ permissions:
   actions: read
   contents: read
 jobs:
+  tray-icon:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+      - working-directory: frontend
+        run: bun install --frozen-lockfile && bun run build:desktop
+      - run: |
+          rustup toolchain install stable --profile minimal --component clippy --no-self-update
+          rustup default stable
+          docker run --rm -v "$PWD:/src" -w /src/crates/desktop -v "$(rustc --print sysroot):/rust:ro" \
+            ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f bash -ec '
+              export DEBIAN_FRONTEND=noninteractive PATH="/rust/bin:$PATH"
+              apt-get update -qq
+              apt-get install -y --no-install-recommends build-essential ca-certificates pkg-config libwebkit2gtk-4.1-dev
+              cargo clippy --locked --release -- -D warnings
+              cargo build --locked --release
+            '
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: linux-shell
+          path: crates/desktop/target/release/monoize-desktop
+          retention-days: 2
   tray:
     runs-on: windows-2025
     timeout-minutes: 18
@@ -27,6 +55,9 @@ jobs:
           Add-Type @'
           using System.Runtime.InteropServices;
           public static class Input {
+            [DllImport("user32.dll")] public static extern System.IntPtr FindWindow(string className,string name);
+            [DllImport("user32.dll")] public static extern bool GetWindowRect(System.IntPtr handle,out Rect rect);
+            public struct Rect { public int left, top, right, bottom; }
             [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
             [DllImport("user32.dll")] public static extern void mouse_event(int flags,int x,int y,int data,int extra);
             [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, int flags, int extra);
@@ -72,12 +103,22 @@ jobs:
             Start-Sleep -Milliseconds 500
           }
           function Tray($label) {
-            Click (Element 'Button (Show hidden icons|Show hidden|Hidden icons|.*[Cc]hevron)')
-            $item=Element 'Button Monoize #'
+            $item=Element 'Button Monoize #NotifyItemIcon' 1
+            if (!$item) {
+              Click (Element 'Button (Show hidden icons|Show hidden|Hidden icons|.*[Cc]hevron)')
+              $item=Element 'Button Monoize #NotifyItemIcon'
+            }
             Click $item $true
             Shot "menu-$label"
-            Tree
-            Click (Element "MenuItem $label")
+            $menu=[Input]::FindWindow('#32768',$null)
+            $rect=[Input+Rect]::new()
+            if (![Input]::GetWindowRect($menu,[ref]$rect)) { throw 'No tray menu' }
+            $offset=@{'Open Monoize'=35;Settings=57;Office=110;'Quit Monoize'=142}[$label]
+            Write-Host "Menu: $($rect.left) $($rect.top) $($rect.right) $($rect.bottom); choose $label"
+            [void][Input]::SetCursorPos($rect.left+85,$rect.top+$offset)
+            Start-Sleep -Milliseconds 200
+            [Input]::mouse_event(2,0,0,0,0); [Input]::mouse_event(4,0,0,0,0)
+            Start-Sleep -Seconds 2
           }
           function Window($visible) {
             Start-Sleep -Seconds 2
@@ -105,12 +146,12 @@ jobs:
           & $engine install
           if ($LASTEXITCODE) { throw 'Service failed' }
           try {
-            Start-Process $app
+            Start-Process $app -RedirectStandardError page.log
+            if (!(Element 'Button Add Provider')) { throw 'Page did not render' }
             Window $true
             Shot initial
             (Get-Process monoize-desktop).CloseMainWindow()
             Window $false
-            Tree
             Tray 'Open Monoize'
             Window $true
             Shot open
@@ -119,23 +160,24 @@ jobs:
             Tray 'Settings'
             Shot settings
             Tree
-            Click (Element '#app_login$')
+            Click (Element '(#app_login$|Open Monoize at login)')
             $launch=(Get-ItemProperty $key).'monoize-desktop'
             Write-Host $launch
             if ($launch -notmatch '--background') { throw 'No background command' }
             Tray 'Quit Monoize'
             if (Get-Process monoize-desktop -ErrorAction SilentlyContinue) { throw 'Did not quit' }
-            Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine=$launch}
+            Start-Process $env:ComSpec -ArgumentList "/d /c `"$launch`"" -WindowStyle Hidden
             Window $false
             Shot background
             Tray 'Settings'
             Window $true
-            Click (Element '#app_login$')
+            Click (Element '(#app_login$|Open Monoize at login)')
             if ((Get-ItemProperty $key).'monoize-desktop') { throw 'Login entry remains' }
             Tray 'Quit Monoize'
           } finally {
             Shot final
             Tree
+            Get-Content page.log
             Get-WindowsCapability -Online -Name 'Language.Basic~~~zh-CN*'
             Get-WinUserLanguageList
           }
@@ -144,7 +186,7 @@ jobs:
         timeout-minutes: 5
         shell: powershell
         run: |
-          Add-WindowsCapability -Online -Name 'Language.Basic~~~zh-CN~0.0.1.0'
+          Add-WindowsCapability -Online -LimitAccess -Name 'Language.Basic~~~zh-CN~0.0.1.0'
           $languages=Get-WinUserLanguageList
           $languages.Add('zh-CN')
           Set-WinUserLanguageList $languages -Force

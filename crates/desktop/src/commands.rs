@@ -132,7 +132,13 @@ pub fn engine_path() -> Result<std::path::PathBuf, Failure> {
 
 fn engine(argument: &str) -> Result<String, Failure> {
     let path = engine_path()?;
-    let output = Command::new(&path)
+    let mut command = Command::new(&path);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    let output = command
         .arg(argument)
         .output()
         .map_err(|e| Failure::other(format!("{}: {e}", path.display())))?;
