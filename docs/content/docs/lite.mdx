@@ -7,7 +7,23 @@ The smaller `monoize-lite` package runs a local gateway without the web dashboar
 
 ## Install Lite
 
-If you already have the standard edition, skip the install and use `monoize lite` in place of `monoize-lite` throughout this guide. Both commands use the same config file and the same background service.
+For a standalone install, run one of these commands:
+
+```bash tab="Linux / macOS"
+curl -fsSL https://monoize.dev/install.sh | sh
+```
+
+```powershell tab="Windows PowerShell"
+irm https://monoize.dev/install.ps1 | iex
+```
+
+The installer checks the archive against its SHA-256 file over HTTPS, then runs the new program with `--version` before replacing anything. It installs to `~/.local/bin` on Linux and macOS or `%LOCALAPPDATA%\Monoize\bin` on Windows. Add that directory to `PATH` if prompted. It doesn't use sudo or change shell files. Set `MONOIZE_INSTALL_DIR` to another writable directory to choose a different location.
+
+To pin a version, pass the product and tag: `curl -fsSL https://monoize.dev/install.sh | sh -s -- monoize-lite v2.0.3` or `& ([scriptblock]::Create((irm https://monoize.dev/install.ps1))) monoize-lite v2.0.3`. Choose a tag with a Lite asset. The installer won't downgrade a newer program.
+
+If you already have the standard edition, use `monoize lite` in place of `monoize-lite` for gateway commands. Both use the same config file and background service. [Upgrade the standard edition separately](./upgrade.mdx).
+
+If you prefer a package manager:
 
 ```bash tab="Bun"
 bun install -g monoize-lite
@@ -143,6 +159,12 @@ monoize-lite status
 This starts Lite now and at login. The macOS LaunchAgent, Linux systemd user unit or Windows scheduled task records the path to the native executable, not the JavaScript launcher. Lite refuses to register a path in an `npx` or `bunx` cache or a temporary directory because it can disappear.
 
 Updating the global package doesn't replace a running process. Run `monoize-lite install -c ./monoize-lite.toml` again after updating to register the new path and switch to the new version. If Windows won't replace the running file, run `monoize-lite uninstall` first. That also undoes client settings but keeps the config.
+
+## Updates
+
+Run `monoize-lite update` to upgrade a standalone install. It checks the signed stable release, verifies the download's size and SHA-256, and keeps the old program until the new one answers. When this copy runs the login service, Lite also waits for the new service and restores the previous version if startup fails. If a package manager or the desktop app owns the executable, follow the instructions it prints instead.
+
+`monoize-lite status` and the desktop app share one automatic check per day. The check requests `latest.json` and its Ed25519 signature from `monoize.dev`, following redirects to GitHub through `proxy_url` if configured. It sends no installation ID, API keys or configuration. As with any download, the host sees the connecting IP. Set `check_updates = false` at the top of `lite.toml` to skip automatic checks. You can still check manually.
 
 ## Run a coding client
 

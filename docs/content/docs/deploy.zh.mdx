@@ -7,6 +7,20 @@ description: 把 Monoize 装到服务器上长期运行，配好域名、HTTPS �
 
 域名和 HTTPS 省不掉。登录状态存在只允许 HTTPS 使用的 Cookie 里，用 `http://服务器IP:8080` 打开后台，密码填对了也会马上回到登录页。只有在本机用 `localhost` 访问时例外。
 
+## 单独安装标准版
+
+不用 Docker 的话，可以用下面的命令把标准版装在自己的用户目录。注意最后的 `monoize`，不写就会装成 Lite。
+
+```bash tab="Linux / macOS"
+curl -fsSL https://monoize.dev/install.sh | sh -s -- monoize
+```
+
+```powershell tab="Windows PowerShell"
+& ([scriptblock]::Create((irm https://monoize.dev/install.ps1))) monoize
+```
+
+脚本通过 HTTPS 下载压缩包和对应的 SHA-256 文件，核对后装在 `~/.local/bin` 或 `%LOCALAPPDATA%\Monoize\bin`，按提示把目录加入 `PATH` 即可。在要保存数据的目录运行 `monoize serve`。HTTPS 和进程管理仍需自己配置。每天检查新版本的设置见[升级说明](./upgrade.mdx)。
+
 ## 用 Docker Compose
 
 新建一个目录，放两个文件。这一套包括 Monoize 和 Caddy，证书由 Caddy 自动申请和续期。

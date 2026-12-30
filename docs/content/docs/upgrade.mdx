@@ -47,11 +47,20 @@ docker compose exec -T postgres pg_dump -U monoize -Fc monoize > monoize.dump
 
 ## Upgrade
 
+The primary server checks once a day for a newer stable release. Only administrators see the notice. It never installs or restarts the server. Turn off **Check for updates** in **System Settings → Site** to stop these requests.
+
+The check fetches `latest.json` and its Ed25519 signature through the configured upstream proxy, following redirects from `monoize.dev` to GitHub. It sends no instance ID, keys or configuration. The host can see the connecting IP address. Lite has [its own update command and switch](./lite.mdx).
+
 Install the new version and start it. The database is updated during startup.
 
 ```bash tab="Docker Compose"
 docker compose pull monoize
 docker compose up -d monoize
+```
+
+```bash tab="User install"
+curl -fsSL https://monoize.dev/install.sh | sh -s -- monoize
+monoize serve
 ```
 
 ```bash tab="systemd"

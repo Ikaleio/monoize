@@ -7,6 +7,20 @@ You need a server with at least 1 GB of memory and a domain that already points 
 
 You can't skip the domain and HTTPS. The sign-in session lives in a cookie that browsers only accept over HTTPS. If you open the dashboard at `http://server-ip:8080`, even the right password sends you straight back to the sign-in page. The one exception is `localhost` on the machine itself.
 
+## Install the standalone server
+
+Use the following command instead of Docker to install the full server for your user. Without the `monoize` argument, the installer selects Lite.
+
+```bash tab="Linux / macOS"
+curl -fsSL https://monoize.dev/install.sh | sh -s -- monoize
+```
+
+```powershell tab="Windows PowerShell"
+& ([scriptblock]::Create((irm https://monoize.dev/install.ps1))) monoize
+```
+
+The script compares the archive with its SHA-256 file over HTTPS, then installs to `~/.local/bin` or `%LOCALAPPDATA%\Monoize\bin`. Add that directory to `PATH` if prompted. Run `monoize serve` from the directory where you want to keep your data. You still need HTTPS and a process manager. See [upgrades](./upgrade.mdx) for the daily version check.
+
 ## Docker Compose
 
 Create a new directory and put two files in it. This setup runs Monoize and Caddy, and Caddy requests and renews the certificate for you.

@@ -7,7 +7,23 @@ description: 用一个 TOML 文件跑起一个只给自己用的 Monoize，不�
 
 ## 安装 Lite
 
-已有标准版就不用再装了，把下文的 `monoize-lite` 换成 `monoize lite` 即可。两个命令共用同一份配置和同一个后台服务。
+安装独立版，运行下面一条命令即可：
+
+```bash tab="Linux / macOS"
+curl -fsSL https://monoize.dev/install.sh | sh
+```
+
+```powershell tab="Windows PowerShell"
+irm https://monoize.dev/install.ps1 | iex
+```
+
+安装脚本通过 HTTPS 下载压缩包和对应的 SHA-256 文件，核对后先运行新程序的 `--version`，成功才替换旧文件。Linux 和 macOS 默认装在 `~/.local/bin`，Windows 装在 `%LOCALAPPDATA%\Monoize\bin`，按提示把目录加入 `PATH` 即可。不用 sudo，也不会改 shell 配置。想换位置，先把 `MONOIZE_INSTALL_DIR` 设为自己能写入的目录。
+
+指定版本时加上产品名和标签：`curl -fsSL https://monoize.dev/install.sh | sh -s -- monoize-lite v2.0.3`，PowerShell 用 `& ([scriptblock]::Create((irm https://monoize.dev/install.ps1))) monoize-lite v2.0.3`。请选择发布了 Lite 压缩包的标签。已有版本更高时，脚本不会降级。
+
+已有标准版就不用再装了，运行网关时把 `monoize-lite` 换成 `monoize lite` 即可。两个命令共用同一份配置和同一个后台服务。标准版请按[升级说明](./upgrade.mdx)单独更新。
+
+习惯用包管理器的话，也可以这样装：
 
 ```bash tab="Bun"
 bun install -g monoize-lite
@@ -143,6 +159,12 @@ monoize-lite status
 Lite 会立即启动，以后每次登录也会启动。macOS 的 LaunchAgent、Linux 的 systemd 用户服务和 Windows 的计划任务保存的都是原生程序的路径，不是 JavaScript 启动脚本的路径。`npx`、`bunx` 的缓存和临时目录随时可能被清理，所以 Lite 会拒绝从这些位置安装服务。
 
 更新全局安装的包不会替换正在运行的进程。更新后再执行一次 `monoize-lite install -c ./monoize-lite.toml`，让服务记住新路径并切换到新版本。如果 Windows 提示程序正在使用、无法替换，先执行 `monoize-lite uninstall`。这也会撤销客户端设置，但会保留配置文件。
+
+## 更新
+
+独立版运行 `monoize-lite update`。它会验证稳定版清单的签名和下载文件的大小、SHA-256，等新程序启动并响应后才移除旧程序。如果登录服务也用这份程序，还会等新服务响应，启动失败则恢复旧版。由包管理器或桌面应用安装的版本不会被覆盖，请按命令输出的提示更新。
+
+`monoize-lite status` 和桌面应用共用检查记录，每天最多自动检查一次。检查时只向 `monoize.dev` 请求 `latest.json` 和 Ed25519 签名，按重定向从 GitHub 下载，设置了 `proxy_url` 就走该代理。不发送安装标识、密钥或配置，下载站和其他网络服务一样能看到连接方的 IP。要关闭自动检查，在 `lite.toml` 最上面写 `check_updates = false`。手动检查仍然可用。
 
 ## 启动编程客户端
 
