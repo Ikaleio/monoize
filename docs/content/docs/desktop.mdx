@@ -1,0 +1,62 @@
+---
+title: Install the desktop app
+description: Install, update or remove Monoize and its local gateway on Windows, macOS or Linux.
+---
+
+The desktop app includes [Monoize Lite](./lite.mdx). You don't need another copy of Lite, a server or a database. If you already use Lite, the app connects to the same service.
+
+Download the installer for your computer and its matching `.sha256` file from [GitHub Releases](https://github.com/Ikaleio/monoize/releases). Nightly builds appear under **Pre-release**. The examples below use version `2.0.3`; substitute the version you downloaded.
+
+**Windows and macOS don't have a verified publisher for these builds.** Only open an installer if you trust its source. Check the file before opening it: run `Get-FileHash` in PowerShell, `shasum -a 256` on macOS or `sha256sum` on Linux, followed by the filename. Compare the result with the first part of the `.sha256` file.
+
+## Windows (x64)
+
+Run `monoize-desktop-v2.0.3-windows-x64-setup.exe`. If SmartScreen warns you about an unrecognized app, select **More info → Run anyway** if offered. If Setup asks for WebView2, install Microsoft's [Evergreen Bootstrapper](https://developer.microsoft.com/microsoft-edge/webview2/) and run Setup again.
+
+Open **Monoize** from Start. Setup installs it for your account in `%LOCALAPPDATA%\Programs\Monoize` without administrator rights.
+
+**Update:** Run the new installer. It closes the app and restarts the bundled Lite service if you had installed it. Open Monoize again from Start.
+
+**Remove:** Go to **Settings → Apps → Installed apps → Monoize → Uninstall**. The uninstaller runs `monoize-lite uninstall` for you before deleting the files.
+
+## macOS (Apple silicon)
+
+Open `monoize-desktop-v2.0.3-macos-arm64.dmg`, drag **Monoize** to **Applications**, then eject the disk image. Open Monoize from Applications. The service needs a permanent path to the app, so don't start it from the disk image.
+
+If macOS blocks the first launch because it can't verify the developer, go to **System Settings → Privacy & Security**, find the message about Monoize, click **Open Anyway** and confirm. The app is ad-hoc signed, not notarized by Apple.
+
+**Update:** Choose **Quit Monoize** in the menu bar. Drag the new app to Applications and choose **Replace**. Open it again. If you replaced a nightly build with another build of the same version, restart the installed service in Terminal:
+
+```bash
+launchctl kickstart -k "gui/$(id -u)/io.monoize.lite"
+```
+
+**Remove:** Turn off **Open Monoize at login** in the app's settings, quit from the menu bar and run this in Terminal **before** moving the app to the Trash:
+
+```bash
+/Applications/Monoize.app/Contents/MacOS/monoize-lite uninstall
+```
+
+## Linux (x64 or arm64)
+
+Use the `.deb` on Debian or Ubuntu and the `.rpm` on Fedora. `uname -m` reports `x86_64` for `x64` and `aarch64` for `arm64`. Run the command for your distribution from the download folder. These examples are for x64:
+
+```bash tab="Debian / Ubuntu"
+sudo apt install ./monoize-desktop-v2.0.3-linux-x64.deb
+```
+
+```bash tab="Fedora"
+sudo dnf install ./monoize-desktop-v2.0.3-linux-x64.rpm
+```
+
+Open **Monoize** from the application menu in a desktop session with a systemd user manager. If your desktop hides tray icons, open Monoize again from the menu to bring back the window.
+
+**Update:** Quit Monoize from the tray, install the new package the same way and reopen it. To replace a nightly build with the same version, use `apt install --reinstall` or `dnf reinstall` instead. Run `systemctl --user restart monoize-lite` to start the new gateway if the old one is still running.
+
+**Remove:** The package manager doesn't change anyone's login service or home directory. Before removing the package, each user should turn off **Open Monoize at login**, quit Monoize and run `monoize-lite uninstall` **without sudo**. Then run `sudo apt remove monoize-desktop` or `sudo dnf remove monoize-desktop`.
+
+## First launch and what stays after removal
+
+Click **Install and start Lite** and add an upstream. Lite starts when you sign in. **Open Monoize at login** controls the tray app separately. Closing the window keeps the app in the tray or menu bar. Even quitting the app leaves Lite available to your clients.
+
+`monoize-lite uninstall` restores the client settings Lite changed and removes the login service. If it reports a conflict, resolve it before deleting the app. Restart your clients afterwards. Your configuration stays in your home directory, by default `~/.config/monoize/lite.toml` (`%USERPROFILE%\.config\monoize\lite.toml` on Windows). It can contain API keys.
