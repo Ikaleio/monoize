@@ -93,6 +93,7 @@ impl Desktop {
             page.window.set_focus();
             self.notifications()?;
         } else {
+            in_dock(host, true);
             self.generation += 1;
             self.page = Some(Page::open(
                 host,
@@ -338,6 +339,19 @@ impl Desktop {
     }
 }
 
+/// On macOS, the app is in the Dock and the app switcher only while its window is open.
+fn in_dock(_host: &Host, _visible: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        use tao::platform::macos::{ActivationPolicy, EventLoopWindowTargetExtMacOS};
+        _host.set_activation_policy_at_runtime(if _visible {
+            ActivationPolicy::Regular
+        } else {
+            ActivationPolicy::Accessory
+        });
+    }
+}
+
 fn main() -> Result<()> {
     let Some(listener) = instance::claim()? else {
         return Ok(());
@@ -356,7 +370,9 @@ fn main() -> Result<()> {
         if matches!(event, Event::NewEvents(StartCause::Init)) {
             match Desktop::start(proxy.clone()) {
                 Ok(mut app) => {
-                    if let Err(error) = app.open(host) {
+                    if std::env::args_os().any(|arg| arg == preferences::BACKGROUND) {
+                        in_dock(host, false);
+                    } else if let Err(error) = app.open(host) {
                         eprintln!("{error:#}");
                         *flow = ControlFlow::Exit;
                     }
@@ -381,7 +397,10 @@ fn main() -> Result<()> {
             Event::WindowEvent {
                 window_id, event, ..
             } => match app.page.as_ref().filter(|p| p.window.id() == window_id) {
-                Some(_) if matches!(event, WindowEvent::CloseRequested) => app.close(),
+                Some(_) if matches!(event, WindowEvent::CloseRequested) => {
+                    in_dock(host, false);
+                    app.close()
+                }
                 Some(page) if matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_)) => {
                     app.frame = Frame::capture(&page.window).or(app.frame);
                     Ok(())

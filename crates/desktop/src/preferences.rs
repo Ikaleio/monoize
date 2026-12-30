@@ -81,13 +81,19 @@ fn path(name: &str) -> Result<PathBuf> {
     Ok(directory.join(format!("io.monoize.desktop.{name}.json")))
 }
 
+/// Starts the app in the menu bar or the tray, without its window.
+pub const BACKGROUND: &str = "--background";
+
 fn login() -> Result<AutoLaunch> {
     let mut builder = AutoLaunchBuilder::new();
-    builder.set_app_name("monoize-desktop").set_app_path(
-        env::current_exe()?
-            .to_str()
-            .context("Invalid application path")?,
-    );
+    builder
+        .set_app_name("monoize-desktop")
+        .set_app_path(
+            env::current_exe()?
+                .to_str()
+                .context("Invalid application path")?,
+        )
+        .set_args(&[BACKGROUND]);
     #[cfg(windows)]
     builder.set_windows_enable_mode(auto_launch::WindowsEnableMode::CurrentUser);
     Ok(builder.build()?)
