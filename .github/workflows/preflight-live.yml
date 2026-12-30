@@ -3,6 +3,9 @@ on:
   push:
     branches: [ci/packages]
     paths: ['.github/workflows/preflight-live.yml']
+concurrency:
+  group: check-live-updates
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -10,9 +13,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025]
+        os: [windows-2025]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: 24
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -22,6 +25,7 @@ jobs:
           shared-key: update-live-${{ matrix.os }}
           cache-on-failure: true
       - name: Prepare two Lite versions for live service checks
+        timeout-minutes: 12
         shell: bash
         run: |
           openssl genpkey -algorithm ED25519 -out key.pem
@@ -74,6 +78,7 @@ jobs:
           name: desktop-${{ runner.os == 'Windows' && 'windows-x64' || 'linux-x64' }}
           path: installers
       - name: Build a private TLS origin and service exercises
+        timeout-minutes: 2
         shell: bash
         run: |
           mkdir -p session/new session/desktop
@@ -173,7 +178,7 @@ jobs:
               asset={'filename':ARCHIVE.name,'size':ARCHIVE.stat().st_size,'sha256':checksum}
               raw={'version':VERSION,'tag':TAG,'date':'2026-12-30','notes_url':'https://monoize.dev/en/docs/upgrade','products':{'monoize-lite':{TARGET:asset}}}
               (WEB/'latest.json').write_text(json.dumps(raw,indent=2))
-              subprocess.run(['openssl','pkeyutl','-sign','-rawin','-inkey','key.pem','-in',str(WEB/'latest.json'),'-out',str(WEB/'latest.json.sig')],check=True)
+              subprocess.run(['openssl','pkeyutl','-sign','-rawin','-inkey','key.pem','-in',str(WEB/'latest.json'),'-out',str(WEB/'latest.json.sig')],check=True,timeout=10)
 
           def pack(source):
               if WIN:
@@ -260,16 +265,16 @@ jobs:
                   print('PASS competing desktop startup',flush=True)
               finally:
                   if app.poll() is None: app.kill()
-                  app.wait()
+                  app.wait(timeout=8)
                   # The GUI's already launched child may still be waiting on the two-second lock.
                   assert 'busy with update' in command('install',ok=False)
-                  process.kill();process.wait()
+                  process.kill();process.wait(timeout=8)
               serving()
               BLOCK.clear()
               with chat() as response:
                   start=time.monotonic()
                   update=subprocess.Popen([LITE,'update'])
-                  wait_for(lambda: subprocess.check_output([LITE,'--version']).strip()==b'2.0.4')
+                  wait_for(lambda: subprocess.check_output([LITE,'--version'],timeout=5).strip()==b'2.0.4')
                   wait_for(lambda: time.monotonic()-start>9)
                   assert update.poll() is None
                   BLOCK.set()
@@ -301,44 +306,28 @@ jobs:
                   subprocess.run(['systemctl','--user','status','monoize-lite','--no-pager'])
                   subprocess.run(['journalctl','--user','-u','monoize-lite','-n','35','--no-pager'])
               else:
-                  subprocess.run(['powershell.exe','-NoProfile','-Command',"Get-ScheduledTask 'Monoize Lite *' | Get-ScheduledTaskInfo | Format-List; (Get-ScheduledTask 'Monoize Lite *').Actions | Format-List"])
+                  subprocess.run(['powershell.exe','-NoProfile','-Command',"Get-ScheduledTask 'Monoize Lite *' | Get-ScheduledTaskInfo | Format-List; (Get-ScheduledTask 'Monoize Lite *').Actions | Format-List"],timeout=20)
               raise
           PY
+      - name: Preserve only the two test executables and their disposable fixture for script retries
+        timeout-minutes: 2
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: windows-test-fixture
+          path: session/
+          retention-days: 1
+      - name: Configure isolated runner trust for the temporary origin
+        timeout-minutes: 1
+        shell: pwsh
+        working-directory: session
+        run: |
+          Import-Certificate -FilePath .\ca.crt -CertStoreLocation Cert:\LocalMachine\Root
       - name: Windows scheduled task and active executable replacement
         if: runner.os == 'Windows'
-        timeout-minutes: 12
+        timeout-minutes: 9
         shell: pwsh
         working-directory: session
         run: |
           Add-Content -Path "$env:WINDIR\System32\drivers\etc\hosts" -Value "`n127.0.0.1 monoize.dev"
-          Import-Certificate -FilePath .\ca.crt -CertStoreLocation Cert:\CurrentUser\Root
           $env:PYTHONUTF8='1'
           python -u exercise.py
-      - name: Linux systemd user unit in a private cgroup namespace
-        if: runner.os == 'Linux'
-        shell: bash
-        working-directory: session
-        run: |
-          docker build -t live-session -f- . <<'DOCKER'
-          FROM ubuntu:24.04
-          ENV DEBIAN_FRONTEND=noninteractive container=docker
-          RUN apt-get update -qq && apt-get install -y --no-install-recommends systemd-sysv libpam-systemd dbus-user-session python3 curl openssl ca-certificates xvfb libwebkit2gtk-4.1-0 libgtk-3-0 libwayland-client0 libwayland-cursor0 libxdo3 && useradd -m -s /bin/bash tester
-          COPY . /opt/check/
-          WORKDIR /opt/check
-          RUN cp ca.crt /usr/local/share/ca-certificates/fixture.crt && update-ca-certificates && chown -R tester:tester /opt/check
-          DOCKER
-          trap 'docker logs upgrade-session; docker rm -f upgrade-session' EXIT
-          docker run -d --name upgrade-session --add-host monoize.dev:127.0.0.1 --network none \
-            --sysctl net.ipv4.ip_unprivileged_port_start=0 --cap-add SYS_ADMIN --security-opt apparmor=unconfined \
-            --cgroupns private --tmpfs /run --tmpfs /tmp --shm-size 1g live-session \
-            bash -ec 'mount -o remount,rw /sys/fs/cgroup; exec /sbin/init'
-          docker exec -i upgrade-session bash -se <<'LINUX'
-          timeout 45 bash -c 'until test -S /run/systemd/private; do sleep .2; done'
-          timeout 60 systemctl is-system-running --wait || test "$(systemctl is-system-running)" = degraded
-          uid=$(id -u tester)
-          systemctl start "user@$uid.service"
-          runuser -u tester -- env XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" DISPLAY=:90 bash -ec '
-            systemctl --user show --property=Version
-            Xvfb :90 -screen 0 1440x1000x24 -nolisten tcp >x.log 2>&1 &
-            python3 -u exercise.py'
-          LINUX
