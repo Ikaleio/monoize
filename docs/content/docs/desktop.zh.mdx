@@ -9,15 +9,21 @@ description: 在 Windows、macOS 和 Linux 上安装、更新或卸载 Monoize �
 
 **Windows 和 macOS 上的安装包都没有开发者证书签名。** 只打开来源可信的文件。打开前，Windows 在 PowerShell 里用 `Get-FileHash`，macOS 用 `shasum -a 256`，Linux 用 `sha256sum`，命令后面跟文件名。核对结果是否与 `.sha256` 文件开头的那串字符一致。
 
+## 在应用里更新
+
+点左下角的运行状态，选择**更新到…并重启**。也可以在**系统设置 → 本机**里点**检查更新**。除非你手动检查，Monoize 每天最多检查一次正式版。想关闭自动检查，在配置文件开头、第一个配置段之前加上 `check_updates = false`。
+
+点更新后才会下载安装包。安装前，Monoize 会核对发布清单的签名、文件大小和 SHA-256。这和 Windows 或 macOS 的开发者身份验证是两回事。Linux 会请求安装软件包的权限。如果应用所在目录不可写，或者不能通过系统包管理器安装，点**下载**，再按下面的步骤手动更新。版本号相同的每夜构建也需要手动更新。
+
 ## Windows（x64）
 
 运行 `monoize-desktop-v2.0.3-windows-x64-setup.exe`。如果 SmartScreen 提示无法识别应用，点**更多信息**，有**仍要运行**选项时再点它。如果安装程序提示缺少 WebView2，先用微软的 [Evergreen Bootstrapper](https://developer.microsoft.com/microsoft-edge/webview2/) 装好运行时，再重新运行安装程序。
 
 装好后从开始菜单打开 **Monoize**。程序装在当前用户的 `%LOCALAPPDATA%\Programs\Monoize`，不需要管理员权限。
 
-**更新：** 直接运行新安装包。安装程序会关闭正在运行的桌面版，换好文件后再打开。如果之前装过自带的 Lite 服务，也会一并重启。
+**手动更新：** 直接运行新安装包。安装程序会关闭正在运行的桌面版，换好文件后再打开。如果之前装过自带的后台服务，也会一并重启。
 
-**卸载：** 在**设置 → 应用 → 已安装的应用**里找到 Monoize，选择**卸载**。卸载程序会先替你运行 `monoize-lite uninstall`，再删除程序文件。
+**卸载：** 在**设置 → 应用 → 已安装的应用**里找到 Monoize，选择**卸载**。如果用的是桌面版自带的后台服务，卸载程序会替你运行 `monoize-lite uninstall`。如果后台服务是另一份程序装的，卸载桌面版不会改动那个服务和客户端设置。手动启动的网关要先自己停掉。
 
 ## macOS（Apple 芯片）
 

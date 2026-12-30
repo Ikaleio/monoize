@@ -9,15 +9,21 @@ Download the installer for your computer and its matching `.sha256` file from [G
 
 **Windows and macOS don't have a verified publisher for these builds.** Only open an installer if you trust its source. Check the file before opening it: run `Get-FileHash` in PowerShell, `shasum -a 256` on macOS or `sha256sum` on Linux, followed by the filename. Compare the result with the first part of the `.sha256` file.
 
+## Update from the app
+
+Open the status menu at the bottom left and choose **Update to … and restart**. You can also use **System Settings → This computer → Check for updates**. Monoize checks for stable releases at most once a day unless you ask it to check. To turn off automatic checks, set `check_updates = false` at the top of your configuration file, before the first section.
+
+Monoize downloads the installer only when you click. It checks the release signature, file size and SHA-256 before installing. This check is separate from Windows and macOS publisher verification. Linux asks for permission to install the package. If Monoize can't replace the app in its current folder or can't use your package manager, choose **Download** and follow the steps below. For a different nightly build of the same version, use the manual steps too.
+
 ## Windows (x64)
 
 Run `monoize-desktop-v2.0.3-windows-x64-setup.exe`. If SmartScreen warns you about an unrecognized app, select **More info → Run anyway** if offered. If Setup asks for WebView2, install Microsoft's [Evergreen Bootstrapper](https://developer.microsoft.com/microsoft-edge/webview2/) and run Setup again.
 
 Open **Monoize** from Start. Setup installs it for your account in `%LOCALAPPDATA%\Programs\Monoize` without administrator rights.
 
-**Update:** Run the new installer. It closes and reopens the app if it was running, and restarts the bundled Lite service if you had installed it.
+**Manual update:** Run the new installer. It closes and reopens the app if it was running, and restarts its background service if you had installed it.
 
-**Remove:** Go to **Settings → Apps → Installed apps → Monoize → Uninstall**. The uninstaller runs `monoize-lite uninstall` for you before deleting the files.
+**Remove:** Go to **Settings → Apps → Installed apps → Monoize → Uninstall**. The uninstaller runs `monoize-lite uninstall` for the bundled service. If another copy manages the service, it leaves that service and your clients alone. If you started the gateway manually, stop it first.
 
 ## macOS (Apple silicon)
 

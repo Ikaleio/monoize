@@ -18,7 +18,7 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\Monoize"
 !define WEBVIEW "Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 Page instfiles
-UninstallText "Monoize will close. If the bundled Lite manages your service, it will restore your coding client settings and remove its login service. Your configuration in your home folder will be kept."
+UninstallText "Monoize will close. If this app manages your background service, it will restore your coding client settings and remove the service. Your configuration in your home folder will be kept."
 UninstPage uninstConfirm
 UninstPage instfiles
 

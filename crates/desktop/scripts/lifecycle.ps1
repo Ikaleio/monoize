@@ -44,7 +44,7 @@ function Lock-Lifecycle {
 function Wait-Lite($running) {
     # Task Scheduler acknowledges Stop before Windows releases the executable.
     foreach ($process in $running) {
-        if (!$process.WaitForExit(15000)) { throw 'Stop Monoize Lite and try again.' }
+        if (!$process.WaitForExit(15000)) { throw 'Stop the background service and try again.' }
     }
 }
 
@@ -61,7 +61,7 @@ function Get-BundledTask($item) {
 
 function Assert-Managed($running, $task) {
     if ($running.Count -gt 1 -or ($running.Count -and (!$task -or $task.State -ne 'Running'))) {
-        throw 'A manually started Monoize Lite is still running. Stop it first and try again.'
+        throw 'The gateway was started manually. Stop it first and try again.'
     }
 }
 
@@ -73,7 +73,7 @@ if ($Action -eq 'Remove') {
     $present = Test-Path -LiteralPath $lite -PathType Leaf
     if (!$registered -and $present) {
         & $lite status | Out-Null
-        if (!$LASTEXITCODE) { throw 'Stop the manually started Monoize Lite before uninstalling.' }
+        if (!$LASTEXITCODE) { throw 'Stop the manually started gateway before uninstalling.' }
     }
     Close-App
     if ($present -and ($owned -or !$registered)) {
@@ -85,7 +85,7 @@ if ($Action -eq 'Remove') {
     try {
         $remaining = Get-BundledTask (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue)
         if ($remaining) {
-            if ($present) { throw 'Lite was reinstalled during removal. Try again.' }
+            if ($present) { throw 'The background service was reinstalled during removal. Try again.' }
             # A quarantined executable cannot remove its own obsolete task.
             Stop-ScheduledTask -InputObject $remaining
             Unregister-ScheduledTask -InputObject $remaining -Confirm:$false
@@ -114,7 +114,7 @@ function Start-Lite {
         & $lite status | Out-Null
         if (!$LASTEXITCODE) { return }
     } while ((Get-Date) -lt $end)
-    throw 'The new gateway did not start.'
+    throw 'The new background service did not start.'
 }
 
 # All replacements and backups are on the destination volume. Never move user files.
@@ -128,7 +128,7 @@ try {
     $closed = $true
     if ($task) {
         & "$Stage\monoize-lite.exe" drain
-        if ($LASTEXITCODE -notin 0, 2) { throw 'Lite could not finish running requests. The update was cancelled.' }
+        if ($LASTEXITCODE -notin 0, 2) { throw 'Monoize could not finish running requests. The update was cancelled.' }
         if (!$LASTEXITCODE) {
             $end = (Get-Date).AddSeconds(5)
             while ((Get-Date) -lt $end -and (Get-ScheduledTask -TaskName $name).State -ne 'Ready') {
@@ -164,7 +164,7 @@ try {
         }
     } catch { Write-Warning "Rollback failed: $_. Backups are in $Stage." }
     if ($closed) {
-        try { Start-Lite } catch { Write-Warning "Cannot restart Lite: $_" }
+        try { Start-Lite } catch { Write-Warning "Cannot restart the background service: $_" }
         if ($windows) {
             try { Start-Process -FilePath $app } catch { Write-Warning "Cannot reopen Monoize: $_" }
         }
