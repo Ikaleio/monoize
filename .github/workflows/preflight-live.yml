@@ -95,7 +95,8 @@ jobs:
           openssl x509 -req -in tls.csr -CA ca.crt -CAkey root.pem -CAcreateserial -out server.crt -days 1 -extfile extension.cfg
           rm root.pem
           cat > exercise.py <<'PY'
-          import hashlib, http.server, json, os, platform, shutil, ssl, subprocess, sys, tarfile, threading, time, urllib.request, zipfile
+          import faulthandler, hashlib, http.server, json, os, platform, shutil, ssl, subprocess, sys, tarfile, threading, time, urllib.request, zipfile
+          faulthandler.dump_traceback_later(200,exit=True)
           from pathlib import Path
 
           WIN = sys.platform == 'win32'
@@ -182,6 +183,8 @@ jobs:
               sign()
 
           def command(*args,ok=True):
+              print('starting',args,flush=True)
+              faulthandler.dump_traceback_later(110,exit=True)
               proc=subprocess.run([LITE,*args],capture_output=True,timeout=90)
               out=(proc.stdout+proc.stderr).decode(errors='replace')
               print(args,proc.returncode,out[:400],flush=True)
@@ -258,6 +261,8 @@ jobs:
               finally:
                   if app.poll() is None: app.kill()
                   app.wait()
+                  # The GUI's already launched child may still be waiting on the two-second lock.
+                  assert 'busy with update' in command('install',ok=False)
                   process.kill();process.wait()
               serving()
               BLOCK.clear()
@@ -301,6 +306,7 @@ jobs:
           PY
       - name: Windows scheduled task and active executable replacement
         if: runner.os == 'Windows'
+        timeout-minutes: 12
         shell: pwsh
         working-directory: session
         run: |
