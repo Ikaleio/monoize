@@ -2,7 +2,7 @@
 
 use super::{
     AckOutcome, AckResponse, NotifyResult, PaymentAdapter, PaymentInitiation, PaymentUrls,
-    SignatureError, Verification, VerifiedNotification, constant_time_eq,
+    SignatureError, Verification, VerifiedNotification, config_str, constant_time_eq,
 };
 use crate::recharge::store::RechargeOrder;
 use crate::recharge::{
@@ -39,10 +39,6 @@ async fn stripe_json(response: reqwest::Response) -> Result<Value, String> {
             .await
             .map_err(|error| format!("stripe response read failed: {error}"))?;
     serde_json::from_slice(&bytes).map_err(|error| format!("stripe response parse failed: {error}"))
-}
-
-fn config_str<'a>(config: &'a Value, key: &str) -> &'a str {
-    config.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
 /// `pay_amount` carries exactly `scale` fractional digits (RC-U4), so the

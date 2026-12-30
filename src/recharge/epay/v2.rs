@@ -1,47 +1,16 @@
 //! Rainbow EPay V2 uses SHA256WithRSA over the unescaped, sorted form fields.
 
 use super::{SignatureError, config_str, encode, field, signing_text};
+use crate::recharge::rsa_keys::{platform, private};
 use crate::recharge::{RechargeOrder, Refund, RefundOutcome, amount::decimals_equal};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use jiff::Timestamp;
 use monoize_core::ssrf::{OutboundRequest, SsrfPolicy, UntrustedHttpClient};
-use rsa::{
-    PrivateKey, PublicKey,
-    pkcs1::{DecodeRsaPrivateKey, DecodeRsaPublicKey},
-    pkcs8::{DecodePrivateKey, DecodePublicKey},
-    sha2::Sha256,
-};
+use rsa::sha2::Sha256;
 use serde_json::Value;
 use std::time::Duration;
 
 type Fields = Vec<(String, String)>;
-
-fn der(raw: &str) -> Result<Vec<u8>, String> {
-    // Merchants receive either a PEM block or its unwrapped base64 payload.
-    let encoded: String = raw
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.starts_with("-----"))
-        .flat_map(str::split_whitespace)
-        .collect();
-    STANDARD
-        .decode(encoded)
-        .map_err(|_| "invalid base64 key".into())
-}
-
-fn private(config: &Value) -> Result<PrivateKey, String> {
-    let bytes = der(config_str(config, "merchant_private_key"))?;
-    PrivateKey::from_pkcs8_der(&bytes)
-        .or_else(|_| PrivateKey::from_pkcs1_der(&bytes))
-        .map_err(|_| "invalid merchant private key".into())
-}
-
-fn platform(config: &Value) -> Result<PublicKey, String> {
-    let bytes = der(config_str(config, "platform_public_key"))?;
-    PublicKey::from_public_key_der(&bytes)
-        .or_else(|_| PublicKey::from_pkcs1_der(&bytes))
-        .map_err(|_| "invalid platform public key".into())
-}
 
 pub(super) fn validate(config: &Value) -> Result<(), String> {
     private(config)?;

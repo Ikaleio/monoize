@@ -2,6 +2,7 @@
 
 /** RC-A1 user-facing channel object; never contains config_json. */
 export interface RechargeChannel {
+  sandbox?: boolean;
   id: string;
   name: string;
   type_id: string;

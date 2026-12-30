@@ -2,10 +2,12 @@
 //! exact amount arithmetic, order storage, notification processing, and the
 //! dashboard API handlers.
 
+mod alipay;
 pub mod amount;
 mod epay;
 pub mod handlers;
 mod refunds;
+mod rsa_keys;
 pub(crate) use refunds::reconcile_refunds;
 pub use refunds::{Refund, RefundOutcome, RefundUpdate};
 pub mod store;
@@ -54,11 +56,17 @@ pub struct PaymentInitiation {
     pub provider_order_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotifyResult {
     Success,
     Failure,
     Expired,
+    Waiting,
+    /// A payment and an external refund cannot be settled as a full top-up.
+    Review {
+        refund_fee: Option<String>,
+        reference: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -97,6 +105,22 @@ pub struct AckResponse {
     pub body: String,
 }
 
+/// Only an unavailable gateway or a reply that cannot be authenticated warrants
+/// pausing other orders on the same channel.
+#[derive(Debug)]
+pub enum QueryError {
+    Request(String),
+    Rejected(String),
+}
+
+impl QueryError {
+    fn message(self) -> String {
+        match self {
+            Self::Request(reason) | Self::Rejected(reason) => reason,
+        }
+    }
+}
+
 /// Compile-time payment-adapter registry (RC-P1..RC-P6).
 #[async_trait::async_trait]
 pub trait PaymentAdapter: Send + Sync {
@@ -115,6 +139,16 @@ pub trait PaymentAdapter: Send + Sync {
     fn supports_query(&self) -> bool {
         false
     }
+
+    /// Look up an unsettled order. None means the provider has no trade yet.
+    async fn query_payment(
+        &self,
+        _order: &RechargeOrder,
+        _config: &Value,
+    ) -> Result<Option<VerifiedNotification>, QueryError> {
+        Err(QueryError::Rejected("payment query not supported".into()))
+    }
+
     fn supports_refund(&self) -> bool {
         false
     }
@@ -154,6 +188,7 @@ pub trait PaymentAdapter: Send + Sync {
 static EPAY: epay::EpayAdapter = epay::EpayAdapter::V1;
 static EPAY_V2: epay::EpayAdapter = epay::EpayAdapter::V2;
 static STRIPE: stripe::StripeAdapter = stripe::StripeAdapter;
+static ALIPAY: alipay::Alipay = alipay::Alipay;
 
 /// Resolves the protocol selected when the channel was created.
 pub fn adapter_for(type_id: &str) -> Option<&'static dyn PaymentAdapter> {
@@ -161,8 +196,13 @@ pub fn adapter_for(type_id: &str) -> Option<&'static dyn PaymentAdapter> {
         "epay" => Some(&EPAY),
         "epay_v2" => Some(&EPAY_V2),
         "stripe" => Some(&STRIPE),
+        "alipay" => Some(&ALIPAY),
         _ => None,
     }
+}
+
+fn config_str<'a>(config: &'a Value, key: &str) -> &'a str {
+    config.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
 /// Constant-time byte-string equality (RC-C1). The XOR fold inspects every

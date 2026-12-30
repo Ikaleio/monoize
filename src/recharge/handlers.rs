@@ -77,7 +77,7 @@ pub async fn list_recharge_channels(
             let pay_scale = adapter_for(&channel.type_id)
                 .and_then(|adapter| adapter.currency_scale(&channel.currency).ok())
                 .unwrap_or(2);
-            json!({
+            let mut item = json!({
                 "id": channel.id,
                 "name": channel.name,
                 "type_id": channel.type_id,
@@ -86,7 +86,11 @@ pub async fn list_recharge_channels(
                 "min_credit_usd": channel.min_credit_usd,
                 "max_credit_usd": channel.max_credit_usd,
                 "pay_scale": pay_scale,
-            })
+            });
+            if channel.type_id == "alipay" && channel.config["environment"] == "sandbox" {
+                item["sandbox"] = true.into();
+            }
+            item
         })
         .collect::<Vec<_>>();
     Ok(Json(json!({ "channels": channels })))
@@ -507,6 +511,17 @@ pub async fn update_payment_channel(
         channel.sort_order = sort_order;
     }
     if let Some(mut config) = body.config {
+        if channel.type_id == "alipay"
+            && ["environment", "app_id", "seller_id"]
+                .iter()
+                .any(|&key| config[key] != channel.config[key])
+        {
+            return Err(AppError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_channel_config",
+                "Create a new channel to change the Alipay environment, App ID or PID",
+            ));
+        }
         // RC-P6: an empty-string secret field keeps the stored value.
         if let Some(object) = config.as_object_mut() {
             for field in adapter.secret_fields() {
@@ -735,8 +750,20 @@ pub async fn pay_notify(
             let ack = match outcome {
                 NotifyOutcome::Credited => AckOutcome::Credited,
                 NotifyOutcome::Duplicate => AckOutcome::Duplicate,
+                NotifyOutcome::FailedRecorded
+                    if verified.result == super::NotifyResult::Expired =>
+                {
+                    AckOutcome::Duplicate
+                }
                 NotifyOutcome::FailedRecorded => AckOutcome::FailedRecorded,
-                NotifyOutcome::UnknownOrder => AckOutcome::UnknownOrder,
+                NotifyOutcome::UnknownOrder => {
+                    tracing::warn!(
+                        payment_channel_id,
+                        order_id = verified.order_id,
+                        "unmatched payment notification"
+                    );
+                    AckOutcome::UnknownOrder
+                }
             };
             ack_response(adapter.ack(ack))
         }

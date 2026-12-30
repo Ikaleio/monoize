@@ -4,7 +4,8 @@ mod v2;
 
 use super::{
     AckOutcome, AckResponse, NotifyResult, PaymentAdapter, PaymentInitiation, PaymentUrls,
-    SignatureError, Verification, VerifiedNotification, constant_time_eq, parse_form_urlencoded,
+    SignatureError, Verification, VerifiedNotification, config_str, constant_time_eq,
+    parse_form_urlencoded,
 };
 use crate::recharge::store::RechargeOrder;
 use axum::http::{HeaderMap, Method, StatusCode};
@@ -37,10 +38,6 @@ fn epay_sign(pairs: &[(String, String)], merchant_key: &str) -> String {
     hasher.update(joined.as_bytes());
     hasher.update(merchant_key.as_bytes());
     hex::encode(hasher.finalize())
-}
-
-fn config_str<'a>(config: &'a Value, key: &str) -> &'a str {
-    config.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
 #[async_trait::async_trait]

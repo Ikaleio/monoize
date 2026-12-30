@@ -89,6 +89,7 @@ impl UserStore {
             return Ok(());
         }
         let provider_id = match &update.outcome {
+            RefundOutcome::Review => None,
             RefundOutcome::Failed(id) => id.as_ref(),
             RefundOutcome::Succeeded(id) | RefundOutcome::Pending(id) => Some(id),
         };
@@ -101,6 +102,7 @@ impl UserStore {
         }
         let pending = order.status == "refund_pending";
         let (status, error) = match &update.outcome {
+            RefundOutcome::Review if pending => ("refund_pending", Some("alipay_refund_review")),
             RefundOutcome::Pending(_) if pending && refund.provider_id.is_none() => {
                 ("refund_pending", None)
             }
@@ -118,7 +120,11 @@ impl UserStore {
             RefundOutcome::Failed(_) => {
                 self.post_refund_delta(&tx, &order, &refund.actor, Some(&refund.reference), true)
                     .await?;
-                ("refund_failed", Some("refund_failed"))
+                let error = match order.error_code.as_deref() {
+                    Some("alipay_refund_review") => "alipay_refund_review",
+                    _ => "refund_failed",
+                };
+                ("refund_failed", Some(error))
             }
             _ => return Ok(()),
         };

@@ -1,7 +1,7 @@
 import { useFilterInput } from "@/hooks/use-filter-input";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ReceiptText, Undo2 } from "lucide-react";
+import { ReceiptText, TriangleAlert, Undo2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -222,6 +222,13 @@ export function OrdersTab({ filters, offset, onOffsetChange }: OrdersTabProps) {
   );
 }
 
+function refundNeedsReview(order: RechargeOrder) {
+  return (
+    order.status === "refund_pending" &&
+    order.error_code === "alipay_refund_review"
+  );
+}
+
 function OrderRow({
   order,
   onRefund,
@@ -230,6 +237,18 @@ function OrderRow({
   onRefund: (order: RechargeOrder) => void;
 }) {
   const { t } = useTranslation();
+  const reviewHelp = refundNeedsReview(order)
+    ? t("payments.alipayRefundOnHold")
+    : undefined;
+  const warning = order.error_code === "alipay_refund_review" && (
+    <span
+      title={reviewHelp}
+      className="inline-flex items-center gap-1 text-xs font-medium text-error-foreground"
+    >
+      <TriangleAlert className="size-4 shrink-0" aria-hidden="true" />
+      {t("payments.alipayRefundReview")}
+    </span>
+  );
   return (
     <DataListRow>
       <DataListDetails
@@ -244,7 +263,7 @@ function OrderRow({
             {order.channel_name} · {formatDateTime(order.created_at)}
           </>
         }
-        value={<OrderStatusBadge status={order.status} />}
+        value={warning || <OrderStatusBadge status={order.status} />}
       >
         <DataListCell label={t("common.created")}>
           <span className="tabular-nums text-muted-foreground">
@@ -279,20 +298,21 @@ function OrderRow({
           <OrderStatusBadge status={order.status} />
         </DataListCell>
         <DataListCell label={t("wallet.orderId")}>
-          <OrderId id={order.id} errorCode={order.error_code} />
+          <OrderId id={order.id} errorCode={reviewHelp ?? order.error_code} />
         </DataListCell>
-        <DataListActions>
-          {(order.status === "succeeded" ||
-            order.status === "refund_failed") && (
-            <Button
-              variant="ghost"
-              className="h-11 px-3 sm:h-9"
-              onClick={() => onRefund(order)}
-            >
-              <Undo2 aria-hidden="true" />
-              {t("payments.refund")}
-            </Button>
-          )}
+        <DataListActions className={warning ? "max-md:hidden" : undefined}>
+          {warning ||
+            ((order.status === "succeeded" ||
+              order.status === "refund_failed") && (
+              <Button
+                variant="ghost"
+                className="h-11 px-3 sm:h-9"
+                onClick={() => onRefund(order)}
+              >
+                <Undo2 aria-hidden="true" />
+                {t("payments.refund")}
+              </Button>
+            ))}
         </DataListActions>
       </DataListDetails>
     </DataListRow>
@@ -324,6 +344,8 @@ function RefundDialog({
         (error) => toastApiError(error, t, t("payments.refundFailed")),
       );
       if (result.status === "refunded") toast.success(t("payments.refunded"));
+      else if (refundNeedsReview(result))
+        toast.warning(t("payments.alipayRefundOnHold"));
       else if (result.status === "refund_failed")
         toast.error(t("payments.refundFailed"));
       else toast.info(t("wallet.status.refund_pending"));

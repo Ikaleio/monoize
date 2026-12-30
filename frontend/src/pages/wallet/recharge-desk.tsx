@@ -44,6 +44,22 @@ function channelBounds(channel: RechargeChannel): { min: bigint; max: bigint } |
   return min !== null && max !== null ? { min, max } : null;
 }
 
+function ChannelOption({ channel }: { channel: RechargeChannel }) {
+  const { t } = useTranslation();
+  return (
+    <SelectItem value={channel.id}>
+      {t("wallet.channelOption", {
+        name: channel.sandbox
+          ? `${t("payments.sandbox")} · ${channel.name}`
+          : channel.name,
+        currency: channel.currency,
+        min: channel.min_credit_usd,
+        max: channel.max_credit_usd,
+      })}
+    </SelectItem>
+  );
+}
+
 function RechargeDeskSkeleton() {
   return (
     <div
@@ -285,14 +301,7 @@ export function RechargeDesk({
                     <SelectContent>
                       <SelectGroup>
                         {channels.map((candidate) => (
-                          <SelectItem key={candidate.id} value={candidate.id}>
-                            {t("wallet.channelOption", {
-                              name: candidate.name,
-                              currency: candidate.currency,
-                              min: candidate.min_credit_usd,
-                              max: candidate.max_credit_usd,
-                            })}
-                          </SelectItem>
+                          <ChannelOption key={candidate.id} channel={candidate} />
                         ))}
                       </SelectGroup>
                     </SelectContent>

@@ -165,10 +165,15 @@ function ChannelRow({
   onToggle: (channel: PaymentChannel, enabled: boolean) => void;
 }) {
   const { t } = useTranslation();
+  const sandbox =
+    channel.type_id === "alipay" && channel.config.environment === "sandbox";
+  const name = sandbox
+    ? `${t("payments.sandbox")} · ${channel.name}`
+    : channel.name;
   return (
     <DataListRow>
       <DataListDetails
-        title={channel.name}
+        title={name}
         subtitle={
           <>
             {t(`payments.types.${channel.type_id}`)} · 1 USD ={" "}
@@ -183,9 +188,9 @@ function ChannelRow({
               "block truncate font-medium",
               !channel.enabled && "text-muted-foreground",
             )}
-            title={channel.name}
+            title={name}
           >
-            {channel.name}
+            {name}
           </span>
         </DataListCell>
         <DataListCell label={t("payments.type")}>

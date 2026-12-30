@@ -1033,7 +1033,7 @@
 		"linkPaymentChannelsDescription": "在「支付管理」中逐一設定各渠道的匯率、儲值範圍和金鑰。",
 		"linkRecharge": "儲值設定",
 		"linkRechargeDescription": "在「支付管理」中設定儲值公網 Origin、訂單有效期和待付款訂單上限。",
-		"keywordsPaymentChannels": "支付 付款 收款 儲值 匯率 幣別 stripe epay exchange rate currency payment",
+		"keywordsPaymentChannels": "支付 付款 收款 儲值 匯率 幣別 stripe alipay 支付寶 epay exchange rate currency payment",
 		"keywordsRecharge": "支付 付款 收款 儲值 回呼 origin recharge_public_origin recharge_order_ttl_secs recharge_max_pending_orders recharge_tick_interval_secs payment",
 		"riskNodeRole": "切換角色會等候目前工作完成。從節點不提供管理面板。",
 		"riskSpoolDir": "更換目錄會等候目前工作完成。"
@@ -2232,8 +2232,16 @@
 		"types": {
 			"epay": "易支付 V1",
 			"epay_v2": "易支付 V2",
+			"alipay": "支付寶",
 			"stripe": "Stripe"
 		},
+		"alipayHelp": "填入已開通電腦網站支付的應用程式 ID 和商戶號碼。請使用 2048 位元 RSA2 金鑰，支援 PEM 或 Base64。支付寶公鑰請從開放平台複製，並非自行產生的應用程式公鑰。",
+		"sandbox": "沙箱",
+		"alipayFixed": "如要變更應用程式 ID、商戶號碼或環境，請新增渠道。金鑰可在這裡更換。",
+		"alipayRefundReview": "核對退款",
+		"alipayRefundOnHold": "餘額已預扣。請先到支付寶核對退款紀錄，再調整錢包餘額。請勿重複退款。",
+		"sandboxWarning": "沙箱付款也會為所有使用者儲值真實餘額。請使用獨立的沙箱金鑰，只在測試網站啟用此管道。",
+		"alipayInvalidConfig": "應用程式 ID 和商戶號碼須為數字。請使用 2048 位元 RSA2 應用程式私鑰和支付寶公鑰，請勿將應用程式公鑰填入支付寶公鑰欄位。",
 		"notifyUrlHelp": "在 Stripe 後台將此位址登記為 Webhook 端點。",
 		"notifyUrlOriginUnset": "設定儲值公網 Origin 後才會顯示回呼位址。",
 		"originUnsetTitle": "未設定儲值公網 Origin，使用者無法下單",
@@ -2249,6 +2257,12 @@
 				"merchant_id": "商戶 ID（pid）",
 				"merchant_key": "商戶金鑰",
 				"pay_type": "支付類型（選填）"
+			},
+			"alipay": {
+				"app_id": "應用程式 ID（AppID）",
+				"seller_id": "商戶號碼（PID）",
+				"merchant_private_key": "應用程式私鑰",
+				"platform_public_key": "支付寶公鑰"
 			},
 			"epay_v2": {
 				"gateway_url": "閘道位址",

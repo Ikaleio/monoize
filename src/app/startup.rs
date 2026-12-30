@@ -338,19 +338,29 @@ async fn initialize_database(db: &DbPool, is_replica: bool) -> AppResult<()> {
 /// tick runs when background tasks start.
 fn spawn_recharge_expiry_sweeper(user_store: UserStore, shutdown: Arc<AtomicBool>) {
     tokio::spawn(async move {
-        loop {
-            if shutdown.load(Ordering::Acquire) {
-                break;
-            }
-            if let Err(error) = user_store.expire_due_recharge_orders().await {
-                tracing::warn!(error, "recharge expiry sweep failed");
-            }
-            crate::recharge::reconcile_refunds(&user_store).await;
+        let wait = || {
             monoize_core::runtime_settings::wait_interval(|| {
                 std::time::Duration::from_secs(crate::recharge::tick_interval_secs())
             })
-            .await;
-        }
+        };
+        let expiry = async {
+            while !shutdown.load(Ordering::Acquire) {
+                if let Err(error) = user_store.expire_due_recharge_orders().await {
+                    tracing::warn!(error, "recharge expiry sweep failed");
+                }
+                crate::recharge::reconcile_refunds(&user_store).await;
+                wait().await;
+            }
+        };
+        // An unreachable gateway must not delay expiry or refund reconciliation.
+        let payments = async {
+            let mut queries = crate::recharge::store::PaymentQueries::default();
+            while !shutdown.load(Ordering::Acquire) {
+                queries.run(&user_store).await;
+                wait().await;
+            }
+        };
+        tokio::join!(expiry, payments);
     });
 }
 

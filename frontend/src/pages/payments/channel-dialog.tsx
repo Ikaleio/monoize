@@ -25,39 +25,16 @@ import {
 import { DashboardApiError } from "@/lib/api";
 import type { PaymentChannel } from "@/lib/api";
 import { toastApiError } from "@/lib/api-error";
-import { PAYMENT_TYPE_IDS, parseUsdToNano } from "@/lib/recharge";
+import {
+  CONFIG_FIELDS,
+  PAYMENT_TYPE_IDS,
+  parseUsdToNano,
+} from "@/lib/recharge";
 import {
   createPaymentChannelOptimistic,
   updatePaymentChannelOptimistic,
   useSettings,
 } from "@/lib/swr";
-
-interface ConfigField {
-  key: string;
-  secret: boolean;
-  optional?: boolean;
-}
-
-/** RC-P5 config schemas, keyed by adapter `type_id`. */
-const CONFIG_FIELDS: Record<string, ConfigField[]> = {
-  epay: [
-    { key: "gateway_url", secret: false },
-    { key: "merchant_id", secret: false },
-    { key: "merchant_key", secret: true },
-    { key: "pay_type", secret: false, optional: true },
-  ],
-  epay_v2: [
-    { key: "gateway_url", secret: false },
-    { key: "merchant_id", secret: false },
-    { key: "merchant_private_key", secret: true },
-    { key: "platform_public_key", secret: false },
-    { key: "pay_type", secret: false, optional: true },
-  ],
-  stripe: [
-    { key: "secret_key", secret: true },
-    { key: "webhook_secret", secret: true },
-  ],
-};
 
 /** RC-U5 decimal: positive, ≤12 integer digits, ≤9 fractional digits. */
 const RATE_PATTERN = /^(0|[1-9]\d{0,11})(\.\d{1,9})?$/;
@@ -160,6 +137,7 @@ export function ChannelDialog({
           <div className="relative grid min-h-0 flex-1 gap-4 overflow-y-auto scrollbar-gutter-stable py-2 pr-1">
             <ChannelIdentity {...fields} />
             <ChannelPrice {...fields} />
+            {form.type_id === "alipay" && <AlipaySettings {...fields} />}
             <Credentials {...fields} />
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="grid gap-2">
@@ -253,7 +231,7 @@ function useChannelForm(channel: PaymentChannel | null) {
     // Radix Select inside a <form> echoes "" through onValueChange when its controlled
     // value changes before the items mount; that would wipe the type, currency and config.
     if (!type_id || type_id === form.type_id) return;
-    setForm((prev) => ({
+    setForm((prev): FormState => ({
       ...prev,
       type_id,
       enabled: type_id !== "stripe",
@@ -263,7 +241,7 @@ function useChannelForm(channel: PaymentChannel | null) {
           : prev.currency === "CNY"
             ? "USD"
             : prev.currency,
-      config: {},
+      config: type_id === "alipay" ? { environment: "production" } : {},
     }));
     setErrors((prev) =>
       Object.fromEntries(
@@ -425,6 +403,40 @@ function ChannelPrice({
   );
 }
 
+function AlipaySettings({ form, fieldId, isEdit, update }: ChannelFields) {
+  const { t } = useTranslation();
+  const sandbox = form.config.environment === "sandbox";
+  return (
+    <div className="grid gap-2">
+      <div className="flex items-center justify-between">
+        <Label htmlFor={fieldId("sandbox")}>{t("payments.sandbox")}</Label>
+        <Switch
+          id={fieldId("sandbox")}
+          disabled={isEdit}
+          checked={sandbox}
+          onCheckedChange={(checked) =>
+            update(
+              {
+                config: { environment: checked ? "sandbox" : "production" },
+                enabled: false,
+              },
+              [],
+            )
+          }
+        />
+      </div>
+      {sandbox && (
+        <p role="alert" className="text-sm text-error-foreground">
+          {t("payments.sandboxWarning")}
+        </p>
+      )}
+      <p className="text-sm text-muted-foreground">
+        {t(isEdit ? "payments.alipayFixed" : "payments.alipayHelp")}
+      </p>
+    </div>
+  );
+}
+
 function Credentials({
   form,
   fieldId,
@@ -460,11 +472,17 @@ function Credentials({
             <Input
               id={fieldId(key)}
               type={field.secret ? "password" : "text"}
+              disabled={
+                isEdit &&
+                form.type_id === "alipay" &&
+                (field.key === "app_id" || field.key === "seller_id")
+              }
               autoComplete="off"
               value={form.config[field.key] ?? ""}
               onChange={(e) => setConfig(field.key, e.target.value)}
               onPaste={
-                field.key.endsWith("_key") && form.type_id === "epay_v2"
+                field.key.endsWith("_key") &&
+                (form.type_id === "epay_v2" || form.type_id === "alipay")
                   ? (e) => {
                       e.preventDefault();
                       setConfig(
@@ -605,6 +623,7 @@ function useChannelSave(
     }
     const name = form.name.trim();
     const config: Record<string, string> = {};
+    if (form.type_id === "alipay") config.environment = form.config.environment;
     for (const field of configFields) {
       config[field.key] = form.config[field.key]?.trim() ?? "";
     }
@@ -647,7 +666,11 @@ function useChannelSave(
         document.getElementById(fieldId("name"))?.focus();
       } else if (code === "invalid_channel_config") {
         toast.error(t("payments.saveFailed"), {
-          description: t("payments.invalidConfig"),
+          description: t(
+            form.type_id === "alipay"
+              ? "payments.alipayInvalidConfig"
+              : "payments.invalidConfig",
+          ),
         });
       } else {
         toastApiError(error, t, t("payments.saveFailed"));
