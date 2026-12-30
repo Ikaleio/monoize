@@ -5,7 +5,7 @@ description: 在 Windows、macOS 和 Linux 上安装、更新或卸载 Monoize �
 
 桌面版自带 [Monoize Lite](./lite.mdx)，不用另装 Lite，也不用搭服务器或数据库。已经在用 Lite 的话，桌面版会连上同一个后台服务。
 
-到 [GitHub Releases](https://github.com/Ikaleio/monoize/releases) 下载对应系统的安装包和同名 `.sha256` 文件。想试用最新的每夜构建，找标有 **Pre-release** 的版本。下文以 `2.0.3` 为例，操作时换成你下载的版本号。
+到 [GitHub Releases](https://github.com/Ikaleio/monoize/releases) 下载对应系统的安装包和同名 `.sha256` 文件。想试用最新的每夜构建，找标有 **Pre-release** 的版本。下文以 `2.0.4` 为例，操作时换成你下载的版本号。
 
 **Windows 和 macOS 上的安装包都没有开发者证书签名。** 只打开来源可信的文件。打开前，Windows 在 PowerShell 里用 `Get-FileHash`，macOS 用 `shasum -a 256`，Linux 用 `sha256sum`，命令后面跟文件名。核对结果是否与 `.sha256` 文件开头的那串字符一致。
 
@@ -17,7 +17,7 @@ description: 在 Windows、macOS 和 Linux 上安装、更新或卸载 Monoize �
 
 ## Windows（x64）
 
-运行 `monoize-desktop-v2.0.3-windows-x64-setup.exe`。如果 SmartScreen 提示无法识别应用，点**更多信息**，有**仍要运行**选项时再点它。如果安装程序提示缺少 WebView2，先用微软的 [Evergreen Bootstrapper](https://developer.microsoft.com/microsoft-edge/webview2/) 装好运行时，再重新运行安装程序。
+运行 `monoize-desktop-v2.0.4-windows-x64-setup.exe`。如果 SmartScreen 提示无法识别应用，点**更多信息**，有**仍要运行**选项时再点它。如果安装程序提示缺少 WebView2，先用微软的 [Evergreen Bootstrapper](https://developer.microsoft.com/microsoft-edge/webview2/) 装好运行时，再重新运行安装程序。
 
 装好后从开始菜单打开 **Monoize**。程序装在当前用户的 `%LOCALAPPDATA%\Programs\Monoize`，不需要管理员权限。
 
@@ -27,7 +27,7 @@ description: 在 Windows、macOS 和 Linux 上安装、更新或卸载 Monoize �
 
 ## macOS（Apple 芯片）
 
-打开 `monoize-desktop-v2.0.3-macos-arm64.dmg`，把 **Monoize** 拖进**应用程序**，推出磁盘映像，再从“应用程序”打开。后台服务会记住程序的位置，所以不要直接从磁盘映像启动。
+打开 `monoize-desktop-v2.0.4-macos-arm64.dmg`，把 **Monoize** 拖进**应用程序**，推出磁盘映像，再从“应用程序”打开。后台服务会记住程序的位置，所以不要直接从磁盘映像启动。
 
 如果首次打开时 macOS 提示无法验证开发者，前往**系统设置 → 隐私与安全性**，找到关于 Monoize 的提示，点**仍要打开**并确认。应用只有临时签名，没有经过 Apple 公证。
 
@@ -48,11 +48,11 @@ launchctl kickstart -k "gui/$(id -u)/io.monoize.lite"
 Debian 和 Ubuntu 下载 `.deb`，Fedora 下载 `.rpm`。运行 `uname -m`，结果是 `x86_64` 就选 `x64`，是 `aarch64` 就选 `arm64`。进入下载目录，根据系统选一条命令。下面以 x64 为例：
 
 ```bash tab="Debian / Ubuntu"
-sudo apt install ./monoize-desktop-v2.0.3-linux-x64.deb
+sudo apt install ./monoize-desktop-v2.0.4-linux-x64.deb
 ```
 
 ```bash tab="Fedora"
-sudo dnf install ./monoize-desktop-v2.0.3-linux-x64.rpm
+sudo dnf install ./monoize-desktop-v2.0.4-linux-x64.rpm
 ```
 
 登录支持 systemd 用户服务的桌面环境，从应用菜单打开 **Monoize**。如果桌面不显示托盘图标，关掉窗口后再从应用菜单打开就能回到原来的窗口。

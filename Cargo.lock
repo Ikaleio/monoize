@@ -2999,7 +2999,7 @@ dependencies = [
 
 [[package]]
 name = "monoize"
-version = "2.0.3"
+version = "2.0.4"
 dependencies = [
  "argon2 0.5.3",
  "async-trait",
@@ -3061,7 +3061,7 @@ dependencies = [
 
 [[package]]
 name = "monoize-core"
-version = "2.0.3"
+version = "2.0.4"
 dependencies = [
  "async-compression",
  "async-trait",
@@ -3118,7 +3118,7 @@ dependencies = [
 
 [[package]]
 name = "monoize-lite"
-version = "2.0.3"
+version = "2.0.4"
 dependencies = [
  "async-trait",
  "axum",
@@ -3158,7 +3158,7 @@ dependencies = [
 
 [[package]]
 name = "monoize-update"
-version = "2.0.3"
+version = "2.0.4"
 dependencies = [
  "base64 0.22.1",
  "hex",
