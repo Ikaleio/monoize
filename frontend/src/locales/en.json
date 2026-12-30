@@ -2271,6 +2271,7 @@
 		"sandbox": "Sandbox",
 		"alipayFixed": "To change the App ID, PID or environment, create a new channel. You can replace either key here.",
 		"alipayRefundReview": "Check refund",
+		"alipayRefundOnHold": "Balance on hold. Check the refund history in Alipay before adjusting the wallet. Do not issue another refund.",
 		"sandboxWarning": "Sandbox payments add real wallet balance for every user. Only enable this channel on a test site. Use separate sandbox credentials.",
 		"alipayInvalidConfig": "Check the numeric App ID and PID. Use a 2048-bit RSA2 application private key and Alipay’s public key, not your application public key.",
 		"notifyUrlHelp": "Register this URL as the webhook endpoint in the Stripe dashboard.",

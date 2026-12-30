@@ -119,7 +119,7 @@ fn payment<'a>(
     })
 }
 
-async fn query(order: &RechargeOrder, config: &Value) -> Result<Option<Value>, String> {
+async fn query(order: &RechargeOrder, config: &Value) -> Result<Option<Value>, QueryError> {
     let number = order_number(config, order);
     let data = post(
         config,
@@ -130,9 +130,9 @@ async fn query(order: &RechargeOrder, config: &Value) -> Result<Option<Value>, S
     match (data["code"].as_str(), data["sub_code"].as_str()) {
         (Some("40004"), Some("ACQ.TRADE_NOT_EXIST")) => Ok(None),
         (Some("10000"), _) if data["out_trade_no"] == number => Ok(Some(data)),
-        (code, sub) => Err(format!(
+        (code, sub) => Err(QueryError::Rejected(format!(
             "Alipay trade query rejected or mismatched: {code:?} {sub:?}"
-        )),
+        ))),
     }
 }
 
@@ -270,7 +270,7 @@ impl PaymentAdapter for Alipay {
         &self,
         order: &RechargeOrder,
         config: &Value,
-    ) -> Result<Option<VerifiedNotification>, String> {
+    ) -> Result<Option<VerifiedNotification>, QueryError> {
         let Some(data) = query(order, config).await? else {
             return Ok(None);
         };
@@ -284,7 +284,9 @@ impl PaymentAdapter for Alipay {
                 paid_currency: Some("CNY".into()),
             }));
         }
-        Ok(Some(payment(config, |k| field(&data, k))?))
+        payment(config, |k| field(&data, k))
+            .map(Some)
+            .map_err(|reason| QueryError::Rejected(reason.into()))
     }
 
     async fn payment_id(&self, order: &RechargeOrder, config: &Value) -> Result<String, String> {

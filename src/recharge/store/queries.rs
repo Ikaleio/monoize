@@ -2,7 +2,7 @@
 //! to the primary. Never hold a database lock during network calls.
 
 use super::*;
-use crate::recharge::adapter_for;
+use crate::recharge::{QueryError, adapter_for};
 use futures_util::{StreamExt, future::join_all, stream};
 use std::collections::HashMap;
 
@@ -17,6 +17,12 @@ pub(crate) struct PaymentQueries {
 struct Cooldown {
     until: i64,
     delay: i64,
+    channel_version: String,
+}
+
+enum ChannelResult {
+    Complete,
+    Unavailable,
 }
 
 impl PaymentQueries {
@@ -34,49 +40,59 @@ impl PaymentQueries {
         };
         let ready: Vec<_> = channels
             .into_iter()
-            .filter(|id| self.cooldowns.get(id).is_none_or(|c| c.until <= now))
+            .filter(|(id, version)| {
+                self.cooldowns
+                    .get(id)
+                    .is_none_or(|c| c.until <= now || c.channel_version != *version)
+            })
             .take(16)
             .collect();
         let mut jobs = stream::iter(ready)
-            .map(|id| async move {
+            .map(|(id, version)| async move {
                 let outcome = store.query_channel(&id, now).await;
-                (id, outcome)
+                (id, version, outcome)
             })
             .buffer_unordered(4);
-        while let Some((id, result)) = jobs.next().await {
+        while let Some((id, version, result)) = jobs.next().await {
             let prior = self.cooldowns.remove(&id);
-            if let Err(error) = result {
-                let delay = prior.map_or(RETRY, |c| (2 * c.delay).min(6 * 3600));
-                tracing::warn!(channel_id = id, error, delay, "pausing payment queries");
-                self.cooldowns.insert(
-                    id,
-                    Cooldown {
-                        until: now + delay,
-                        delay,
-                    },
-                );
+            match result {
+                Ok(ChannelResult::Complete) => {}
+                Err(error) => {
+                    tracing::error!(channel_id = id, error, "could not process payment queries")
+                }
+                Ok(ChannelResult::Unavailable) => {
+                    let delay = prior
+                        .filter(|c| c.channel_version == version)
+                        .map_or(RETRY, |c| (2 * c.delay).min(6 * 3600));
+                    tracing::warn!(channel_id = id, delay, "pausing payment queries");
+                    self.cooldowns.insert(
+                        id,
+                        Cooldown {
+                            until: now + delay,
+                            delay,
+                            channel_version: version,
+                        },
+                    );
+                }
             }
         }
     }
 }
 
 impl UserStore {
-    async fn due_channels(&self, now: i64, limit: usize) -> Result<Vec<String>, String> {
-        let rows = self
-            .db
-            .read()
-            .query_all_raw(self.db.stmt(
-                "SELECT payment_channel_id FROM recharge_orders \
-             WHERE next_query_at <= $1 AND status IN ('pending', 'expired') \
-             GROUP BY payment_channel_id ORDER BY MIN(next_query_at), payment_channel_id LIMIT $2",
-                vec![now.into(), (limit as i64).into()],
-            ))
-            .await
-            .map_err(|e| e.to_string())?;
+    async fn due_channels(&self, now: i64, limit: usize) -> Result<Vec<(String, String)>, String> {
+        let rows = self.db.read().query_all_raw(self.db.stmt(
+            "SELECT c.id, c.updated_at FROM payment_channels c JOIN recharge_orders o \
+             ON c.id = o.payment_channel_id WHERE o.next_query_at <= $1 AND o.status IN ('pending', 'expired') \
+             GROUP BY c.id, c.updated_at ORDER BY MIN(o.next_query_at), c.id LIMIT $2",
+            vec![now.into(), (limit as i64).into()],
+        )).await.map_err(|e| e.to_string())?;
         rows.iter()
             .map(|row| {
-                row.try_get("", "payment_channel_id")
-                    .map_err(|e| e.to_string())
+                Ok((
+                    row.try_get("", "id").map_err(|e| e.to_string())?,
+                    row.try_get("", "updated_at").map_err(|e| e.to_string())?,
+                ))
             })
             .collect()
     }
@@ -98,22 +114,34 @@ impl UserStore {
         rows.iter().map(|row| order_from_row(row, false)).collect()
     }
 
-    async fn query_channel(&self, id: &str, now: i64) -> Result<(), String> {
+    async fn query_channel(&self, id: &str, now: i64) -> Result<ChannelResult, String> {
         let channel = self
             .get_payment_channel(id)
             .await?
             .ok_or("missing payment channel")?;
+        let adapter = adapter_for(&channel.type_id).ok_or("unknown payment channel type")?;
         for _ in 0..8 {
             let orders = self.due_payments(id, now).await?;
             for pair in orders.chunks(2) {
-                let calls = pair.iter().map(|o| self.query_payment(o, &channel, now));
+                let calls = pair
+                    .iter()
+                    .map(|o| adapter.query_payment(o, &channel.config));
                 let results = join_all(calls).await;
-                let failed = results.iter().all(Result::is_err);
+                let pause = results
+                    .iter()
+                    .all(|r| matches!(r, Err(QueryError::Request(_))));
                 for (order, result) in pair.iter().zip(results) {
-                    let next = result.unwrap_or_else(|error| {
-                        tracing::warn!(order_id = order.id, error, "payment query failed");
-                        Some(now + RETRY)
-                    });
+                    let next = match result {
+                        Err(QueryError::Request(error)) => {
+                            tracing::warn!(order_id = order.id, error, "payment query failed");
+                            // Leave the orders due so correcting the key resumes them on the next tick.
+                            if pause {
+                                continue;
+                            }
+                            Some(now + RETRY)
+                        }
+                        other => self.apply_query_result(order, other, now).await?,
+                    };
                     self.db
                         .write()
                         .await
@@ -125,29 +153,31 @@ impl UserStore {
                         .await
                         .map_err(|e| e.to_string())?;
                 }
-                if failed {
-                    return Err("no verified answers from payment channel".into());
+                if pause {
+                    return Ok(ChannelResult::Unavailable);
                 }
             }
             if orders.len() < BATCH {
                 break;
             }
         }
-        Ok(())
+        Ok(ChannelResult::Complete)
     }
 
-    async fn query_payment(
+    async fn apply_query_result(
         &self,
         order: &RechargeOrder,
-        channel: &RechargeChannel,
+        result: Result<Option<VerifiedNotification>, QueryError>,
         now: i64,
     ) -> Result<Option<i64>, String> {
-        let adapter = adapter_for(&channel.type_id).ok_or("unknown payment channel type")?;
         let expiry = crate::timestamps::parse(&order.expires_at)?.as_second();
-        if let Some(event) = adapter.query_payment(order, &channel.config).await? {
-            if event.result == NotifyResult::Waiting {
-                // A known open trade deserves longer than one never submitted.
-                let stop = expiry + 86400;
+        let stop = expiry + 86400;
+        let reason = match result {
+            Ok(None) => {
+                let last = expiry + 15 * 60;
+                return Ok((now < last).then_some((now + RETRY).min(last)));
+            }
+            Ok(Some(event)) if event.result == NotifyResult::Waiting => {
                 if now >= stop {
                     tracing::warn!(order_id = order.id, "payment still open a day after expiry");
                     return Ok(None);
@@ -155,15 +185,27 @@ impl UserStore {
                 let delay = if now < expiry + 900 { RETRY } else { 3600 };
                 return Ok(Some((now + delay).min(stop)));
             }
-            let outcome = self
-                .apply_verified_notification(&channel.id, &event)
-                .await?;
-            if outcome == NotifyOutcome::UnknownOrder {
-                return Err("mismatched payment query".into());
+            Ok(Some(event)) => {
+                let outcome = self
+                    .apply_verified_notification(&order.payment_channel_id, &event)
+                    .await?;
+                if outcome != NotifyOutcome::UnknownOrder {
+                    return Ok(None);
+                }
+                "mismatched payment query".to_string()
             }
-            return Ok(None);
+            Err(error) => error.message(),
+        };
+        let next = (now < stop).then_some((now + RETRY).min(stop));
+        if next.is_none() {
+            tracing::warn!(
+                order_id = order.id,
+                reason,
+                "payment query stopped; check the trade manually"
+            );
+        } else {
+            tracing::warn!(order_id = order.id, reason, "payment query rejected");
         }
-        let last = expiry + 15 * 60;
-        Ok((now < last).then_some((now + RETRY).min(last)))
+        Ok(next)
     }
 }

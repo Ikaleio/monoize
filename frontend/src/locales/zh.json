@@ -2233,6 +2233,7 @@
 		"sandbox": "沙箱",
 		"alipayFixed": "要更换应用 ID、商户号或环境，请新建渠道。密钥可在这里更换。",
 		"alipayRefundReview": "核对退款",
+		"alipayRefundOnHold": "余额已预扣。请先到支付宝核对退款记录，再调整钱包余额。不要重复退款。",
 		"sandboxWarning": "沙箱付款也会给所有用户充入真实余额。请使用独立的沙箱密钥，只在测试站点启用此渠道。",
 		"alipayInvalidConfig": "应用 ID 和商户号须为数字。请使用 2048 位 RSA2 应用私钥和支付宝公钥，不要把应用公钥填成支付宝公钥。",
 		"notifyUrlHelp": "在 Stripe 后台将此地址登记为 Webhook 端点。",

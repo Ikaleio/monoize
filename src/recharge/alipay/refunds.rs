@@ -1,7 +1,10 @@
 use super::*;
 
 pub(super) async fn paid_trade(order: &RechargeOrder, config: &Value) -> Result<String, String> {
-    let data = query(order, config).await?.ok_or("missing Alipay trade")?;
+    let data = query(order, config)
+        .await
+        .map_err(QueryError::message)?
+        .ok_or("missing Alipay trade")?;
     let verified = payment(config, |name| field(&data, name))?;
     if data["trade_status"] != "TRADE_SUCCESS"
         || verified.result != NotifyResult::Success
@@ -52,7 +55,9 @@ async fn lookup(
     config: &Value,
     request: &Value,
 ) -> Result<Option<RefundOutcome>, String> {
-    let data = post(config, "alipay.trade.fastpay.refund.query", request).await?;
+    let data = post(config, "alipay.trade.fastpay.refund.query", request)
+        .await
+        .map_err(QueryError::message)?;
     check_refund(&data, order, refund, config)?;
     if data["code"] != "10000" {
         return Err(format!("Alipay refund query failed: {}", data["sub_code"]));
@@ -60,7 +65,9 @@ async fn lookup(
     if data.get("refund_status").is_none() {
         // Alipay also omits the status when no request arrived. Reuse exactly the
         // same request, never release the reservation on the strength of absence.
-        if Timestamp::now().as_second() - refund.started >= 23 * 3600 {
+        if order.error_code.as_deref() == Some("alipay_refund_review")
+            || Timestamp::now().as_second() - refund.started >= 23 * 3600
+        {
             return Err("Alipay refund needs manual reconciliation".into());
         }
         return Ok(None);
@@ -100,20 +107,13 @@ fn refused(data: &Value) -> bool {
                     | "ACQ.OVERDRAFT_AGREEMENT_NOT_MATCH"
                     | "ACQ.OVERDRAFT_ASSIGN_ACCOUNT_INVALID"
                     | "ACQ.REASON_TRADE_BEEN_FREEZEN"
-                    | "ACQ.REASON_TRADE_REFUND_FEE_ERR"
-                    | "ACQ.REASON_TRADE_STATUS_INVALID"
                     | "ACQ.REFUNDALLOC_UNAUTH_LIMIT"
                     | "ACQ.REFUND_ACCOUNT_NOT_EXIST"
-                    | "ACQ.REFUND_AMT_NOT_EQUAL_TOTAL"
-                    | "ACQ.REFUND_CHARGE_ERROR"
-                    | "ACQ.REFUND_FEE_ERROR"
                     | "ACQ.REFUND_ROYALTY_PAYEE_ACCOUNT_NOT_EXIST"
                     | "ACQ.SELLER_BALANCE_NOT_ENOUGH"
                     | "ACQ.TRADE_HAS_FINISHED"
-                    | "ACQ.TRADE_NOT_ALLOW_REFUND"
                     | "ACQ.TRADE_NOT_EXIST"
                     | "ACQ.TRADE_SETTLE_ERROR"
-                    | "ACQ.TRADE_STATUS_ERROR"
                     | "ACQ.USER_NOT_MATCH_ERR"
             )
         ),
@@ -135,8 +135,27 @@ pub(super) async fn refund(
         return Ok(outcome);
     }
     request["refund_amount"] = order.pay_amount.clone().into();
-    let data = post(config, "alipay.trade.refund", &request).await?;
+    let data = post(config, "alipay.trade.refund", &request)
+        .await
+        .map_err(QueryError::message)?;
     check_refund(&data, order, refund, config)?;
+    // A console refund can leave too little refundable money or close the trade
+    // without a notification. Stop resubmitting and keep checking the reference.
+    if matches!(
+        data["sub_code"].as_str(),
+        Some(
+            "ACQ.REASON_TRADE_REFUND_FEE_ERR"
+                | "ACQ.REASON_TRADE_STATUS_INVALID"
+                | "ACQ.REFUND_AMT_NOT_EQUAL_TOTAL"
+                | "ACQ.REFUND_CHARGE_ERROR"
+                | "ACQ.REFUND_FEE_ERROR"
+                | "ACQ.TRADE_NOT_ALLOW_REFUND"
+                | "ACQ.TRADE_STATUS_ERROR"
+        )
+    ) {
+        tracing::warn!(order_id = order.id, code = %data["sub_code"], "check Alipay refund history before adjusting wallet");
+        return Ok(RefundOutcome::Review);
+    }
     // A refusal on a retry says nothing about the first call.
     if !retry && refused(&data) {
         return Ok(RefundOutcome::Failed(None));

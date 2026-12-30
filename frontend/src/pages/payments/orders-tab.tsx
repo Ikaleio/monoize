@@ -222,6 +222,13 @@ export function OrdersTab({ filters, offset, onOffsetChange }: OrdersTabProps) {
   );
 }
 
+function refundNeedsReview(order: RechargeOrder) {
+  return (
+    order.status === "refund_pending" &&
+    order.error_code === "alipay_refund_review"
+  );
+}
+
 function OrderRow({
   order,
   onRefund,
@@ -230,8 +237,14 @@ function OrderRow({
   onRefund: (order: RechargeOrder) => void;
 }) {
   const { t } = useTranslation();
+  const reviewHelp = refundNeedsReview(order)
+    ? t("payments.alipayRefundOnHold")
+    : undefined;
   const warning = order.error_code === "alipay_refund_review" && (
-    <span className="inline-flex items-center gap-1 text-xs font-medium text-error-foreground">
+    <span
+      title={reviewHelp}
+      className="inline-flex items-center gap-1 text-xs font-medium text-error-foreground"
+    >
       <TriangleAlert className="size-4 shrink-0" aria-hidden="true" />
       {t("payments.alipayRefundReview")}
     </span>
@@ -285,7 +298,7 @@ function OrderRow({
           <OrderStatusBadge status={order.status} />
         </DataListCell>
         <DataListCell label={t("wallet.orderId")}>
-          <OrderId id={order.id} errorCode={order.error_code} />
+          <OrderId id={order.id} errorCode={reviewHelp ?? order.error_code} />
         </DataListCell>
         <DataListActions className={warning ? "max-md:hidden" : undefined}>
           {warning ||
@@ -331,6 +344,8 @@ function RefundDialog({
         (error) => toastApiError(error, t, t("payments.refundFailed")),
       );
       if (result.status === "refunded") toast.success(t("payments.refunded"));
+      else if (refundNeedsReview(result))
+        toast.warning(t("payments.alipayRefundOnHold"));
       else if (result.status === "refund_failed")
         toast.error(t("payments.refundFailed"));
       else toast.info(t("wallet.status.refund_pending"));

@@ -137,7 +137,7 @@ struct Envelope<'a> {
     sign: String,
 }
 
-pub(super) async fn post(config: &Value, method: &str, biz: &Value) -> Result<Value, String> {
+async fn signed_response(config: &Value, method: &str, biz: &Value) -> Result<Value, String> {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     // Alipay selects the response encoding from the URL, not the form body.
     let mut fields = signed_fields(config, method, biz, None)?;
@@ -166,12 +166,24 @@ pub(super) async fn post(config: &Value, method: &str, biz: &Value) -> Result<Va
     .ok_or("missing Alipay response node")?
     .get();
     verify(config, raw, &envelope.sign).map_err(|_| "invalid Alipay response signature")?;
-    let data: Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+    serde_json::from_str(raw).map_err(|e| e.to_string())
+}
+
+pub(super) async fn post(config: &Value, method: &str, biz: &Value) -> Result<Value, QueryError> {
+    let data = signed_response(config, method, biz)
+        .await
+        .map_err(QueryError::Request)?;
+    if matches!(data["code"].as_str(), Some("20000" | "40005")) {
+        return Err(QueryError::Request(format!(
+            "Alipay gateway error: {} {}",
+            data["code"], data["sub_code"]
+        )));
+    }
     if ["app_id", "seller_id"]
         .iter()
         .any(|&key| data.get(key).is_some_and(|v| v != &config[key]))
     {
-        return Err("wrong Alipay merchant".into());
+        return Err(QueryError::Rejected("wrong Alipay merchant".into()));
     }
     Ok(data)
 }

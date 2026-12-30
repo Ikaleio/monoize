@@ -17,6 +17,8 @@ pub struct Refund {
 /// A transport error is never a confirmed failure.
 pub enum RefundOutcome {
     Pending(String),
+    /// The provider may already have returned funds outside this reservation.
+    Review,
     Succeeded(String),
     Failed(Option<String>),
 }

@@ -105,6 +105,22 @@ pub struct AckResponse {
     pub body: String,
 }
 
+/// Only an unavailable gateway or a reply that cannot be authenticated warrants
+/// pausing other orders on the same channel.
+#[derive(Debug)]
+pub enum QueryError {
+    Request(String),
+    Rejected(String),
+}
+
+impl QueryError {
+    fn message(self) -> String {
+        match self {
+            Self::Request(reason) | Self::Rejected(reason) => reason,
+        }
+    }
+}
+
 /// Compile-time payment-adapter registry (RC-P1..RC-P6).
 #[async_trait::async_trait]
 pub trait PaymentAdapter: Send + Sync {
@@ -129,8 +145,8 @@ pub trait PaymentAdapter: Send + Sync {
         &self,
         _order: &RechargeOrder,
         _config: &Value,
-    ) -> Result<Option<VerifiedNotification>, String> {
-        Err("payment query not supported".into())
+    ) -> Result<Option<VerifiedNotification>, QueryError> {
+        Err(QueryError::Rejected("payment query not supported".into()))
     }
 
     fn supports_refund(&self) -> bool {
