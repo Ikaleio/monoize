@@ -95,7 +95,7 @@ jobs:
           function Window($visible) {
             Start-Sleep -Seconds 2
             $p=Get-Process monoize-desktop
-            $page=Element 'Document Monoize #RootWebArea' 3
+            $page=Element 'Document .*Monoize #RootWebArea' 3
             if ([bool]$page -ne $visible) { throw "Expected window=$visible, process=$($p.Id)" }
           }
           $app="$env:LOCALAPPDATA\Programs\Monoize\monoize-desktop.exe"
