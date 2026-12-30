@@ -47,7 +47,35 @@ impl UserStore {
             }
         }
 
-        match verified.result {
+        if order.channel_type_id == "alipay"
+            && (order.provider_order_id.is_some()
+                && order.provider_order_id != verified.provider_order_id
+                || ((verified.result != NotifyResult::Success
+                    || !matches!(order.status.as_str(), "pending" | "expired"))
+                    && !verified
+                        .paid_amount
+                        .as_deref()
+                        .is_some_and(|v| decimals_equal(v, &order.pay_amount))))
+        {
+            tracing::warn!(order_id = order.id, "Alipay trade or amount mismatch");
+            return Ok(NotifyOutcome::UnknownOrder);
+        }
+
+        match &verified.result {
+            NotifyResult::Waiting => Ok(NotifyOutcome::Duplicate),
+            NotifyResult::Review {
+                refund_fee,
+                reference,
+            } => {
+                self.record_refund_notice(
+                    tx,
+                    &order,
+                    verified,
+                    refund_fee.as_deref(),
+                    reference.as_deref(),
+                )
+                .await
+            }
             NotifyResult::Success => {
                 self.apply_success_notification_tx(tx, &order, verified)
                     .await
@@ -86,6 +114,53 @@ impl UserStore {
         }
     }
 
+    async fn record_refund_notice(
+        &self,
+        tx: crate::db::WriteTransaction,
+        order: &RechargeOrder,
+        verified: &VerifiedNotification,
+        fee: Option<&str>,
+        reference: Option<&str>,
+    ) -> Result<NotifyOutcome, String> {
+        // Our own refund is settled by the signed refund API / refund query,
+        // not by a trade notification carrying a cumulative refund amount.
+        if matches!(order.status.as_str(), "refunded" | "refund_pending")
+            && reference.is_some()
+            && reference == order.meta_json["refund"]["reference"].as_str()
+        {
+            return Ok(NotifyOutcome::Duplicate);
+        }
+        let mut meta = order.meta_json.clone();
+        meta["alipay_refund"] = serde_json::json!({
+            "trade_no": verified.provider_order_id,
+            "refund_fee": fee,
+            "out_biz_no": reference,
+        });
+        // Block a stale payment notice or an in-flight successful trade query
+        // from granting the full credit after a refund arrived first.
+        let status = match order.status.as_str() {
+            "pending" | "expired" => "failed",
+            other => other,
+        };
+        self.update_order_status_tx(
+            &tx,
+            &order.id,
+            status,
+            Some("alipay_refund_review"),
+            Some(&meta),
+        )
+        .await?;
+        tx.commit().await.map_err(|e| e.to_string())?;
+        tracing::warn!(
+            order_id = order.id,
+            trade = verified.provider_order_id,
+            fee,
+            reference,
+            "Alipay refund requires manual reconciliation"
+        );
+        Ok(NotifyOutcome::Duplicate)
+    }
+
     async fn apply_success_notification_tx(
         &self,
         tx: crate::db::WriteTransaction,
@@ -101,6 +176,12 @@ impl UserStore {
             let amount_matches = paid_currency == &order.pay_currency
                 && decimals_equal(paid_amount, &order.pay_amount);
             if !amount_matches {
+                tracing::warn!(
+                    order_id = order.id,
+                    paid_amount,
+                    paid_currency,
+                    "payment amount mismatch"
+                );
                 return match order.status.as_str() {
                     "pending" | "expired" => {
                         let mut meta = order.meta_json.clone();

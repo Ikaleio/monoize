@@ -1033,7 +1033,7 @@
 		"linkPaymentChannelsDescription": "為替レート、チャージ範囲、キーは「決済管理」で決済チャネルごとに設定します。",
 		"linkRecharge": "チャージ設定",
 		"linkRechargeDescription": "チャージ用公開 Origin、注文の有効期間、未決済注文の上限を「決済管理」で設定します。",
-		"keywordsPaymentChannels": "決済 支払い チャージ 為替 レート 通貨 stripe epay exchange rate currency payment",
+		"keywordsPaymentChannels": "決済 支払い チャージ 為替 レート 通貨 stripe alipay epay exchange rate currency payment",
 		"keywordsRecharge": "決済 支払い チャージ コールバック origin recharge_public_origin recharge_order_ttl_secs recharge_max_pending_orders recharge_tick_interval_secs payment",
 		"riskNodeRole": "ロールの変更は実行中の処理の終了を待ちます。レプリカには管理画面がありません。",
 		"riskSpoolDir": "保存先の変更は実行中の処理の終了を待ちます。"
@@ -2226,8 +2226,13 @@
 		"types": {
 			"epay": "易支付 V1",
 			"epay_v2": "易支付 V2",
+			"alipay": "Alipay",
 			"stripe": "Stripe"
 		},
+		"alipayHelp": "PC サイト決済を有効にしたアプリの ID と加盟店 ID を入力してください。鍵は 2048 ビットの RSA2（PEM または Base64）です。アプリの公開鍵ではなく、管理画面の Alipay 公開鍵を使います。",
+		"sandbox": "サンドボックス",
+		"sandboxWarning": "テスト決済でも全ユーザーの実際の残高に反映されます。専用の鍵を使い、テスト環境でのみ有効にしてください。",
+		"alipayInvalidConfig": "アプリ ID と加盟店 ID は数字で入力してください。2048 ビットの RSA2 アプリ秘密鍵と、アプリの公開鍵ではなく Alipay の公開鍵が必要です。",
 		"notifyUrlHelp": "Stripe ダッシュボードでこの URL を Webhook エンドポイントとして登録してください。",
 		"notifyUrlOriginUnset": "チャージ用公開 Origin を設定するとコールバック URL が表示されます。",
 		"originUnsetTitle": "チャージ用公開 Origin が未設定のため、ユーザーは注文できません",
@@ -2243,6 +2248,12 @@
 				"merchant_id": "マーチャント ID（pid）",
 				"merchant_key": "マーチャントキー",
 				"pay_type": "支払い種別（任意）"
+			},
+			"alipay": {
+				"app_id": "アプリ ID（AppID）",
+				"seller_id": "加盟店 ID（PID）",
+				"merchant_private_key": "アプリの秘密鍵",
+				"platform_public_key": "Alipay の公開鍵"
 			},
 			"epay_v2": {
 				"gateway_url": "ゲートウェイ URL",

@@ -1041,7 +1041,7 @@
 		"linkPaymentChannelsDescription": "Each payment channel has its own exchange rate, amount limits and keys. Edit them under Payments.",
 		"linkRecharge": "Recharge settings",
 		"linkRechargeDescription": "Public origin, order lifetime and pending orders per user, under Payments.",
-		"keywordsPaymentChannels": "payment pay recharge top-up exchange rate currency fx stripe epay cny",
+		"keywordsPaymentChannels": "payment pay recharge top-up exchange rate currency fx stripe alipay epay cny",
 		"keywordsRecharge": "payment pay recharge top-up callback recharge_public_origin recharge_order_ttl_secs recharge_max_pending_orders recharge_tick_interval_secs",
 		"riskNodeRole": "Changing the role waits for active work to finish. Replicas have no dashboard.",
 		"riskSpoolDir": "Changing the directory waits for active work to finish."
@@ -2264,8 +2264,13 @@
 		"types": {
 			"epay": "EPay V1",
 			"epay_v2": "EPay V2",
+			"alipay": "Alipay",
 			"stripe": "Stripe"
 		},
+		"alipayHelp": "Use the App ID and PID for Website Payment. Paste 2048-bit RSA2 keys in PEM or Base64. Get the Alipay public key from the console, not your own key pair.",
+		"sandbox": "Sandbox",
+		"sandboxWarning": "Sandbox payments add real wallet balance for every user. Only enable this channel on a test site. Use separate sandbox credentials.",
+		"alipayInvalidConfig": "Check the numeric App ID and PID. Use a 2048-bit RSA2 application private key and Alipay’s public key, not your application public key.",
 		"notifyUrlHelp": "Register this URL as the webhook endpoint in the Stripe dashboard.",
 		"notifyUrlOriginUnset": "Set the recharge public origin to show the callback URL.",
 		"originUnsetTitle": "Recharge public origin is not set; users cannot place orders",
@@ -2281,6 +2286,12 @@
 				"merchant_id": "Merchant ID (pid)",
 				"merchant_key": "Merchant key",
 				"pay_type": "Pay type (optional)"
+			},
+			"alipay": {
+				"app_id": "App ID",
+				"seller_id": "Merchant ID (PID)",
+				"merchant_private_key": "Application private key",
+				"platform_public_key": "Alipay public key"
 			},
 			"epay_v2": {
 				"gateway_url": "Gateway URL",

@@ -77,12 +77,46 @@ export function previewPayAmount(
 
 /** Payment channel capability matrix, keyed by adapter `type_id`. */
 export const SUPPORTS_REFUND: Record<string, boolean> = {
+  alipay: true,
   epay: false,
   epay_v2: true,
   stripe: true,
 };
 
-export const PAYMENT_TYPE_IDS = ["epay", "epay_v2", "stripe"] as const;
+interface ConfigField {
+  key: string;
+  secret: boolean;
+  optional?: boolean;
+}
+
+/** RC-P5 config schemas, keyed by adapter `type_id`. */
+export const CONFIG_FIELDS: Record<string, ConfigField[]> = {
+  epay: [
+    { key: "gateway_url", secret: false },
+    { key: "merchant_id", secret: false },
+    { key: "merchant_key", secret: true },
+    { key: "pay_type", secret: false, optional: true },
+  ],
+  epay_v2: [
+    { key: "gateway_url", secret: false },
+    { key: "merchant_id", secret: false },
+    { key: "merchant_private_key", secret: true },
+    { key: "platform_public_key", secret: false },
+    { key: "pay_type", secret: false, optional: true },
+  ],
+  alipay: [
+    { key: "app_id", secret: false },
+    { key: "seller_id", secret: false },
+    { key: "merchant_private_key", secret: true },
+    { key: "platform_public_key", secret: false },
+  ],
+  stripe: [
+    { key: "secret_key", secret: true },
+    { key: "webhook_secret", secret: true },
+  ],
+};
+
+export const PAYMENT_TYPE_IDS = Object.keys(CONFIG_FIELDS);
 
 /** RC-W5: default wallet-ledger kinds — every non-per-request kind. */
 export const WALLET_LEDGER_KINDS = [

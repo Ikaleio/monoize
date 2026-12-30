@@ -3,6 +3,7 @@
 //! (`user-billing-and-model-metadata.spec.md` §6a): the single-connection
 //! write pool on SQLite, `SELECT ... FOR UPDATE` row locks on PostgreSQL.
 
+mod queries;
 mod transactions;
 
 use crate::recharge::amount::decimals_equal;
@@ -299,7 +300,8 @@ impl UserStore {
             return Ok(false);
         }
         let in_use = tx.query_one_raw(self.db.stmt(
-            "SELECT id FROM recharge_orders WHERE payment_channel_id = $1 AND status IN ('pending','refund_pending') LIMIT 1",
+            "SELECT id FROM recharge_orders WHERE payment_channel_id = $1 AND \
+             (status IN ('pending','refund_pending') OR (status = 'expired' AND next_query_at IS NOT NULL)) LIMIT 1",
             vec![id.into()]
         )).await.map_err(internal)?;
         if in_use.is_some() {
@@ -345,13 +347,16 @@ impl UserStore {
         connection: &C,
         order: &RechargeOrder,
     ) -> Result<(), String> {
+        let next_query = crate::recharge::adapter_for(&order.channel_type_id)
+            .filter(|adapter| adapter.supports_query())
+            .map(|_| Timestamp::now().as_second() + 60);
         connection
             .execute_raw(self.db.stmt(
                 "INSERT INTO recharge_orders (id, user_id, payment_channel_id, channel_type_id, \
                  channel_name, status, credit_nano_usd, pay_currency, pay_amount, usd_rate, \
                  provider_order_id, error_code, paid_at, expires_at, meta_json, created_at, \
-                 updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, \
-                 $14, $15, $16, $17)",
+                 updated_at, next_query_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, \
+                 $14, $15, $16, $17, $18)",
                 vec![
                     order.id.clone().into(),
                     order.user_id.clone().into(),
@@ -370,6 +375,7 @@ impl UserStore {
                     order.meta_json.to_string().into(),
                     order.created_at.clone().into(),
                     order.updated_at.clone().into(),
+                    next_query.into(),
                 ],
             ))
             .await

@@ -32,6 +32,7 @@ pub struct Model {
     pub paid_at: Option<String>,
     #[sea_orm(column_type = "Text")]
     pub expires_at: String,
+    pub next_query_at: Option<i64>,
     #[sea_orm(column_type = "Text")]
     pub meta_json: String,
     #[sea_orm(column_type = "Text")]

@@ -1033,7 +1033,7 @@
 		"linkPaymentChannelsDescription": "在「支付管理」里逐个渠道设置汇率、充值范围和密钥。",
 		"linkRecharge": "充值设置",
 		"linkRechargeDescription": "在「支付管理」里设置充值公网 Origin、订单有效期和待支付订单上限。",
-		"keywordsPaymentChannels": "支付 付款 收款 充值 汇率 币种 人民币 stripe epay 易支付 exchange rate currency payment",
+		"keywordsPaymentChannels": "支付 付款 收款 充值 汇率 币种 人民币 stripe alipay 支付宝 epay 易支付 exchange rate currency payment",
 		"keywordsRecharge": "支付 付款 收款 充值 回调 origin recharge_public_origin recharge_order_ttl_secs recharge_max_pending_orders recharge_tick_interval_secs payment",
 		"riskNodeRole": "切换角色会等待当前任务结束。从节点不提供管理面板。",
 		"riskSpoolDir": "更换目录会等待当前任务结束。"
@@ -2226,8 +2226,13 @@
 		"types": {
 			"epay": "易支付 V1",
 			"epay_v2": "易支付 V2",
+			"alipay": "支付宝",
 			"stripe": "Stripe"
 		},
+		"alipayHelp": "填写已开通电脑网站支付的应用 ID 和商户号。密钥用 2048 位 RSA2，支持 PEM 或 Base64。支付宝公钥从开放平台复制，不是你生成的应用公钥。",
+		"sandbox": "沙箱",
+		"sandboxWarning": "沙箱付款也会给所有用户充入真实余额。请使用独立的沙箱密钥，只在测试站点启用此渠道。",
+		"alipayInvalidConfig": "应用 ID 和商户号须为数字。请使用 2048 位 RSA2 应用私钥和支付宝公钥，不要把应用公钥填成支付宝公钥。",
 		"notifyUrlHelp": "在 Stripe 后台将此地址登记为 Webhook 端点。",
 		"notifyUrlOriginUnset": "设置充值公网 Origin 后才会显示回调地址。",
 		"originUnsetTitle": "未设置充值公网 Origin，用户无法下单",
@@ -2243,6 +2248,12 @@
 				"merchant_id": "商户 ID（pid）",
 				"merchant_key": "商户密钥",
 				"pay_type": "支付类型（可选）"
+			},
+			"alipay": {
+				"app_id": "应用 ID（AppID）",
+				"seller_id": "商户号（PID）",
+				"merchant_private_key": "应用私钥",
+				"platform_public_key": "支付宝公钥"
 			},
 			"epay_v2": {
 				"gateway_url": "网关地址",

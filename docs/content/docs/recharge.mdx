@@ -1,6 +1,6 @@
 ---
 title: Top-ups and refunds
-description: Connect Stripe or EPay so users can top up on their own, and handle missing payments and refunds.
+description: Connect Stripe, Alipay or EPay so users can top up on their own, and handle missing payments and refunds.
 ---
 
 When a user pays, the payment platform sends Monoize a notification. Monoize checks its signature and amount, then adds the balance. Your site therefore needs a public address that the payment platform can reach. An instance that only runs on your own computer or a private network can't take payments.
@@ -43,9 +43,25 @@ You can do a dry run with Stripe's test keys first. Test and live mode have sepa
 Every user can see a channel once it's enabled. If it uses a test key, anyone can turn a test card number into real balance. Disable it as soon as you finish testing, then set up the live key.
 </Callout>
 
+## Connect Alipay
+
+Use **Alipay** to take CNY directly through Alipay's desktop checkout. If a gateway gave you an EPay merchant number and a payment type of `alipay`, use **EPay** instead.
+
+1. In the [Alipay Open Platform](https://open.alipay.com/) console, open your application. Check that it has **Website Payment** (电脑网站支付) and that the merchant agreement is active. Copy **App ID** from the application overview.
+2. In the [merchant console](https://b.alipay.com/), find the receiving account's **PID** in its account details. This goes in **Merchant ID (PID)**, not the email address or the App ID.
+3. In the application's development settings, choose **public key** mode, not certificates. Use Alipay's key tool to generate a 2048-bit RSA2 key pair. Upload the **application public key** to Alipay. Keep the **application private key** for Monoize.
+4. After you upload the key, copy **Alipay public key** (支付宝公钥) from the same screen. This is a different key. Monoize rejects your own public key in this field.
+5. In **Payments**, click **Add payment channel**, select **Alipay**, and fill in the name, rate and the four values above. You can paste a PEM block or its Base64 contents. The callback address goes with each order. Saving checks the IDs and keys locally, not whether Alipay recognizes them.
+
+To test, pay the minimum amount from a different buyer account. Check the order and balance in the wallet, then refund the order from **Payments** and check both accounts. If checkout rejects the signature, check that the uploaded key matches the application private key and that the clock is correct. If checkout works but notifications and lookups fail verification, check **Alipay public key** and the environment.
+
+<Callout type="warn">
+For a dry run, use a separate test site. Turn on **Sandbox** before filling in the credentials, use the sandbox application's keys and IDs and pay with its test buyer. Sandbox orders have `sandbox_` before the order number in Alipay. Anyone can get real wallet balance from a test payment on an enabled channel. Disable it after testing. Create a separate channel for live payments; you can't switch an existing channel between environments.
+</Callout>
+
 ## Connect EPay
 
-EPay, a payment gateway protocol common in China, comes in two types, **EPay V1** and **EPay V2**. If you only use Stripe, skip this section. Otherwise, go by what your platform gave you. A single merchant key means V1. A merchant private key plus a platform public key means V2.
+EPay, a payment gateway protocol common in China, comes in two types, **EPay V1** and **EPay V2**. Go by what your platform gave you. A single merchant key means V1. A merchant private key plus a platform public key means V2.
 
 | Setting | V1 | V2 |
 | --- | --- | --- |
@@ -71,26 +87,30 @@ If the payment doesn't come out even, it's rounded up to the cent. Currencies wi
 
 The rate doesn't update on its own. Each order uses the rate at the time it was placed, and later changes don't affect it.
 
-You can't change a channel's currency or type after creating it. Create another channel instead. EPay only accepts Chinese yuan.
+You can't change a channel's currency or type after creating it. Create another channel instead. Alipay and EPay only accept Chinese yuan.
 
 ## Paid, but no balance
 
 Find the payment in **Payments** under **Orders** and look at its status.
 
-**Pending** or **Expired** means Monoize hasn't received a valid payment notification. The user coming back from the payment page doesn't count, because only a notification adds balance. Look up the notification history on the payment platform and match what Monoize answered:
+**Pending** or **Expired** means Monoize hasn't confirmed payment. Returning to the wallet isn't proof of payment.
+
+For Alipay, Monoize also checks the trade directly, starting about a minute after the order was placed. It keeps checking unpaid orders through a final check at least 15 minutes after expiry. If a lookup fails, it retries even after a restart. Search the server log for `payment query failed` and the order number. Alipay may have no record at all if the buyer never submitted the payment.
+
+Look up the notification history on the payment platform and match what Monoize answered:
 
 | What the platform shows | Cause |
 | --- | --- |
 | Connection failed, timeout | The public origin is wrong, or a firewall blocked the call |
 | 403, or the content of a web page | Most likely blocked by a CDN or a login wall |
 | 404 | The channel was deleted, or the callback URL is wrong |
-| 400 | The key is wrong, or the server clock is off by more than 5 minutes |
+| 400 | Check the signing key and server clock. For Alipay, also check the App ID, PID, environment, order number and amount |
 | 500 | Monoize failed to process it. Check the server log |
 | Stripe shows success, but no balance arrived | The payload style is Thin, or some events weren't selected |
 
 After fixing it, resend the notification from the payment platform and the balance is added. Repeated notifications for the same order only count once.
 
-An order marked **Expired** can still go through. If an EPay user takes a long time to pay, the balance is still credited when the notification arrives.
+An order marked **Expired** can still go through. Alipay gets the same payment deadline as Monoize, but confirmation can arrive late. A late payment notification still counts, even after automatic lookups stop.
 
 **Failed** is final, and resending the notification won't credit the order. Click the order number to see why:
 
@@ -98,10 +118,11 @@ An order marked **Expired** can still go through. If an EPay user takes a long t
 | --- | --- |
 | `payment_init_failed` | The payment couldn't be created on the platform. Check the key and the network between your server and the platform |
 | `amount_mismatch` | The amount or currency paid doesn't match the order |
+| `alipay_refund_review` | Alipay reported a refund. Check the original trade and cumulative refund before adjusting the wallet |
 | `provider_failure` | The platform reported that the payment failed |
 | `user_deleted` | The user had been deleted by the time the payment arrived |
 
-If you've confirmed that the money did arrive, add the balance by hand in **Users** and put the order number in the note.
+If you've confirmed that the money did arrive, add the balance by hand in **Users** and put the order number in the note. If a partial refund arrived before the payment confirmation, only credit the part the merchant kept. A full refund needs no credit.
 
 <Callout type="warn">
 Don't rush to add balance by hand for **Pending** or **Expired** orders. The notification may still arrive and credit the user a second time. Try resending it first.
@@ -113,7 +134,7 @@ In **Payments**, under **Orders**, click **Refund**. You can only refund the who
 
 | Channel | How to refund | When the balance is deducted |
 | --- | --- | --- |
-| Stripe, EPay V2 | Monoize sends the refund to the platform | As soon as you click **Refund**. It's added back if the platform confirms a failure |
+| Stripe, Alipay, EPay V2 | Monoize sends the refund to the platform | As soon as you click **Refund**. It's added back if the platform confirms a failure |
 | EPay V1 | Refund on the platform first, then come back and tick the confirmation | As soon as you click **Refund** |
 
 The full amount credited by the order is deducted, including anything the user has already spent. Their balance can go negative, and their requests are rejected until they make it up.
@@ -121,12 +142,12 @@ The full amount credited by the order is deducted, including anything the user h
 If you see **The refund failed.** and the order status hasn't changed, the refund failed before it started and the balance wasn't touched. Usually the channel has been deleted or its key no longer works. If the status changes to **Refund failed**, the platform refused the refund and the balance has already been added back. Fix the cause and you can click **Refund** again.
 
 <Callout type="warn">
-Always refund Stripe and EPay V2 orders from Monoize. If you refund on the platform directly, or the user files a chargeback, Monoize never finds out. The user has their money back and still has the balance. When that happens, deduct it by hand in **Users**.
+Always refund Stripe, Alipay and EPay V2 orders from Monoize. A refund made elsewhere or a chargeback doesn't automatically remove credited balance. An Alipay refund notice can flag an already paid order with `alipay_refund_review`. Check the ledger before deducting the refunded portion in **Users**.
 </Callout>
 
 ## Stuck on "Refund pending"
 
-Give it some time. Monoize asks the platform for the result every minute and picks up again after a network failure or a restart, so most of these resolve on their own.
+Give it some time. Monoize checks again after about a minute by default, even after a network failure or a restart. For Alipay, accepting a refund request doesn't mean the money moved. Monoize keeps the balance on hold and checks the same refund request number. Don't send a second refund.
 
 If nothing has changed after a day, look the payment up on the platform by its order. The server log also has `refund still pending` with the specific reason.
 
@@ -139,6 +160,6 @@ In both cases the order stays on **Refund pending**. You can't change that in th
 
 Users can't see a disabled channel or place new orders with it. Existing orders can still be paid and credited, and refunds work as usual.
 
-A channel can't be deleted while it has orders in **Pending** or **Refund pending**. Even when deleting is possible, think about what you lose. Late payment notifications won't be credited, and old Stripe and EPay V2 orders can't be refunded in Monoize. Disabling is usually enough.
+A channel can't be deleted while it has orders in **Pending** or **Refund pending**, or an expired Alipay order still awaiting a lookup. Deleting it stops late notifications from being credited and prevents refunds of old Stripe, Alipay and EPay V2 orders in Monoize. Disabling is usually enough.
 
 Changing the keys causes the same trouble. After you switch to another merchant account, notifications and refunds for old orders no longer match. When you change merchants, create a new channel and disable the old one.
