@@ -1679,6 +1679,7 @@ dependencies = [
  "objc2-foundation",
  "open",
  "rfd",
+ "rustix",
  "serde",
  "serde_json",
  "shell-words",

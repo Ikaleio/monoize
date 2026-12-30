@@ -27,6 +27,24 @@ export class ShellError extends Error {
 
 type Failure = { code: ShellErrorCode; message: string };
 
+export type DesktopUpdateState =
+  | { status: "idle" | "current" | "installing" | "restarting" }
+  | { status: "checking"; automatic: boolean }
+  | { status: "available"; version: string; download: string | null }
+  | { status: "downloading"; percent: number }
+  | {
+      status: "failed";
+      reason:
+        | "network"
+        | "verification"
+        | "unavailable"
+        | "config"
+        | "io"
+        | "permission"
+        | "install"
+        | "restart";
+    };
+
 type Message =
   | { id: number; value: unknown }
   | { id: number; error: Failure }
@@ -34,6 +52,7 @@ type Message =
   | { id: number; type: "chunk"; text: string }
   | { id: number; type: "end" }
   | { type: "service"; status: ServiceStatus }
+  | { type: "update"; state: DesktopUpdateState }
   | { event: "settings" }
   | { event: "error"; data: Failure };
 
@@ -46,6 +65,7 @@ declare global {
 
 type State = {
   service: ServiceStatus;
+  desktopUpdate: DesktopUpdateState;
   installing: boolean;
   installError: ShellError | null;
   preferences: Preferences;
@@ -66,6 +86,7 @@ let lastId = 0;
 const current = () =>
   (state ??= {
     service: "connecting",
+    desktopUpdate: { status: "idle" },
     installing: false,
     installError: null,
     preferences: window.monoize.preferences,
@@ -81,6 +102,8 @@ const post = (message: object) =>
 
 function receive(message: Message, handlers: Handlers) {
   if ("id" in message) waiting.get(message.id)?.(message);
+  else if ("type" in message && message.type === "update")
+    update({ desktopUpdate: message.state });
   else if ("type" in message)
     update({
       service: message.status,
@@ -121,6 +144,14 @@ export const useShell = () =>
   }, current);
 
 export const preferredTheme = () => current().preferences.theme;
+
+/** Ask the native shell to refresh the offer or install exactly the version shown. */
+export const requestDesktopUpdate = (version?: string) =>
+  post({
+    desktop_update: version
+      ? { action: "install", version }
+      : { action: "check" },
+  });
 
 /** The language to show now. `system` is that of the computer, which the page cannot see itself. */
 export function preferredLanguage(

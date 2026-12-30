@@ -130,15 +130,34 @@ pub fn engine_path() -> Result<std::path::PathBuf, Failure> {
     Ok(path)
 }
 
+pub fn owns_engine(running: &std::path::Path) -> bool {
+    engine_path().is_ok_and(|path| {
+        #[cfg(windows)]
+        {
+            path.as_os_str().eq_ignore_ascii_case(running.as_os_str())
+        }
+        #[cfg(unix)]
+        {
+            path == running
+        }
+    })
+}
+
+pub fn engine_command(path: &std::path::Path) -> Command {
+    let command = Command::new(path);
+    #[cfg(windows)]
+    let command = {
+        use std::os::windows::process::CommandExt;
+        let mut command = command;
+        command.creation_flags(0x08000000);
+        command
+    };
+    command
+}
+
 fn engine(argument: &str) -> Result<String, Failure> {
     let path = engine_path()?;
-    let mut command = Command::new(&path);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
-    }
-    let output = command
+    let output = engine_command(&path)
         .arg(argument)
         .output()
         .map_err(|e| Failure::other(format!("{}: {e}", path.display())))?;

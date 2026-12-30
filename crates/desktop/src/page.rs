@@ -17,7 +17,13 @@ const ENTRY: &str = "monoize://localhost/";
 #[derive(Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum Message {
-    Shell { id: u64, shell: Shell },
+    Shell {
+        id: u64,
+        shell: Shell,
+    },
+    Update {
+        desktop_update: crate::updates::Request,
+    },
     Stream(streams::Input),
 }
 

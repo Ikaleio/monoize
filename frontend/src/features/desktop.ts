@@ -26,6 +26,7 @@ export const settingEntries: readonly string[] | null = [
   "app_theme",
   "app_login",
   "app_listen",
+  "app_update",
   "app_config_file",
   "codex_model_ids",
   "global_model_redirects",

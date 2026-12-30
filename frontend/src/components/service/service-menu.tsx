@@ -44,6 +44,7 @@ import {
 } from "@/lib/service";
 import { useShell, type Preferences } from "@/lib/shell";
 import { cn } from "@/lib/utils";
+import { DesktopUpdate } from "./desktop-update";
 import {
   openFileAction,
   restartAction,
@@ -290,6 +291,7 @@ function MenuItems({
       <PreferenceItems />
       <DropdownMenuSeparator />
       <DropdownMenuGroup>
+        <DesktopUpdate />
         <DropdownMenuItem onSelect={() => open("/dashboard/admin-settings")}>
           <Settings aria-hidden="true" />
           {t("nav.systemSettings")}

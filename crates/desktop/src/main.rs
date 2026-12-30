@@ -13,6 +13,7 @@ mod service;
 mod streams;
 mod terminal;
 mod tray;
+mod updates;
 
 use anyhow::Result;
 use commands::{Failure, Outcome, Shell};
@@ -43,6 +44,8 @@ enum Action {
     Page(u64, String),
     Completed(u64, u64, Result<Outcome, Failure>),
     Service(Update),
+    DailyCheck,
+    UpdateState(updates::State),
     Stream(u64, streams::Output),
     Error(Failure),
 }
@@ -60,6 +63,7 @@ struct Desktop {
     status: &'static str,
     settings: bool,
     check_engine: bool,
+    update: updates::State,
     error: Option<Failure>,
 }
 
@@ -70,6 +74,7 @@ impl Desktop {
             Err(e) => (Preferences::default(), Some(Failure::other(e))),
         };
         tokio::spawn(service::watch(proxy.clone()));
+        tokio::spawn(updates::schedule(proxy.clone()));
         Ok(Self {
             tray: Tray::new(prefs.language, &proxy)?,
             proxy,
@@ -83,6 +88,7 @@ impl Desktop {
             status: "connecting",
             settings: false,
             check_engine: true,
+            update: updates::State::Idle,
             error,
         })
     }
@@ -156,7 +162,12 @@ impl Desktop {
             Update::Status(service) => {
                 // A reinstall closes the subscription; its replacement must not
                 // trigger another install if the service still reports the old version.
-                if std::mem::take(&mut self.check_engine) {
+                if std::mem::take(&mut self.check_engine)
+                    && service
+                        .executable
+                        .as_deref()
+                        .is_none_or(commands::owns_engine)
+                {
                     let version = service.version.clone();
                     let proxy = self.proxy.clone();
                     tokio::spawn(async move {
@@ -207,6 +218,10 @@ impl Desktop {
             return Ok(());
         };
         match message {
+            Message::Update { desktop_update } => {
+                self.update.request(desktop_update, &self.proxy);
+                self.update_state()?;
+            }
             Message::Stream(input) => page.streams.handle(input, generation, &self.proxy),
             Message::Shell {
                 id,
@@ -215,6 +230,7 @@ impl Desktop {
                 page.ready = true;
                 self.send(&json!({"id":id,"value":null}))?;
                 self.status()?;
+                self.update_state()?;
                 self.notifications()?;
             }
             Message::Shell { id, shell } => {
@@ -235,6 +251,10 @@ impl Desktop {
             }
         }
         Ok(())
+    }
+
+    fn update_state(&self) -> Result<()> {
+        self.send(&json!({"type":"update","state":self.update}))
     }
 
     fn complete(
@@ -318,6 +338,11 @@ impl Desktop {
             }
             Action::Completed(generation, id, result) => self.complete(generation, id, result)?,
             Action::Service(update) => self.service(update)?,
+            Action::DailyCheck => self.update.daily(&self.proxy),
+            Action::UpdateState(state) => {
+                self.update = state;
+                self.update_state()?;
+            }
             Action::Stream(generation, event) => {
                 if generation == self.generation {
                     if let streams::Output::End { id } = event

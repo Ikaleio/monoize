@@ -12,6 +12,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { toastShellError } from "@/components/service/shell-error";
+import { DesktopUpdate } from "@/components/service/desktop-update";
 import { usePreferences } from "@/components/service/use-preferences";
 import { SUPPORTED_LANGUAGES } from "@/i18n";
 import { apiErrorMessage } from "@/lib/api-error";
@@ -125,6 +126,9 @@ export function AppSection() {
         onCheckedChange={(login) => void save({ login })}
       />
       {service && <ListenRow service={service} />}
+      <SettingRow id="app_update">
+        <DesktopUpdate settings />
+      </SettingRow>
       {service && (
         <SettingRow id="app_config_file">
           <div className="flex flex-wrap items-center justify-between gap-3">

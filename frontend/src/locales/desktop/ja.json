@@ -21,6 +21,28 @@
 		"configFile": "設定ファイル",
 		"categoryPrivacyOnly": "プライバシー"
 	},
+	"update": {
+		"title": "デスクトップアプリ",
+		"check": "アップデートを確認",
+		"checking": "確認中…",
+		"current": "最新バージョンです。",
+		"installVersion": "{{version}} に更新して再起動",
+		"download": "{{version}} をダウンロード",
+		"downloading": "ダウンロード中… {{percent}}%",
+		"installing": "インストール中…",
+		"restarting": "Monoize を再起動中…",
+		"retry": "もう一度確認",
+		"errors": {
+			"network": "更新サーバーに接続できません。ネットワークとプロキシを確認してください。",
+			"verification": "更新を検証できなかったため、インストールしませんでした。",
+			"unavailable": "このコンピュータ用の更新は現在ありません。",
+			"config": "先に Lite の設定を確認してください。",
+			"io": "更新を保存できません。空き容量とアクセス権を確認してください。",
+			"permission": "インストールが許可されませんでした。",
+			"install": "インストーラで更新を完了できませんでした。",
+			"restart": "更新しました。Monoize を終了してから開き直してください。"
+		}
+	},
 	"service": {
 		"running": "稼働中",
 		"notRunning": "停止中",

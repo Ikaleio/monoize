@@ -290,6 +290,12 @@ const APP_ENTRIES = features.shell
         fields: ["listen"],
       },
       {
+        id: "app_update",
+        group: "app",
+        labelKey: "update.title",
+        fields: [],
+      },
+      {
         id: "app_config_file",
         group: "app",
         labelKey: "settings.configFile",

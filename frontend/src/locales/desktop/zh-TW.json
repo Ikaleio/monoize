@@ -21,6 +21,28 @@
 		"configFile": "設定檔",
 		"categoryPrivacyOnly": "隱私"
 	},
+	"update": {
+		"title": "桌面版",
+		"check": "檢查更新",
+		"checking": "正在檢查…",
+		"current": "已是最新版本。",
+		"installVersion": "更新至 {{version}} 並重新啟動",
+		"download": "下載 {{version}}",
+		"downloading": "正在下載… {{percent}}%",
+		"installing": "正在安裝更新…",
+		"restarting": "正在重新啟動 Monoize…",
+		"retry": "重新檢查",
+		"errors": {
+			"network": "無法連線至更新伺服器，請檢查網路與代理設定。",
+			"verification": "更新未通過驗證，沒有安裝。",
+			"unavailable": "此版本暫不支援這台電腦。",
+			"config": "請先檢查 Lite 的設定。",
+			"io": "無法儲存更新，請檢查磁碟空間與權限。",
+			"permission": "未授權安裝。",
+			"install": "安裝程式未能完成更新。",
+			"restart": "已安裝更新，請結束後重新開啟 Monoize。"
+		}
+	},
 	"service": {
 		"running": "執行中",
 		"notRunning": "未執行",

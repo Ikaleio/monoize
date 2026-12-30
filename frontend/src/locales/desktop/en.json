@@ -21,6 +21,28 @@
 		"configFile": "Config file",
 		"categoryPrivacyOnly": "Privacy"
 	},
+	"update": {
+		"title": "Desktop app",
+		"check": "Check for updates",
+		"checking": "Checking…",
+		"current": "Monoize is up to date.",
+		"installVersion": "Update to {{version}} and restart",
+		"download": "Download {{version}}",
+		"downloading": "Downloading… {{percent}}%",
+		"installing": "Installing update…",
+		"restarting": "Restarting Monoize…",
+		"retry": "Check again",
+		"errors": {
+			"network": "Could not reach the update server. Check your connection and proxy.",
+			"verification": "The update could not be verified. Nothing was installed.",
+			"unavailable": "This update is no longer available for this computer.",
+			"config": "Check the Lite configuration before updating.",
+			"io": "Could not save the update. Check disk space and permissions.",
+			"permission": "Installation was not authorized.",
+			"install": "The installer could not complete the update.",
+			"restart": "Update installed. Quit and reopen Monoize."
+		}
+	},
 	"service": {
 		"running": "Running",
 		"notRunning": "Not running",
