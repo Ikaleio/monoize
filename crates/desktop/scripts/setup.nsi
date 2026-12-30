@@ -31,7 +31,7 @@ UninstPage instfiles
 !macro lifecycle action
   InitPluginsDir
   File /oname=$PLUGINSDIR\lifecycle.ps1 "lifecycle.ps1"
-  nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "$PLUGINSDIR\lifecycle.ps1" ${action} "$INSTDIR"'
+  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "$PLUGINSDIR\lifecycle.ps1" ${action} "$INSTDIR" "$9"'
   Pop $0
   Pop $1
   DetailPrint "$1"
@@ -53,15 +53,19 @@ Section
     ${EndIf}
   ${EndIf}
   SetRegView 64
-  !insertmacro lifecycle Stop
   SetOutPath "$INSTDIR"
+  GetTempFileName $9 "$INSTDIR"
+  Delete "$9"
+  SetOutPath "$9"
   File "..\target\release\monoize-desktop.exe"
   File "..\..\..\target\release\monoize-lite.exe"
+  WriteUninstaller "$9\Uninstall.exe"
   SetOutPath "$INSTDIR\Licenses"
   File "..\..\..\LICENSE"
   File "..\..\..\frontend\src\features\fonts\*-OFL.txt"
   SetOutPath "$INSTDIR"
-  WriteUninstaller "$INSTDIR\Uninstall.exe"
+  !insertmacro lifecycle Install
+  RMDir /r "$9"
   CreateShortcut "$SMPROGRAMS\Monoize.lnk" "$INSTDIR\monoize-desktop.exe"
   WriteRegStr HKCU "${UNINSTALL}" DisplayName "Monoize"
   WriteRegStr HKCU "${UNINSTALL}" DisplayVersion "${VERSION}"
@@ -72,7 +76,6 @@ Section
   WriteRegStr HKCU "${UNINSTALL}" QuietUninstallString '"$INSTDIR\Uninstall.exe" /S'
   WriteRegDWORD HKCU "${UNINSTALL}" NoModify 1
   WriteRegDWORD HKCU "${UNINSTALL}" NoRepair 1
-  !insertmacro lifecycle Start
 SectionEnd
 
 Section "Uninstall"

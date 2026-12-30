@@ -241,9 +241,11 @@ jobs:
           $lite = "$dir\monoize-lite.exe"
           $entry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Monoize'
           $shortcut = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Monoize.lnk"
-          function Install {
-            $p = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
-            if ($p.ExitCode) { throw "Setup failed: $($p.ExitCode)" }
+          function Install([switch]$ExpectFailure) {
+            $setupProcess = Start-Process -FilePath $setup -ArgumentList '/S' -PassThru
+            if (!$setupProcess.WaitForExit(90000)) { throw 'Setup timed out' }
+            if ($setupProcess.ExitCode) { Get-Content "$env:TEMP\monoize-setup.log" -ErrorAction Continue }
+            if ($ExpectFailure.IsPresent -ne ($setupProcess.ExitCode -ne 0)) { throw "Unexpected setup exit: $($setupProcess.ExitCode)" }
             $version = (Get-ItemProperty $entry).DisplayVersion
             foreach ($path in $app, $lite) {
               if ((Get-Item $path).VersionInfo.ProductVersion -ne $version) { throw "Incorrect version: $path" }
@@ -282,8 +284,15 @@ jobs:
           $image.Save("$PWD\screenshots\windows.png", [Drawing.Imaging.ImageFormat]::Png)
           Get-Content page.log
           if (!(Select-String 'Monoize page: 200 /api/dashboard/' page.log)) { throw 'No dashboard response' }
+          $lock = [IO.File]::OpenRead("$dir\Uninstall.exe")
+          try { Install -ExpectFailure } finally { $lock.Dispose() }
+          bun exercise.ts $lite rollback
+          if ($LASTEXITCODE) { throw 'Rollback failed' }
+          if (!$p.HasExited) { throw 'Setup left the old app running' }
+          $reopened = Get-Process monoize-desktop
           Install
-          if (!$p.HasExited) { throw 'Setup left the app running' }
+          if (!$reopened.HasExited) { throw 'Update did not replace the app' }
+          Get-Process monoize-desktop
           bun exercise.ts $lite update
           if ($LASTEXITCODE) { throw 'Updated Lite failed' }
           $p = Start-Process "$dir\Uninstall.exe" -ArgumentList '/S' -PassThru -Wait
@@ -359,7 +368,7 @@ jobs:
           CMD ["/sbin/init"]
           DOCKER
             docker run -d --name session --privileged --cgroupns=private --tmpfs /run --tmpfs /tmp --shm-size=1g monoize-session
-            trap 'docker logs session; docker rm -f session' EXIT
+            trap 'docker logs session; docker cp session:/home/tester/screenshot.png "screenshots/$distro.png" || true; docker rm -f session' EXIT
             docker exec -i session bash -se <<'LINUX'
           timeout 60 systemctl is-system-running --wait || test "$(systemctl is-system-running)" = degraded
           uid=$(id -u tester)
@@ -381,8 +390,8 @@ jobs:
             for i in {1..90}; do grep -q "Monoize page: 200 /api/dashboard/" page.log && break; sleep .5; done
             sleep 2
             cat page.log
-            xdotool search --onlyvisible --name "^Monoize$"
             import -window root screenshot.png
+            xdotool search --onlyvisible --name "^Monoize$"
             grep -q "Monoize page: 200 /api/dashboard/" page.log
           '
           if command -v apt-get; then apt-get install --reinstall -y ./*.deb; else dnf reinstall -y ./*.rpm; fi
