@@ -151,7 +151,8 @@ jobs:
         run: |
           export HOME="$RUNNER_TEMP/lite-home"
           mkdir -p "$HOME"
-          for dir in "$PWD/_npx/hash" "$PWD/.bunx-1001/monoize-lite" "$RUNNER_TEMP"; do
+          export TMPDIR=$(mktemp -d)
+          for dir in "$PWD/_npx/hash" "$PWD/.bunx-1001/monoize-lite" "$TMPDIR"; do
             mkdir -p "$dir"
             cp target/npm-client-verification/npm/node_modules/monoize-lite-linux-x64/bin/monoize-lite "$dir/"
             if "$dir/monoize-lite" install -c "$HOME/install.toml" 2>refusal; then exit 1; fi

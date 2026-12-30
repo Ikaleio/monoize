@@ -258,7 +258,7 @@ fn temporary_executable(exe: &Path) -> bool {
     }
     let temp = std::env::temp_dir();
     let canonical = exe.canonicalize().unwrap_or_else(|_| exe.to_owned());
-    if canonical.starts_with(temp.canonicalize().unwrap_or(temp)) {
+    if temp.is_absolute() && canonical.starts_with(temp.canonicalize().unwrap_or(temp)) {
         return true;
     }
     #[cfg(unix)]
@@ -274,7 +274,7 @@ pub(super) fn install(config: &Path, standalone: bool) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     if temporary_executable(&exe) {
         return Err(
-            "Cannot install a service from an npx, bunx or temporary directory; run npm install -g monoize-lite or move the binary to a permanent location, then run monoize-lite install."
+            "Cannot install a service from an npx, bunx or temporary directory; run npm install -g monoize-lite followed by monoize-lite install, or move this executable to a permanent location and retry."
                 .into(),
         );
     }

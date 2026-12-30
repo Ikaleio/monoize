@@ -253,6 +253,23 @@ async function main(): Promise<void> {
     for (const [name, command] of Object.entries(clients)) {
       await verifyClient(name, command, products, rootTarballs, workingDirectory, registry, expectedPlatformVersion);
     }
+    const prefix = path.join(workingDirectory, "global");
+    const environment = {
+      ...process.env,
+      npm_config_registry: registry.url,
+      npm_config_cache: path.join(workingDirectory, "npm-cache"),
+    };
+    await run(
+      [...clients.npm, "--global", "--prefix", prefix, ...rootTarballs],
+      workingDirectory,
+      environment,
+    );
+    for (const product of products) {
+      const bin = process.platform === "win32"
+        ? path.join(prefix, `${product}.cmd`)
+        : path.join(prefix, "bin", product);
+      await run([bin, "--version"], workingDirectory, environment);
+    }
   } finally {
     registry.stop();
   }
