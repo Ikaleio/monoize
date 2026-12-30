@@ -16,6 +16,8 @@ pub struct Service {
     pub serving: Option<String>,
     /// Changes to worker thread counts need a restart. Listen addresses change live.
     pub restart_required: bool,
+    #[serde(default)]
+    pub draining: bool,
     pub active_profile: Option<String>,
     /// Exact model names a client can ask for now.
     pub models: Vec<String>,

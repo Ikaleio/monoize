@@ -3,6 +3,17 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() {
     let mut args = std::env::args().skip(1).peekable();
+    #[cfg(windows)]
+    if args.peek().is_some_and(|arg| arg == "drain") {
+        match monoize_lite::drain() {
+            Ok(true) => return,
+            Ok(false) => std::process::exit(2),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+    }
     if args.peek().is_some_and(|arg| arg == "update") {
         if let Err(message) = monoize_lite::update(&args.skip(1).collect::<Vec<_>>()) {
             eprintln!("{message}");

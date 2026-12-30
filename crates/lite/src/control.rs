@@ -131,13 +131,16 @@ pub(super) async fn serve(listener: Listener, mut control: Control) {
             // Restart replies close this HTTP connection. Wait for Hyper to flush
             // the response (or for the peer to go away) before draining the gateway.
             let restart = AtomicBool::new(false);
+            let resume = AtomicBool::new(false);
             let service =
                 hyper::service::service_fn(|request: hyper::Request<hyper::body::Incoming>| {
                     let restart = &restart;
+                    let resume = &resume;
                     let router = router.clone();
                     async move {
                         let response = router.oneshot(request.map(Body::new)).await?;
-                        if response.extensions().get::<Restart>().is_some() {
+                        if let Some(action) = response.extensions().get::<Restart>() {
+                            resume.store(action.resume, Ordering::Relaxed);
                             restart.store(true, Ordering::Relaxed);
                         }
                         Ok::<_, std::convert::Infallible>(response)
@@ -149,7 +152,11 @@ pub(super) async fn serve(listener: Listener, mut control: Control) {
                 .serve_connection(TokioIo::new(stream), service)
                 .await;
             if restart.into_inner() {
-                let _ = calls.send(Call::Restart).await;
+                let _ = calls
+                    .send(Call::Restart {
+                        resume: resume.into_inner(),
+                    })
+                    .await;
             }
             if let Err(error) = result {
                 tracing::debug!(%error,"control connection closed");
@@ -159,4 +166,6 @@ pub(super) async fn serve(listener: Listener, mut control: Control) {
 }
 
 #[derive(Clone)]
-pub(super) struct Restart;
+pub(super) struct Restart {
+    pub resume: bool,
+}

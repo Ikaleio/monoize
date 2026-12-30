@@ -21,7 +21,7 @@ type ClientChange = Box<dyn FnOnce(&View) -> Result<Value, Error> + Send>;
 pub(super) enum Call {
     Edit(Change, oneshot::Sender<Result<Arc<View>, Error>>),
     Client(ClientChange, oneshot::Sender<Result<Value, Error>>),
-    Restart,
+    Restart { resume: bool },
 }
 
 #[derive(Clone)]
@@ -178,11 +178,19 @@ impl Manager<'_> {
                         let result=if restarting {Err(edit::invalid("Lite is restarting."))}else{self.save(change).await};
                         let _=reply.send(result);
                     }
-                    Some(Call::Restart)=>{
+                    Some(Call::Restart { resume })=>{
                         if restarting {continue;}
                         restarting=true;
                         self.listeners.retire();
-                        self.updates.send_modify(|view|{let view=Arc::make_mut(view);view.service.serving=None;view.service.restart_required=true;view.access=None;view.gateway=None;});
+                        self.updates.send_modify(|view| {
+                            let view=Arc::make_mut(view);
+                            view.service.serving=None;
+                            view.service.draining=true;
+                            view.service.restart_required=resume;
+                            view.access=None;
+                            view.gateway=None;
+                        });
+                        if !resume {restarting=false;break;}
                         if self.listeners.draining.is_empty(){break;}
                     }
                     None=>break,

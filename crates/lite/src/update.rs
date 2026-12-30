@@ -1,4 +1,5 @@
 //! The desktop asks its bundled Lite for a signed check or an explicitly requested file.
+mod guard;
 mod replace;
 
 use crate::{config, install, secrets::Secrets};
@@ -209,6 +210,11 @@ fn run_desktop(args: &[String], exe: &Path, settings: Options) -> Result<(), Err
 /// Handle the standalone binary's update command. Desktop errors are single code words.
 pub fn update(args: &[String]) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|_| "io")?;
+    if let [flag] = args
+        && flag == "--guard"
+    {
+        return guard::watch(&exe);
+    }
     let config = std::env::var_os("MONOIZE_LITE_CONFIG")
         .filter(|path| !path.is_empty())
         .map(std::path::PathBuf::from)
@@ -225,6 +231,7 @@ pub fn update(args: &[String]) -> Result<(), String> {
         println!("This copy is managed externally. {command}");
         return Ok(());
     }
+    let guard = guard::Guard::start(&exe)?;
     let rt = runtime().map_err(|e| e.code())?;
     let http = client(settings).map_err(|e| e.code())?;
     let manifest = rt.block_on(check(&http, false)).map_err(|e| e.code())?;
@@ -236,7 +243,9 @@ pub fn update(args: &[String]) -> Result<(), String> {
         println!("Monoize Lite {CURRENT} is up to date.");
         return Ok(());
     };
-    replace::install(&exe, &rt, &http, &update)?;
+    let result = replace::install(&exe, &rt, &http, &update, &guard.work);
+    guard.complete(result.is_ok())?;
+    result?;
     println!("Updated Monoize Lite to {}.", update.version);
     Ok(())
 }

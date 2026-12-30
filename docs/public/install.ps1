@@ -19,6 +19,14 @@
     $Product = $Product.ToLowerInvariant()
     $Exe = "$Product.exe"
     $Dest = Join-Path $Dir $Exe
+    $Previous = "$Dest.monoize-previous"
+    if ([IO.File]::Exists($Previous)) {
+        if ([IO.File]::Exists($Dest)) {
+            Remove-Item -Force -LiteralPath $Previous -ErrorAction SilentlyContinue
+        } else {
+            [IO.File]::Move($Previous, $Dest)
+        }
+    }
     function Get-ProgramVersion([string]$Path) {
         $Result = & $Path --version
         if ($LASTEXITCODE -ne 0) { throw "Cannot identify $Path." }
@@ -51,15 +59,23 @@
             [IO.Compression.ZipFileExtensions]::ExtractToFile($Entry, $Staged)
         } finally { $Archive.Dispose() }
         if ((Get-ProgramVersion $Staged) -ne [Version]$Version) { throw 'The new executable reported the wrong version.' }
-        if ($Replace) {
-            [IO.File]::Replace($Staged, $Dest, (Join-Path $Work 'previous.exe'))
-        } else {
+        if ($Replace) { [IO.File]::Move($Dest, $Previous) }
+        try {
             [IO.File]::Move($Staged, $Dest)
+        } catch {
+            if ($Replace) { [IO.File]::Move($Previous, $Dest) }
+            throw
+        }
+        if ($Replace) {
+            # A running service still maps the previous image. Retry cleanup next time.
+            Remove-Item -Force -LiteralPath $Previous -ErrorAction SilentlyContinue
         }
     } finally {
         Remove-Item -LiteralPath $Work -Force -Recurse -ErrorAction SilentlyContinue
     }
     Write-Output "Installed $Product $Version at $Dest."
     if (($env:PATH -split ';') -notcontains $Dir) { Write-Output "Add this directory to PATH: $Dir" }
-    if ($Product -eq 'monoize-lite') { Write-Output 'If this copy starts at login, run monoize-lite install again to restart it with the new version.' }
+    if ($Product -eq 'monoize-lite' -and $Replace) {
+        Write-Output ("If this copy starts at login, activate it with: & '" + $Dest.Replace("'", "''") + "' install")
+    }
 } @args

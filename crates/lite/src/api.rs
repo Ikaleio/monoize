@@ -61,7 +61,10 @@ struct PreviewRevision {
 }
 
 pub(super) fn routes() -> Router<Control> {
-    Router::new()
+    let routes = Router::new();
+    #[cfg(windows)]
+    let routes = routes.route("/service/drain", post(|| async { transition(false) }));
+    routes
         .merge(providers::routes())
         .merge(keys::routes())
         .merge(super::history::routes())
@@ -211,9 +214,13 @@ async fn select(
 }
 
 async fn restart() -> impl IntoResponse {
+    transition(true)
+}
+
+fn transition(resume: bool) -> impl IntoResponse {
     (
         StatusCode::ACCEPTED,
-        Extension(Restart),
+        Extension(Restart { resume }),
         [(header::CONNECTION, "close")],
         Json(json!({})),
     )

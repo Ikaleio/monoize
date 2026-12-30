@@ -8,6 +8,7 @@ mod edit;
 mod files;
 mod history;
 mod install;
+mod lifecycle;
 mod listener;
 mod logging;
 mod models;
@@ -23,6 +24,8 @@ mod update;
 pub use auth::CompiledLiteInbound;
 pub use cli::{HELP, LiteCommand, LiteRunArgs, LogFormat, init_config, parse_args};
 pub use config::{CompiledLiteSnapshot, load_config};
+#[cfg(windows)]
+pub use install::drain;
 pub use logging::{FlushGuard, init_logging};
 pub use models::ModelListUpstream;
 pub use profiles::{LiteProfileSummary, list_profiles, switch_active_profile};

@@ -156,6 +156,7 @@ impl Prepared {
                     listen: DEFAULT_LISTEN.into(),
                     serving: None,
                     restart_required: false,
+                    draining: false,
                     active_profile: None,
                     models: Vec::new(),
                 },

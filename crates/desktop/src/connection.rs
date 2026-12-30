@@ -29,6 +29,10 @@ pub async fn start(request: Request<Vec<u8>>) -> Result<Exchange> {
     // the page's HTTP requests nor its stream bridge may read them.
     let path = request.uri().path();
     ensure!(
+        path.trim_end_matches('/') != "/api/dashboard/service/drain",
+        "Native-only endpoint"
+    );
+    ensure!(
         !path.starts_with("/api/dashboard/clients/")
             || !path.trim_end_matches('/').ends_with("/launch"),
         "Native-only endpoint"

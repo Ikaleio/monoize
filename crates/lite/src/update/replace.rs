@@ -76,10 +76,14 @@ pub(super) fn managed(exe: &Path) -> Option<String> {
     None
 }
 
-fn version(exe: &Path, expected: &str) -> Result<(), String> {
-    let output = Command::new(exe)
-        .arg("--version")
-        .output()
+fn version(exe: &Path, expected: &str, runtime: &tokio::runtime::Runtime) -> Result<(), String> {
+    let output = runtime
+        .block_on(async {
+            let mut command = tokio::process::Command::new(exe);
+            command.arg("--version").kill_on_drop(true);
+            tokio::time::timeout(std::time::Duration::from_secs(10), command.output()).await
+        })
+        .map_err(|_| "The executable did not answer within ten seconds.")?
         .map_err(|e| e.to_string())?;
     if output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == expected {
         return Ok(());
@@ -88,22 +92,6 @@ fn version(exe: &Path, expected: &str) -> Result<(), String> {
         "{} did not report version {expected}.",
         exe.display()
     ))
-}
-
-fn activate(exe: &Path, expected: &str, config: Option<&Path>) -> Result<(), String> {
-    version(exe, expected)?;
-    if let Some(config) = config {
-        let result = Command::new(exe)
-            .arg("install")
-            .arg("-c")
-            .arg(config)
-            .status()
-            .map_err(|e| e.to_string())?;
-        if !result.success() {
-            return Err("The new login service did not answer.".into());
-        }
-    }
-    Ok(())
 }
 
 fn unpack(work: &Path, archive: &Path) -> Result<std::path::PathBuf, String> {
@@ -139,29 +127,14 @@ fn unpack(work: &Path, archive: &Path) -> Result<std::path::PathBuf, String> {
     Ok(staged)
 }
 
-fn exchange(exe: &Path, staged: &Path, backup: &Path) -> Result<(), String> {
-    #[cfg(unix)]
-    fs::hard_link(exe, backup).map_err(|e| format!("Cannot keep the previous executable: {e}"))?;
-    #[cfg(windows)]
-    fs::rename(exe, backup).map_err(|e| format!("Cannot keep the previous executable: {e}"))?;
-    if let Err(e) = fs::rename(staged, exe) {
-        return Err(format!("Cannot install the new executable: {e}"));
-    }
-    Ok(())
-}
-
 pub(super) fn install(
     exe: &Path,
     runtime: &tokio::runtime::Runtime,
     client: &reqwest::Client,
     update: &Update<'_>,
+    work: &Path,
 ) -> Result<(), String> {
-    let parent = exe.parent().ok_or("Cannot locate the installation.")?;
-    let work = tempfile::Builder::new()
-        .prefix(".monoize-update-")
-        .tempdir_in(parent)
-        .map_err(|e| format!("Cannot stage the update beside {}: {e}", exe.display()))?;
-    let archive = work.path().join(update.filename());
+    let archive = work.join(update.filename());
     runtime.block_on(async {
         let mut file = tokio::fs::File::create_new(&archive)
             .await
@@ -171,56 +144,27 @@ pub(super) fn install(
             .await
             .map_err(|e| format!("Download failed: {}.", e.code()))
     })?;
-    let staged = unpack(work.path(), &archive)?;
-    version(&staged, update.version)?;
-    let config = crate::install::service_config(exe)?;
-    let backup = work.path().join("previous");
-    let exchanged = exchange(exe, &staged, &backup);
+    let staged = unpack(work, &archive)?;
+    version(&staged, update.version, runtime)?;
+    // A concurrently queued updater may have started with an older image.
+    version(exe, super::CURRENT, runtime)?;
+    let previous = crate::install::current_service(exe)?;
+    let backup = work.join("previous");
+    // Replace in one rename on both platforms. A separate file, not a hard link to a
+    // mapped Windows image, can always be deleted by the guard after success.
+    #[cfg(unix)]
+    fs::hard_link(exe, &backup)
+        .map_err(|e| format!("Cannot preserve the previous executable: {e}"))?;
     #[cfg(windows)]
-    if let Err(error) = &exchanged
-        && backup.exists()
-        && let Err(rollback) = fs::rename(&backup, exe)
     {
-        let dir = work.keep();
-        return Err(format!(
-            "{error} Restore {} manually: {rollback}",
-            dir.join("previous").display()
-        ));
+        let copy = work.join("backup");
+        fs::copy(exe, &copy).map_err(|e| e.to_string())?;
+        fs::rename(copy, &backup).map_err(|e| e.to_string())?;
     }
-    exchanged?;
-    if let Err(error) = activate(exe, update.version, config.as_deref()) {
-        if let Err(e) = fs::rename(&backup, exe) {
-            let dir = work.keep();
-            return Err(format!(
-                "{error} Restore {} manually: {e}",
-                dir.join("previous").display()
-            ));
-        }
-        activate(exe, super::CURRENT, config.as_deref())?;
-        return Err(format!("{error} Restored Monoize Lite {}.", super::CURRENT));
+    fs::rename(staged, exe).map_err(|e| format!("Cannot replace {}: {e}", exe.display()))?;
+    version(exe, update.version, runtime)?;
+    if let Some(service) = previous {
+        crate::install::restart(&service, update.version)?;
     }
-    #[cfg(windows)]
-    remove_after_exit(work);
     Ok(())
-}
-
-// The old image is still mapped by this very process. Windows can rename it,
-// but the staging directory cannot be removed until we exit.
-#[cfg(windows)]
-fn remove_after_exit(work: tempfile::TempDir) {
-    use std::os::windows::process::CommandExt;
-    let dir = work.keep();
-    let cleanup = Command::new("powershell.exe")
-        .creation_flags(0x08000000)
-        .env("MONOIZE_STAGE", &dir)
-        .env("MONOIZE_UPDATER_PID", std::process::id().to_string())
-        .args(["-NoProfile", "-NonInteractive", "-Command",
-            "Wait-Process -Id $env:MONOIZE_UPDATER_PID -ErrorAction SilentlyContinue; Remove-Item -LiteralPath $env:MONOIZE_STAGE -Force -Recurse"])
-        .spawn();
-    if cleanup.is_err() {
-        eprintln!(
-            "Remove the previous version from {} after this process exits.",
-            dir.display()
-        );
-    }
 }

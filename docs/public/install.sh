@@ -79,8 +79,9 @@ monoize_install() (
     mv -f "$staged" "$dest"
     printf '%s\n' "Installed $product $version at $dest."
     case ":$PATH:" in *":$dir:"*) ;; *) printf '%s\n' "Add this directory to PATH: $dir" ;; esac
-    if [ "$product" = monoize-lite ]; then
-        printf '%s\n' 'If this copy starts at login, run monoize-lite install again to restart it with the new version.'
+    if [ "$product" = monoize-lite ] && [ -n "${old:-}" ]; then
+        quoted=$(printf '%s' "$dest" | sed "s/'/'\\\\''/g")
+        printf "If this copy starts at login, activate it with: '%s' install\n" "$quoted"
     fi
 )
 monoize_install "$@"

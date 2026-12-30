@@ -84,6 +84,40 @@ fn service(timeout: Duration) -> io::Result<Service> {
     call("GET", "/api/dashboard/service", timeout, None)
 }
 
+/// Ask the current scheduled task to finish live streams first. Older versions
+/// do not implement this request, so their first upgrade uses the normal task stop.
+#[cfg(windows)]
+pub fn drain() -> Result<bool, String> {
+    let end = Instant::now() + Duration::from_secs(31);
+    match call::<serde_json::Value>(
+        "POST",
+        "/api/dashboard/service/drain",
+        Duration::from_secs(2),
+        None,
+    ) {
+        Ok(_) => {}
+        Err(e) if offline(&e) || e.kind() == io::ErrorKind::InvalidInput => return Ok(false),
+        Err(e) => return Err(format!("Could not drain Lite: {e}")),
+    }
+    while Instant::now() < end {
+        if service(Duration::from_millis(500)).is_err_and(|e| offline(&e)) {
+            return Ok(true);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(false)
+}
+
+pub(super) fn restart(previous: &Service, expected: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    if let Err(error) = drain() {
+        eprintln!("{error}");
+    }
+    platform::restart()?;
+    wait_for(&previous.config_path, expected, previous.serving.is_some())?;
+    Ok(())
+}
+
 fn query(timeout: Duration) -> Result<Service, String> {
     service(timeout).map_err(|e| format!("Cannot contact Monoize Lite: {e}"))
 }
@@ -243,9 +277,9 @@ pub(super) fn current_path() -> Option<std::path::PathBuf> {
     query(Duration::from_secs(1)).ok().map(|v| v.config_path)
 }
 
-pub(super) fn service_config(exe: &Path) -> Result<Option<std::path::PathBuf>, String> {
+pub(super) fn current_service(exe: &Path) -> Result<Option<Service>, String> {
     match service(Duration::from_secs(3)) {
-        Ok(state) => Ok((state.executable.as_deref() == Some(exe)).then_some(state.config_path)),
+        Ok(state) => Ok((state.executable.as_deref() == Some(exe)).then_some(state)),
         Err(error) if offline(&error) => Ok(None),
         Err(error) => Err(format!("Cannot contact Monoize Lite: {error}")),
     }
@@ -289,34 +323,46 @@ pub(super) fn install(config: &Path, standalone: bool) -> Result<(), String> {
                 .into(),
         );
     }
+    let _lock = super::lifecycle::lock("install")?;
     if !config.try_exists().map_err(|e| e.to_string())? {
         let starter = format!(
             "# Add an upstream in Monoize Desktop or below.\nlisten = \"{DEFAULT_LISTEN}\"\n"
         );
         write_config(config, &starter, false)?;
     }
+    #[cfg(windows)]
+    drain()?;
     platform::install(&exe, config, standalone)?;
+    let state = wait_for(config, env!("CARGO_PKG_VERSION"), false)?;
+    println!(
+        "{}",
+        term::styled(
+            "✓ Lite starts at login",
+            term::EMERALD,
+            term::stdout_color()
+        )
+    );
+    show(&state)
+}
+
+fn wait_for(config: &Path, version: &str, serving: bool) -> Result<Service, String> {
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         let result = query(deadline.saturating_duration_since(Instant::now()));
         match result {
             Ok(state)
-                if state.config_path == config && state.version == env!("CARGO_PKG_VERSION") =>
+                if state.config_path == config
+                    && state.version == version
+                    && !state.draining
+                    && (!serving
+                        || (state.serving.is_some() && state.health == Health::Running)) =>
             {
-                println!(
-                    "{}",
-                    term::styled(
-                        "✓ Lite starts at login",
-                        term::EMERALD,
-                        term::stdout_color()
-                    )
-                );
-                return show(&state);
+                return Ok(state);
             }
             Ok(state) if Instant::now() >= deadline => {
                 return Err(format!(
                     "Timed out waiting for Lite {} with {}. Lite {} is still serving {}.",
-                    env!("CARGO_PKG_VERSION"),
+                    version,
                     config.display(),
                     state.version,
                     state.config_path.display()
@@ -329,7 +375,10 @@ pub(super) fn install(config: &Path, standalone: bool) -> Result<(), String> {
 }
 
 pub(super) fn uninstall() -> Result<(), String> {
+    let _lock = super::lifecycle::lock("uninstall")?;
     let restored = undo(None);
+    #[cfg(windows)]
+    drain()?;
     if let Err(error) = platform::uninstall() {
         return Err(match restored {
             Ok(()) => error,
@@ -367,7 +416,11 @@ pub(super) fn health_message(health: &Health) -> String {
 
 fn show(state: &Service) -> Result<(), String> {
     let ansi = term::stdout_color();
-    let message = health_message(&state.health);
+    let message = if state.draining {
+        "Finishing active requests".into()
+    } else {
+        health_message(&state.health)
+    };
     let color = if state.health == Health::Running {
         term::EMERALD
     } else {
@@ -378,6 +431,7 @@ fn show(state: &Service) -> Result<(), String> {
         term::styled("Monoize Lite", term::BRAND_CYAN, ansi),
         term::styled(message, color, ansi)
     );
+    println!("  Version {}", state.version);
     println!(
         "  {} {}",
         term::styled("Config", term::SLATE, ansi),
@@ -488,6 +542,17 @@ mod platform {
         Ok(())
     }
 
+    pub(super) fn restart() -> Result<(), String> {
+        let home = std::env::home_dir().ok_or("Set HOME to restart Lite.")?;
+        let domain = domain()?;
+        bootout(&domain)?;
+        command(
+            "/bin/launchctl",
+            &["bootstrap", &domain, &plist(&home).to_string_lossy()],
+        )?;
+        Ok(())
+    }
+
     pub(super) fn uninstall() -> Result<(), String> {
         bootout(&domain()?)?;
         remove(&plist(
@@ -554,6 +619,11 @@ WantedBy=default.target
         Ok(())
     }
 
+    pub(super) fn restart() -> Result<(), String> {
+        command("systemctl", &["--user", "restart", UNIT])?;
+        Ok(())
+    }
+
     pub(super) fn uninstall() -> Result<(), String> {
         let path = unit()?;
         if path.exists() {
@@ -606,9 +676,18 @@ mod platform {
 
     pub(super) fn install(exe: &Path, config: &Path, standalone: bool) -> Result<(), String> {
         let literal = |path: &Path| path.to_string_lossy().replace('\'', "''");
+        // Task Scheduler otherwise opens a persistent console for a login task. Escape
+        // literals once for the action's command and again for the registration script.
+        let args = format!(
+            r#"-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -Command "& '{}' {}service -c '{}'; exit $LASTEXITCODE""#,
+            literal(exe),
+            if standalone { "" } else { "lite " },
+            literal(config),
+        ).replace('\'', "''");
         task(&format!(
             r#"
-$action = New-ScheduledTaskAction -Execute '{}' -Argument '{}service -c "{}"'
+$shell = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+$action = New-ScheduledTaskAction -Execute $shell -Argument '{args}'
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $sid
 $principal = New-ScheduledTaskPrincipal -UserId $sid -LogonType Interactive -RunLevel Limited
 $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
@@ -616,11 +695,19 @@ $old = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
 if ($old -and $old.State -eq 'Running') {{ Stop-ScheduledTask -TaskName $name }}
 Register-ScheduledTask -TaskName $name -Action $action -Principal $principal -Trigger $trigger -Settings $settings -Force | Out-Null
 Start-ScheduledTask -TaskName $name
-"#,
-            literal(exe),
-            if standalone { "" } else { "lite " },
-            literal(config)
+"#
         ))
+    }
+
+    pub(super) fn restart() -> Result<(), String> {
+        task(
+            r#"
+if ((Get-ScheduledTask -TaskName $name).State -eq 'Running') {
+  Stop-ScheduledTask -TaskName $name
+}
+Start-ScheduledTask -TaskName $name
+"#,
+        )
     }
 
     pub(super) fn uninstall() -> Result<(), String> {
