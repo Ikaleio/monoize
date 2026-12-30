@@ -670,6 +670,9 @@ mod platform {
     use super::*;
 
     fn task(script: &str) -> Result<(), String> {
+        let shell =
+            std::path::PathBuf::from(std::env::var_os("SystemRoot").ok_or("Missing SystemRoot.")?)
+                .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
         let script = format!(
             r#"$ErrorActionPreference='Stop'; $sid='{}'; $name='Monoize Lite '+$sid
 function Stop-Lite {{
@@ -692,7 +695,7 @@ function Stop-Lite {{
             user_sid().map_err(|e| e.to_string())?
         );
         command(
-            "powershell.exe",
+            &shell.to_string_lossy(),
             &[
                 "-NoLogo",
                 "-NoProfile",

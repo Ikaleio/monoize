@@ -79,7 +79,7 @@ pub(super) fn watch(exe: &Path) -> Result<(), String> {
             .to_str()
             .is_some_and(|name| name.starts_with(".monoize-update-"))
             && entry.file_type().is_ok_and(|kind| kind.is_dir())
-            && !entry.path().join("previous").exists()
+            && !entry.path().join("manual-recovery").exists()
         {
             let _ = fs::remove_dir_all(entry.path());
         }
@@ -91,7 +91,9 @@ pub(super) fn watch(exe: &Path) -> Result<(), String> {
     let service = install::current_service(exe)?;
     let prior = work.path().join("previous");
     let report = serde_json::to_string(work.path()).map_err(|e| e.to_string())?;
-    writeln!(io::stdout(), "{report}").map_err(|e| e.to_string())?;
+    writeln!(io::stdout(), "{report}")
+        .and_then(|_| io::stdout().flush())
+        .map_err(|e| e.to_string())?;
     let mut ack = [0; 2];
     if io::stdin().read_exact(&mut ack).is_ok() && &ack == b"ok" {
         return Ok(());
@@ -100,7 +102,10 @@ pub(super) fn watch(exe: &Path) -> Result<(), String> {
         return Ok(());
     }
     if let Err(error) = fs::rename(&prior, exe) {
+        // A failed rollback is not disposable scratch space; keep the sole backup
+        // separate from stale staging directories swept by the next invocation.
         let dir = work.keep();
+        let _ = fs::write(dir.join("manual-recovery"), b"previous");
         return Err(format!(
             "Restore {} manually: {error}",
             dir.join("previous").display()
