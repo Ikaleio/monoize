@@ -5,8 +5,8 @@ use monoize_update::Manifest;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-const ATTEMPT: &str = "runtime/updates/last_attempt";
-const CACHED: &str = "runtime/updates/signed_manifest";
+const ATTEMPT: &str = "updates/last_attempt";
+const CACHED: &str = "updates/signed_manifest";
 const DAY: i64 = 86400;
 
 fn available(manifest: &Manifest) -> Option<String> {

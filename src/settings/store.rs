@@ -121,6 +121,7 @@ impl SettingsStore {
     pub async fn get_all(&self) -> Result<SystemSettings, String> {
         let rows = system_settings::Entity::find()
             .filter(system_settings::Column::Key.not_like("runtime/%"))
+            .filter(system_settings::Column::Key.not_like("updates/%"))
             .all(self.db.read())
             .await
             .map_err(|e| e.to_string())?;
