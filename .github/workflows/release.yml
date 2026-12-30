@@ -200,6 +200,47 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
+  sign-updates:
+    name: Sign stable update metadata
+    needs: [validate, publish]
+    if: >-
+      ${{ !cancelled() && github.event_name == 'release' && !github.event.release.prerelease
+          && startsWith(github.ref, 'refs/tags/v') && needs.publish.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Require a release from master
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ needs.validate.outputs.revision }}
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$(gh api "repos/$GITHUB_REPOSITORY/compare/$RELEASE_SHA...master" --jq .behind_by)" = 0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.validate.outputs.revision }}
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+      - name: Verify files and sign latest.json
+        env:
+          MONOIZE_UPDATE_KEY: ${{ secrets.MONOIZE_UPDATE_KEY }}
+          RELEASE_DATE: ${{ github.event.release.published_at }}
+        run: >-
+          python3 scripts/package_release.py manifest --tag "$RELEASE_TAG"
+          --date "$RELEASE_DATE" --directory dist --output-dir updates
+      - name: Upload the signature and publish the manifest last
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "$RELEASE_TAG" updates/latest.json.sig --clobber
+          gh release upload "$RELEASE_TAG" updates/latest.json --clobber
+
   package-npm:
     name: Verify ${{ matrix.product }} npm packages
     strategy:

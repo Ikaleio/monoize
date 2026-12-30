@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/core", "crates/control", "crates/lite"]
+members = ["crates/core", "crates/control", "crates/lite", "crates/update"]
 # The desktop UI stack has its own lockfile, so it never changes the versions the server ships.
 exclude = ["crates/desktop", "vendor"]
 resolver = "3"
@@ -56,6 +56,7 @@ unexpected_cfgs = { level = "allow", check-cfg = ['cfg(embed_frontend)'] }
 
 [dependencies]
 monoize-lite = { path = "crates/lite" }
+monoize-update = { path = "crates/update" }
 monoize-core = { path = "crates/core" }
 argon2 = { version = "0.5", features = ["std"] }
 async-trait.workspace = true

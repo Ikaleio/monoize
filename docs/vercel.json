@@ -1,7 +1,22 @@
 {
 	"$schema": "https://openapi.vercel.sh/vercel.json",
-	"ignoreCommand": "git diff HEAD^ HEAD --quiet -- .",
+	"ignoreCommand": "git diff --quiet \"${VERCEL_GIT_PREVIOUS_SHA:-HEAD^}\" HEAD -- .",
 	"redirects": [
+		{
+			"source": "/releases/latest.json",
+			"destination": "https://github.com/Ikaleio/monoize/releases/latest/download/latest.json",
+			"permanent": false
+		},
+		{
+			"source": "/releases/latest.json.sig",
+			"destination": "https://github.com/Ikaleio/monoize/releases/latest/download/latest.json.sig",
+			"permanent": false
+		},
+		{
+			"source": "/releases/:tag/:file",
+			"destination": "https://github.com/Ikaleio/monoize/releases/download/:tag/:file",
+			"permanent": false
+		},
 		{
 			"source": "/",
 			"destination": "/en",

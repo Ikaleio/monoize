@@ -3021,6 +3021,7 @@ dependencies = [
  "mime_guess",
  "monoize-core",
  "monoize-lite",
+ "monoize-update",
  "percent-encoding",
  "rand_core 0.6.4",
  "regex",
@@ -3133,6 +3134,7 @@ dependencies = [
  "mimalloc",
  "monoize-control",
  "monoize-core",
+ "monoize-update",
  "percent-encoding",
  "regex",
  "reqwest",
@@ -3152,6 +3154,21 @@ dependencies = [
  "widestring",
  "yaml-edit",
  "yansi",
+]
+
+[[package]]
+name = "monoize-update"
+version = "2.0.3"
+dependencies = [
+ "base64 0.22.1",
+ "hex",
+ "reqwest",
+ "ring",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
 ]
 
 [[package]]

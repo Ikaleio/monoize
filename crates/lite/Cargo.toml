@@ -10,6 +10,7 @@ unsafe_code = "forbid"
 
 [dependencies]
 monoize-control = { path = "../control" }
+monoize-update = { path = "../update" }
 monoize-core = { path = "../core" }
 async-trait.workspace = true
 axum.workspace = true

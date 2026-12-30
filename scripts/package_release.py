@@ -4,11 +4,15 @@
 from __future__ import annotations
 
 import argparse
+import base64
 from dataclasses import dataclass
 import gzip
 import hashlib
+import json
 import os
 from pathlib import Path
+import re
+import subprocess
 import sys
 import tarfile
 import tomllib
@@ -88,14 +92,17 @@ def validate_tag(root: Path, tag: str) -> str:
     return version
 
 
-def allowed_asset_names(tag: str) -> set[str]:
-    """Return the archives and installers allowed for one release, without sidecars."""
+def release_assets(tag: str) -> dict[str, dict[str, str]]:
+    """Map each supported product and target to its exact release filename."""
 
-    return {
-        product.archive_name(tag, target)
+    assets = {
+        product.name: {target: product.archive_name(tag, target) for target in product.targets}
         for product in PRODUCTS.values()
-        for target in product.targets
-    } | {f"monoize-desktop-{tag}-{installer}" for installer in DESKTOP_INSTALLERS}
+    }
+    assets["monoize-desktop"] = {
+        installer: f"monoize-desktop-{tag}-{installer}" for installer in DESKTOP_INSTALLERS
+    }
+    return assets
 
 
 def sha256_file(path: Path) -> str:
@@ -197,7 +204,7 @@ def verify_release_directory(root: Path, tag: str, directory: Path) -> tuple[Pat
         raise ReleasePackagingError("release asset directory contains a non-file entry")
 
     actual = {entry.name for entry in entries}
-    allowed = allowed_asset_names(tag)
+    allowed = {name for targets in release_assets(tag).values() for name in targets.values()}
     additional = sorted(actual - allowed - {f"{name}.sha256" for name in allowed})
     if additional:
         raise ReleasePackagingError(
@@ -224,6 +231,56 @@ def verify_release_directory(root: Path, tag: str, directory: Path) -> tuple[Pat
     return entries
 
 
+def sign_manifest(root: Path, tag: str, directory: Path, output: Path, date: str) -> tuple[Path, Path]:
+    """Sign only complete, verified asset pairs belonging to a stable release."""
+
+    if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
+        raise ReleasePackagingError("updates require a stable release tag")
+    verify_release_directory(root, tag, directory)
+    products = {}
+    for product, targets in release_assets(tag).items():
+        present = {}
+        for target, name in targets.items():
+            path = directory / name
+            if path.is_file():
+                present[target] = {
+                    "filename": name,
+                    "size": path.stat().st_size,
+                    "sha256": (directory / f"{name}.sha256").read_text()[:64],
+                }
+        if present:
+            products[product] = present
+    manifest = {
+        "version": tag[1:],
+        "tag": tag,
+        "date": date,
+        "notes_url": f"https://github.com/Ikaleio/monoize/releases/tag/{tag}",
+        "products": products,
+    }
+    output.mkdir(parents=True, exist_ok=True)
+    body = output / "latest.json"
+    signature = output / "latest.json.sig"
+    body.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
+    key = os.environ.pop("MONOIZE_UPDATE_KEY", "").encode()
+    if not key:
+        raise ReleasePackagingError("missing update signing key")
+    public = (root / "crates/update/public-key.b64").read_text().strip()
+    try:
+        der = subprocess.run(
+            ["openssl", "pkey", "-pubout", "-outform", "DER"], input=key,
+            check=True, capture_output=True,
+        ).stdout
+        if der != bytes.fromhex("302a300506032b6570032100") + base64.b64decode(public, validate=True):
+            raise ReleasePackagingError("signing key does not match the embedded Ed25519 public key")
+        subprocess.run(
+            ["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", "/dev/stdin",
+             "-in", body, "-out", signature], input=key, check=True, capture_output=True,
+        )
+    except subprocess.CalledProcessError as error:
+        raise ReleasePackagingError("cannot sign the update manifest") from error
+    return body, signature
+
+
 def _path(value: str) -> Path:
     return Path(value).resolve()
 
@@ -243,6 +300,12 @@ def build_parser() -> argparse.ArgumentParser:
     verify.add_argument("--tag", required=True)
     verify.add_argument("--directory", type=_path, required=True)
 
+    manifest = subparsers.add_parser("manifest", help="sign the verified stable update manifest")
+    manifest.add_argument("--tag", required=True)
+    manifest.add_argument("--directory", type=_path, required=True)
+    manifest.add_argument("--output-dir", type=_path, required=True)
+    manifest.add_argument("--date", required=True)
+
     validate = subparsers.add_parser("validate", help="validate the tag against Cargo.toml")
     validate.add_argument("--tag", required=True)
     return parser
@@ -257,6 +320,8 @@ def main(argv: list[str] | None = None) -> int:
             )
         elif args.command == "verify":
             assets = verify_release_directory(args.root, args.tag, args.directory)
+        elif args.command == "manifest":
+            assets = sign_manifest(args.root, args.tag, args.directory, args.output_dir, args.date)
         else:
             print(validate_tag(args.root, args.tag))
             return 0
