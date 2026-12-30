@@ -37,6 +37,7 @@ jobs:
         with:
           bun-version: 1.5.0
       - if: runner.os == 'Linux'
+        timeout-minutes: 5
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev xvfb openbox xdotool imagemagick pkexec
@@ -46,9 +47,12 @@ jobs:
           echo "DISPLAY=:90" >> "$GITHUB_ENV"
       - working-directory: frontend
         shell: bash
+        timeout-minutes: 4
         run: bun install --frozen-lockfile && bun run build:desktop
       - shell: bash
+        timeout-minutes: 4
         run: |
+          if [[ $RUNNER_OS == macOS ]]; then echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"; fi
           rustup toolchain install stable --profile minimal --component clippy --no-self-update
           rustup default stable
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
@@ -60,6 +64,7 @@ jobs:
           cache-on-failure: true
       - name: Build prior version with a private test trust root
         shell: bash
+        timeout-minutes: 22
         run: |
           openssl genpkey -algorithm ED25519 -out key.pem
           openssl pkey -in key.pem -pubout -outform DER | tail -c 32 | base64 > crates/update/public-key.b64
@@ -136,6 +141,7 @@ jobs:
           path: installers
       - name: Stage the installed prior app
         shell: bash
+        timeout-minutes: 4
         run: |
           mkdir shots
           if [[ $RUNNER_OS == Windows ]]; then
@@ -162,6 +168,7 @@ jobs:
           fi
       - name: Verify rejection, interrupted transfer and successful live upgrade
         shell: bash
+        timeout-minutes: 6
         run: |
           if [[ $RUNNER_OS == Linux ]]; then
             Xvfb :90 -screen 0 1440x1000x24 -nolisten tcp &
@@ -204,7 +211,7 @@ jobs:
                   self.send_response(200); self.send_header('Content-Length',str(asset['size'])); self.end_headers()
                   with file.open('rb') as source:
                       while chunk:=source.read(256*1024):
-                          if n==1 and source.tell()==len(chunk): chunk=b'!'+chunk[1:]
+                          if n==1 and source.tell()==len(chunk): chunk=bytes([chunk[0]^1])+chunk[1:]
                           self.wfile.write(chunk); time.sleep(.04)
                           if n==2 and source.tell()>1024*1024:
                               self.connection.shutdown(socket.SHUT_RDWR); self.connection.close(); return
@@ -230,6 +237,7 @@ jobs:
                   text=proof.read_text()
                   if 'click Update' in text and not clicked:
                       clicked=True; shot('offer')
+                  if len(tries)==3 and not Path('shots/progress.png').exists(): shot('progress')
                   if len(tries)==3 and '"status":"installing"' in text:
                       try:
                           if sp.check_output([lite,'--version']).strip()==b'2.0.3':
@@ -245,6 +253,15 @@ jobs:
                   sp.check_call(['powershell','-NoProfile','-Command',"if (!(Get-Process monoize-desktop -ErrorAction SilentlyContinue)) {throw 'No restarted shell'}"])
               else:
                   assert process.poll() is None
+                  import http.client
+                  client=http.client.HTTPConnection('localhost',timeout=5)
+                  client.sock=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+                  client.sock.settimeout(5)
+                  client.sock.connect(str(home/'.config/monoize/run/lite.sock'))
+                  client.request('GET','/api/dashboard/service')
+                  current=json.load(client.getresponse())
+                  print('Service version',current['version'])
+                  assert current['version']=='2.0.3'
               sp.check_call([lite,'status'])
               print('New desktop active, gateway',sp.check_output([lite,'--version']))
           finally:
