@@ -155,10 +155,11 @@ Monoize keeps the balance on hold and checks the refund again after about a minu
 
 If nothing has changed after a day, look the payment up on the platform by its order. The server log also has `refund still pending` with the specific reason.
 
-- The platform has refunded it: the money and the balance are both right, and only the status is out of date.
+- The platform has refunded the whole order: the money and the balance are both right, and only the status is out of date.
+- Only part was refunded, or the trade can no longer be refunded: in **Users**, add the balance for the part you kept.
 - The platform confirms no money was returned: Monoize stops submitting after 23 hours. Confirm the original trade is still refundable before refunding it on the platform. Don't deduct the wallet balance again.
 
-In both cases the order stays on **Refund pending**. You can't change that in the dashboard, and it keeps the channel from being deleted. Disable the channel instead.
+In all these cases the order stays on **Refund pending**. You can't change that in the dashboard, and it keeps the channel from being deleted. Disable the channel instead.
 
 ## Disable or delete a channel
 

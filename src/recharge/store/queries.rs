@@ -134,11 +134,9 @@ impl UserStore {
                     let next = match result {
                         Err(QueryError::Request(error)) => {
                             tracing::warn!(order_id = order.id, error, "payment query failed");
-                            // Leave the orders due so correcting the key resumes them on the next tick.
-                            if pause {
-                                continue;
-                            }
-                            Some(now + RETRY)
+                            // Due again at once, so that a corrected key resumes them. Behind the
+                            // other due orders, so that two bad ones cannot block the channel.
+                            Some(if pause { now } else { now + RETRY })
                         }
                         other => self.apply_query_result(order, other, now).await?,
                     };
