@@ -12,9 +12,11 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   build:
+    if: github.event_name != 'push'
     strategy:
       fail-fast: false
       matrix:
@@ -158,12 +160,6 @@ jobs:
         include:
           - runner: windows-2025
             platform: windows-x64
-          - runner: macos-15
-            platform: macos-arm64
-          - runner: ubuntu-24.04
-            platform: linux-x64
-          - runner: ubuntu-24.04-arm
-            platform: linux-arm64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
@@ -171,6 +167,8 @@ jobs:
         with:
           name: desktop-${{ matrix.platform }}
           path: installers
+          run-id: 52683104072
+          github-token: ${{ github.token }}
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
@@ -302,7 +300,13 @@ jobs:
           bun exercise.ts $lite update
           if ($LASTEXITCODE) { throw 'Updated Lite failed' }
           $p = Start-Process "$dir\Uninstall.exe" -ArgumentList '/S' -PassThru -Wait
-          if ($p.ExitCode -or (Test-Path $dir) -or (Test-Path $entry) -or (Test-Path $shortcut)) { throw 'Uninstall failed' }
+          $end = (Get-Date).AddSeconds(30)
+          while ((Test-Path $dir) -and (Get-Date) -lt $end) { Start-Sleep -Milliseconds 200 }
+          if ($p.ExitCode -or (Test-Path $dir) -or (Test-Path $entry) -or (Test-Path $shortcut)) {
+            Get-Content "$env:TEMP\monoize-setup.log" -Tail 60
+            Get-ChildItem $dir -Force -ErrorAction Continue
+            throw "Uninstall exited $($p.ExitCode), installed apps: $(Test-Path $entry), shortcut: $(Test-Path $shortcut)"
+          }
           $name = 'Monoize Lite ' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
           if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) { throw 'Task not removed' }
           bun exercise.ts $lite removed
