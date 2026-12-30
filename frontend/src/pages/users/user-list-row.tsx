@@ -28,6 +28,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { RowAction } from "@/components/ui/row-action";
 import { Switch } from "@/components/ui/switch";
+import { SelfDisableSwitch } from "./self-disable-switch";
 import type { User } from "@/lib/api";
 import { formatNanoUsd, formatUsdDecimal } from "@/lib/exact-decimal";
 import { formatDate } from "@/lib/format-time";
@@ -245,23 +246,23 @@ export function UserListRow(props: UserListRowProps) {
         </span>
       </DataListCell>
       <DataListCell label={t("common.status")}>
-        <Switch
-          className="align-middle"
-          checked={user.enabled}
-          aria-label={t("common.enableItem", { name: user.username })}
-          title={isSelf ? t("users.cannotDisableSelf") : undefined}
-          aria-describedby={isSelf ? `user-self-disable-${user.id}` : undefined}
-          onCheckedChange={(enabled) => {
-            if (enabled) props.onEnable(user);
-            else props.onRequestDisable(user);
-          }}
-          disabled={!editable || isSelf}
-        />
         {isSelf ? (
-          <span id={`user-self-disable-${user.id}`} className="sr-only">
-            {t("users.cannotDisableSelf")}
-          </span>
-        ) : null}
+          <SelfDisableSwitch
+            label={t("common.enableItem", { name: user.username })}
+            disabled={!editable}
+          />
+        ) : (
+          <Switch
+            className="align-middle"
+            checked={user.enabled}
+            aria-label={t("common.enableItem", { name: user.username })}
+            onCheckedChange={(enabled) => {
+              if (enabled) props.onEnable(user);
+              else props.onRequestDisable(user);
+            }}
+            disabled={!editable}
+          />
+        )}
       </DataListCell>
       <UserRowActions
         user={user}
