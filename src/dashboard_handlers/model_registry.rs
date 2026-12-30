@@ -1,10 +1,10 @@
+use super::extract::Json;
 use crate::app::AppState;
 use crate::dashboard_handlers::session_helpers::{get_current_user, require_admin};
 use crate::model_registry_store::{
     DbModelMetadataRecord, ModelMetadataSyncResult, UpsertModelMetadataInput,
 };
 use crate::users::Group;
-use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
@@ -181,7 +181,10 @@ pub async fn list_marketplace_models(
             .monoize_store
             .list_providers_for_model(&record.model_id)
             .await
-            .map_err(internal)?;
+            .map_err(|error| {
+                tracing::error!(%error, "could not load marketplace routes");
+                internal("model routing is unavailable".to_owned())
+            })?;
         let serving: HashSet<&str> = providers
             .iter()
             .flat_map(|provider| provider.group_ids.iter().map(String::as_str))

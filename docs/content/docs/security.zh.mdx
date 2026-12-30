@@ -6,11 +6,11 @@ description: 站点放到公网后该关什么、开什么，以及登录不上�
 ## 上线后先做这几件事
 
 1. 注册第一个账号。第一个注册的人就是超级管理员，抢在别人前面。
-2. 到「系统设置」的「访问与会话」里关掉「允许注册」。朋友和同事的账号由你在「用户管理」里创建。
+2. 到「系统设置」的「访问与会话」里把「注册方式」设为「关闭」，由你在「用户管理」里创建账号；也可以设为「仅限邀请」，把邀请码发给朋友和同事。
 3. 给自己的账号加上通行密钥或者双重验证。
 4. 确认 Monoize 的端口没有直接对公网开放，外面只能从反向代理进来，见[正式部署](./deploy.mdx)。
 
-想长期开放注册，就保留「启用人机验证」。新用户的余额是 0，注册了也不能马上花你的钱，但公开分组、套餐和价格要先想好，见[用户和分组](./users-and-groups.mdx)。
+开放注册后，任何人都能注册。邀请码可填可不填，填了可以获得相应的余额、套餐或分组权限。建议保留「启用人机验证」，提前设置好公开分组、套餐和价格，见[用户和分组](./users-and-groups.mdx)。
 
 ## 人机验证
 
@@ -63,13 +63,13 @@ SET password_hash = (SELECT password_hash FROM users WHERE username = 'helper')
 WHERE username = 'root_admin';
 ```
 
-注册已经关了的话，在停机时先把它打开，启动后注册 `helper`，再停机执行上面那句：
+如果已关闭注册或要求邀请码，先限制外部访问，停机后执行下面这句。启动后注册 `helper`，再停机执行上面那句：
 
 ```sql
-UPDATE system_settings SET value = 'true' WHERE key = 'registration_enabled';
+UPDATE system_settings SET value = 'open' WHERE key = 'registration_mode';
 ```
 
-SQLite 用 `sqlite3 data/monoize.db` 打开数据库，PostgreSQL 用 `psql`。登录后马上改密码，删掉 `helper`，再把注册关上。
+SQLite 用 `sqlite3 data/monoize.db` 打开数据库，PostgreSQL 用 `psql`。登录后马上改密码，删掉 `helper`，恢复原来的注册设置，再开放外部访问。
 
 ## 报错里的上游信息
 

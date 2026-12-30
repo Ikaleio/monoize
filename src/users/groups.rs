@@ -24,6 +24,7 @@ pub struct Group {
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CreateGroupInput {
     pub name: String,
     #[serde(default)]
@@ -40,6 +41,7 @@ pub struct CreateGroupInput {
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateGroupInput {
     pub name: Option<String>,
     pub description: Option<String>,
@@ -50,6 +52,7 @@ pub struct UpdateGroupInput {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ReorderGroupsInput {
     pub group_ids: Vec<String>,
 }
@@ -141,9 +144,12 @@ fn is_name_unique_violation(error: &str) -> bool {
         && (lower.contains("name") || lower.contains("uq_monoize_groups_name_lower"))
 }
 
-const GROUP_CASCADE_UPDATE_CHUNK_ROWS: usize = 250;
+pub(super) const GROUP_CASCADE_UPDATE_CHUNK_ROWS: usize = 250;
 
-fn group_ids_bulk_update(table: &str, entries: &[(String, String)]) -> (String, Vec<SeaValue>) {
+pub(super) fn group_ids_bulk_update(
+    table: &str,
+    entries: &[(String, String)],
+) -> (String, Vec<SeaValue>) {
     let mut values: Vec<SeaValue> = Vec::with_capacity(entries.len() * 2);
     let mut cases = Vec::with_capacity(entries.len());
     let mut ids = Vec::with_capacity(entries.len());
@@ -550,15 +556,24 @@ impl UserStore {
     }
 
     /// Delete a group and cascade cleanup across `user_groups`, `api_keys`,
-    /// `monoize_providers`, `billing_plans`, and `announcement_groups`.
+    /// `monoize_providers`, `billing_plans`, `invite_codes`, and `announcement_groups`.
     pub async fn delete_group(&self, id: &str) -> Result<(), GroupStoreError> {
-        self.get_group_by_id(id)
-            .await
-            .map_err(GroupStoreError::Storage)?
-            .ok_or(GroupStoreError::NotFound)?;
-
         let write = self.db.write().await;
         let tx = write.begin().await.map_err(storage)?;
+        let lock = if self.db.is_postgres() {
+            " FOR UPDATE"
+        } else {
+            ""
+        };
+        tx.query_one_raw(self.db.stmt(
+            &format!("SELECT id FROM monoize_groups WHERE id = $1{lock}"),
+            vec![id.into()],
+        ))
+        .await
+        .map_err(storage)?
+        .ok_or(GroupStoreError::NotFound)?;
+        // Finish any concurrent invite registration before removing user memberships.
+        self.cascade_deleted_group_invites(&tx, id).await?;
 
         tx.execute_raw(self.db.stmt(
             "DELETE FROM user_groups WHERE group_id = $1",

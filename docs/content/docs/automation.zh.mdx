@@ -1,0 +1,115 @@
+---
+title: 用脚本管理后台
+description: 给脚本创建访问令牌，给用户加余额而不重复入账，管理 Channel 和 API 密钥，批量生成兑换码。
+---
+
+调用标准版的后台接口用**访问令牌**（`mat_…`），调用模型用 [API 密钥](./api-keys.mdx)（`sk-…`）。有多台机器时，后台请求要发到主节点。
+
+## 给脚本授权
+
+打开「账户设置」里的「访问令牌」，点「创建令牌」。用脚本的用途命名，选好有效期，把令牌复制到存放密钥的地方。完整令牌只显示这一次。每个账号最多 50 个。换令牌时，先让脚本用上新的，再撤销旧的。
+
+- 「只读」只允许 GET 和 HEAD，看不到完整的 API 密钥。拿到邀请码或兑换码就能使用，所以即使是管理员，也要用可写的令牌才能列出这两种码。
+- 关闭「只读」后，脚本就可以用你的账号查看和创建自己的 API 密钥、购买套餐、兑换和充值。这些操作可能会花掉你的余额。
+- 需要管理站点时才打开「管理员权限」。没打开时，即使是管理员创建的令牌，也只有普通用户权限。令牌最高只有管理员权限，不能修改管理员的用户名、密码、角色和双重验证。余额和套餐可以调整，包括你自己的，范围和你本人能管理的账号一致。账号被降级，令牌立即失去管理员权限；账号被停用，令牌也不能用了。
+- 令牌不能管理其他访问令牌，不能改登录设置，也不能通过用户管理接口改自己的账号。`/auth/` 下只有 `GET /auth/me` 可以用。
+
+创建、查看和撤销令牌都需要登录会话。`POST /api/dashboard/access-tokens` 接收 `name`（1–64 个字符）、`expires_in_days`（正整数天数，`null` 表示永不过期）、`read_only` 和 `admin`（布尔值）。创建成功返回 201，`token` 是完整令牌。GET 同一路径能看到列表，不含完整令牌。撤销用 `DELETE /api/dashboard/access-tokens/{id}`。
+
+## 按用户名查用户
+
+下面的例子用 Bash、curl 7.82 或更新版本和 jq。把管理员令牌放进环境变量 `MONOIZE_TOKEN`，查用户可以用只读令牌，后面的例子需要写权限。换成你的站点地址和用户名。
+
+```bash
+set -euo pipefail
+API=https://ai.example.com/api/dashboard
+AUTH="Authorization: Bearer $MONOIZE_TOKEN"
+USER_ID=$(curl -sS --fail-with-body -H "$AUTH" -G "$API/users" \
+  --data-urlencode 'username=alice' | jq -er '.[0].id')
+```
+
+`username` 精确匹配。只知道用户名或邮箱的一部分时，用 `search`。`limit` 可填 1–200，`offset` 从 0 开始。不填 `limit` 会返回从该位置起的全部结果。响应体是数组，响应头 `X-Total-Count` 是分页前的匹配总数。
+
+## 加余额，超时也能重试
+
+每笔调整用一个固定的 `Idempotency-Key`，比如自己的订单号。连接中断时，**用同一个键、同一份请求体重试**。换了键就会再入一次账。
+
+```bash
+curl -sS --fail-with-body --retry 3 --max-time 20 -H "$AUTH" \
+  -H 'Idempotency-Key: order-419' \
+  --json '{"delta_usd":"5.25","note":"Order 419"}' \
+  "$API/users/$USER_ID/balance-adjustments"
+```
+
+首次成功返回 201，包含 `balance_nano_usd`、`balance_usd` 和 `replayed: false`。重试返回 200、`replayed: true` 和这笔钱刚入账时的余额，即使用户后来花了一部分钱也一样。这个键必填，长度 1–128 个字符，按操作人账号区分。同一个键换了用户、金额或备注，会返回 409 `idempotency_key_reused`。
+
+金额用字符串，二选一：`delta_usd` 是美元，最多 9 位小数；`delta_nano_usd` 是整数，10 亿单位等于 1 美元。填负数就是扣款。`note` 可以不填，最多 200 个字符，用户能看到。
+
+## 添加一个 Channel
+
+先从 `GET /api/dashboard/providers` 找到 Provider 的 `id`，设为 `PROVIDER_ID`，并用 `export UPSTREAM_KEY=...` 导出上游密钥以便 `jq` 读取。创建成功返回 201，包含新 Channel 的 `id`，不返回上游密钥。
+
+```bash
+CHANNELS="$API/providers/$PROVIDER_ID/channels"
+CHANNEL_ID=$(jq -cn '{name:"backup",provider_type:"responses",
+  base_url:"https://api.openai.com",api_key:env.UPSTREAM_KEY,
+  models:{"gpt-4.1-mini":{}}}' | \
+  curl -sS --fail-with-body -H "$AUTH" --json @- "$CHANNELS" | jq -er .id)
+```
+
+### 换上游密钥
+
+用 `export NEW_UPSTREAM_KEY=...` 导出新密钥。改其他设置时不传 `api_key`，原来的密钥就会保留。
+
+```bash
+jq -cn '{api_key:env.NEW_UPSTREAM_KEY}' | \
+  curl -sS --fail-with-body -X PATCH -H "$AUTH" --json @- "$CHANNELS/$CHANNEL_ID"
+```
+
+### 只停用这个 Channel
+
+```bash
+curl -sS --fail-with-body -X PATCH -H "$AUTH" \
+  --json '{"enabled":false}' "$CHANNELS/$CHANNEL_ID"
+```
+
+PATCH 用 JSON Merge Patch。不传的字段保留，`null` 清空可选设置。对象按名称合并，比如 `{"models":{"old":null,"new":{}}}` 会删掉 `old`、加上 `new`，其他模型不动。数组则整体替换。DELETE 同一地址会删除这个 Channel。每个 Provider 至少要保留一个 Channel，所有 Channel 加起来至少要有一个模型。
+
+如果别人改过 Provider 就不想继续提交，把 Provider 的 `updated_at` 放进 POST 或 PATCH 请求体的 `expected_updated_at`，DELETE 时放在查询参数里。版本不符会返回 409 `provider_conflict`。不需要这个检查时，可以只改一个 Channel，不用先读出其他 Channel 再一起写回。
+
+## 给用户创建 API 密钥
+
+下面把密钥写入私有临时文件，避免打印到日志。安全交付后记得删除文件。管理员接口只有在创建时会返回完整密钥。
+
+```bash
+KEY_FILE=$(mktemp)
+curl -sS --fail-with-body -H "$AUTH" --json '{"name":"job","expires_in_days":30}' \
+  "$API/users/$USER_ID/api-keys" | jq -er .key > "$KEY_FILE"
+```
+
+密钥数量上限和分组权限都按密钥所属用户算。要指定分组，传 `group_routing_mode: "custom"` 和非空的 `group_ids` 数组。GET 同一路径能查密钥 ID。要停用其中一把，向 `/api/dashboard/users/{user_id}/api-keys/{key_id}` 发 PUT，请求体为 `{"enabled":false}`。删除用 DELETE。
+
+## 批量生成兑换码
+
+下面给已有账号生成 3 个兑换码，每个码限 1 人兑换 5 美元。201 响应里有完整兑换码，请妥善保管。再次提交会再生成一批，超时后先查列表，不要直接重试。
+
+```bash
+CODES_FILE=$(mktemp)
+curl -sS --fail-with-body -H "$AUTH" \
+  --json '{"count":3,"credit_usd":"5","max_users":1,"note":"test"}' \
+  "$API/redemption-codes" > "$CODES_FILE"
+```
+
+响应是数组，每项的 `code` 就是兑换码。`count` 可填 1–1000。同一用户对同一个兑换码只能兑换一次，在「钱包」里兑换，也可以向 `POST /api/dashboard/redemptions` 提交 `{"code":"…"}`。发套餐时传 `plan_id` 和 `plan_duration_seconds`，可以同时发余额。套餐不能叠加。用户已有套餐时，兑换码不会被消耗，余额也不会入账。给新用户注册用的是[邀请码](./users-and-groups.mdx)。
+
+`PUT /api/dashboard/billing-plans/{id}` 只改传入的字段。清空某项限额时，把对应的字段（比如 `limit_5h_nano_usd`）设成 `null`。不传 `prices` 会保留原来的定价和 ID，传了则替换全部定价。
+
+## 处理错误
+
+脚本判断 HTTP 状态码和 `error.code`，不要依赖 `message` 的具体措辞。有 `param` 时，它指明出错的字段。比如角色不合法时返回 400：
+
+```json
+{"error":{"type":"invalid_request_error","code":"invalid_role","param":"role","message":"role must be user, admin or super_admin"}}
+```
+
+请求体格式不对、有未知字段或查询参数值不合法，会返回 400 `invalid_request`。遇到 401，检查令牌是否正确、是否已过期。403 `token_read_only` 表示需要写权限；403 `token_not_allowed` 表示操作受限，见上面的授权说明。409 表示有冲突，先查明原因再提交。

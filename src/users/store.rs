@@ -262,13 +262,11 @@ pub(crate) const MAX_GROUP_IDS: usize = 32;
 
 impl UserStore {
     /// Validate an already canonicalized group-id list for an API key: bounded
-    /// length, every id registered, and non-admin callers restricted to groups
-    /// currently permitted to the key owner.
+    /// length, every id registered and currently permitted to the key owner.
     pub(crate) async fn validate_api_key_group_selection(
         &self,
         owner: &User,
         group_ids: &[String],
-        is_admin: bool,
     ) -> Result<(), String> {
         if group_ids.len() > MAX_GROUP_IDS {
             return Err(format!("at most {MAX_GROUP_IDS} groups can be selected"));
@@ -287,7 +285,7 @@ impl UserStore {
                 .iter()
                 .find(|g| &g.id == id)
                 .ok_or_else(|| format!("unknown group id: {id}"))?;
-            if !is_admin && !permitted_ids.contains(id.as_str()) {
+            if !permitted_ids.contains(id.as_str()) {
                 return Err(format!("group is not selectable: {}", group.name));
             }
         }
@@ -295,13 +293,18 @@ impl UserStore {
     }
 }
 
+pub(crate) mod access_tokens;
 mod api_key_deletion;
 mod api_key_update;
 mod api_keys;
+pub(crate) mod balance_adjustments;
 mod balances;
 pub(crate) mod charges;
+pub(crate) mod codes;
 mod lifecycle;
+mod listing;
 mod migration;
+mod registration;
 mod sessions;
 mod sub_accounts;
 mod user_groups;
@@ -309,6 +312,7 @@ mod users;
 
 pub(crate) use balances::BillingLedgerEntry;
 pub(super) use charges::ChargeQueue;
+pub(crate) use listing::user_page_filter;
 pub use users::UpdateUserInput;
 
 #[cfg(test)]

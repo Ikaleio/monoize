@@ -3,6 +3,7 @@ import { StatusBadge } from "@/components/ui/status";
 import { formatUsdDecimal } from "@/lib/exact-decimal";
 import { cn } from "@/lib/utils";
 import type { User } from "@/lib/api";
+import { RedeemCode } from "./redeem-code";
 
 export function WalletBalance({
   user,
@@ -17,8 +18,8 @@ export function WalletBalance({
       aria-labelledby="wallet-balance-heading"
       className={cn("rounded-lg border bg-card px-3 py-2 md:px-6 md:py-5", className)}
     >
-      <div className="flex flex-wrap items-center justify-between gap-5">
-        <div className="min-w-0 max-md:flex max-md:w-full max-md:flex-wrap max-md:items-center max-md:justify-between max-md:gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 md:gap-5">
+        <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2 md:mb-2 md:gap-3">
             <h2
               id="wallet-balance-heading"
@@ -41,6 +42,7 @@ export function WalletBalance({
             <span className="text-sm text-muted-foreground">USD</span>
           </div>
         </div>
+        <RedeemCode />
       </div>
       <p className="mt-1 text-xs leading-relaxed text-muted-foreground md:mt-4 md:border-t md:pt-3 md:text-sm">
         {t("wallet.prepaidBalanceHelp")}

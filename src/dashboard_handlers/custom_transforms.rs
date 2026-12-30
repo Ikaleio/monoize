@@ -1,9 +1,9 @@
 //! Admin CRUD endpoints for custom JS transforms
 //! (`custom-js-transforms.spec.md` §5).
 
+use super::extract::Json;
 use crate::app::AppState;
 use crate::custom_transforms::CustomTransformError;
-use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
@@ -12,6 +12,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CreateCustomTransformRequest {
     pub source: String,
     #[serde(default)]
@@ -19,6 +20,7 @@ pub struct CreateCustomTransformRequest {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateCustomTransformRequest {
     #[serde(default)]
     pub source: Option<String>,

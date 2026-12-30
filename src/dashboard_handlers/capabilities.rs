@@ -1,7 +1,7 @@
+use super::extract::Json;
 use super::session_helpers::require_admin;
 use crate::app::AppState;
 use crate::model_capability_store::ModelCapabilityStoreError;
-use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
@@ -14,6 +14,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UpsertCapabilityRuleRequest {
     enabled: bool,
     priority: i32,
@@ -23,6 +24,7 @@ pub struct UpsertCapabilityRuleRequest {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UpsertModelAliasRequest {
     enabled: bool,
     priority: i32,
@@ -32,6 +34,7 @@ pub struct UpsertModelAliasRequest {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ResolveModelCapabilitiesRequest {
     model: String,
     /// Absent for another Monoize.

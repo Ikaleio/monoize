@@ -9,7 +9,7 @@ Every API key has its own spending limits and restrictions. Create one per use, 
 
 Open **API Keys**, click **Create key**, enter a name, and click **Create**. You can leave everything else alone. By default, a key never expires, spends your account balance, and works with every model you have access to.
 
-If you lose the key, come back to the list and copy it again. Only you can see your full key. Admins see just the first few characters.
+If you lose the key, come back to the list and copy it again. An admin who [creates a key for you](./automation.mdx) receives the secret once. Later, the admin's list shows only the first few characters.
 
 If you choose **Set expiry** when creating a key, you enter a number of days from now. When you edit the key later, you pick a date instead, and the key stops working at the end of that day. An expired key returns `invalid token`. Move the date forward and it works again.
 
@@ -71,4 +71,4 @@ Then create a new key and replace the old one everywhere you used it. A key can'
 
 Finally, filter **Request Logs** by the old key. Look for requests you don't recognize and see what they cost. While you're setting up the new key, consider turning on **Independent balance** and filling in **IP allowlist**, which keeps the damage much smaller next time.
 
-If the leaked key belongs to someone else, an admin can't turn off that one key for them. The admin can disable the whole user in **Users** and enable them again once they've dealt with it.
+If a regular user's key leaks, an admin can [disable just that key](./automation.mdx) through the dashboard API. To stop all of the user's keys, disable the account in **Users**.

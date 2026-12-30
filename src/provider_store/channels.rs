@@ -9,6 +9,13 @@ use monoize_core::urp::{
 use sea_orm::{ConnectionTrait, Value as SeaValue};
 use std::collections::{BTreeMap, HashMap};
 
+mod edit;
+pub(crate) use edit::ChannelEdit;
+
+fn new_channel_id() -> String {
+    format!("mono_ch_{}", uuid::Uuid::new_v4().simple())
+}
+
 impl MonoizeRoutingStore {
     /// Change just the enabled flag. Roll back the parent CAS for a no-op.
     pub(crate) async fn set_channel_enabled(
@@ -57,6 +64,7 @@ impl MonoizeRoutingStore {
         provider_id: &str,
         before: &[MonoizeChannel],
         channels: &mut [CreateMonoizeChannelInput],
+        first_position: usize,
     ) -> Result<(), String> {
         let mut existing: HashMap<_, _> = before
             .iter()
@@ -67,15 +75,13 @@ impl MonoizeRoutingStore {
         let mut inserts = Vec::new();
         let mut model_rows = Vec::new();
         for (position, input) in channels.iter_mut().enumerate() {
-            let id = input
-                .id
-                .take()
-                .unwrap_or_else(|| format!("mono_ch_{}", uuid::Uuid::new_v4().simple()));
+            let id = input.id.take().unwrap_or_else(new_channel_id);
             let prior = existing.remove(id.as_str());
             let old = prior.map(|(_, channel)| channel);
             let mut fields = channel_fields(input, old)?;
             if prior.is_none_or(|(index, _)| index != position) {
-                let position = i32::try_from(position).map_err(|_| "too many channels")?;
+                let position =
+                    i32::try_from(first_position + position).map_err(|_| "too many channels")?;
                 fields.push(("channel_position", position.into()));
             }
             let models = &mut input.models;

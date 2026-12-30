@@ -1,4 +1,5 @@
 use super::*;
+use crate::users::store::codes::{CodeError, GrantedPlan};
 
 impl UserStore {
     // A grant snapshots its terms. Only access is cacheable; consumption
@@ -247,14 +248,17 @@ impl UserStore {
     /// Active subscription `(plan_name, expires_at, group_ids)` per user for the admin users list.
     pub async fn list_active_plan_summaries(
         &self,
+        users: &[crate::users::User],
     ) -> Result<std::collections::HashMap<String, (String, Timestamp, Vec<String>)>, String> {
         let now = Timestamp::now();
+        let mut values = vec![crate::timestamps::rfc3339(now).into()];
+        let filter = crate::users::store::user_page_filter(users, &mut values);
         let rows = self
             .db
             .read()
             .query_all_raw(self.db.stmt(
-                "SELECT user_id, plan_name, expires_at, group_ids FROM billing_plan_subscriptions WHERE starts_at <= $1 AND expires_at > $1 AND revoked_at IS NULL ORDER BY user_id ASC, expires_at DESC, id ASC",
-                vec![crate::timestamps::rfc3339(now).into()],
+                &format!("SELECT user_id, plan_name, expires_at, group_ids FROM billing_plan_subscriptions WHERE starts_at <= $1 AND expires_at > $1 AND revoked_at IS NULL{filter} ORDER BY user_id ASC, expires_at DESC, id ASC"),
+                values,
             ))
             .await
             .map_err(|error| error.to_string())?;
@@ -426,6 +430,60 @@ impl UserStore {
         Ok((subscription_id, plan_name))
     }
 
+    pub(in crate::users) async fn grant_code_plan_tx(
+        &self,
+        tx: &DatabaseTransaction,
+        user_id: &str,
+        plan_id: &str,
+        duration: i64,
+        now: Timestamp,
+    ) -> Result<GrantedPlan, CodeError> {
+        if self
+            .active_subscription_on(tx, user_id, now, true)
+            .await?
+            .is_some()
+        {
+            return Err(CodeError::ActiveSubscription);
+        }
+        // Codes are admin grants. Listing controls marketplace purchases only.
+        let lock = if self.db.is_postgres() {
+            " FOR SHARE"
+        } else {
+            ""
+        };
+        let plan_row = tx
+            .query_one_raw(self.db.stmt(
+                &format!("SELECT {PLAN_COLUMNS} FROM billing_plans WHERE id = $1{lock}"),
+                vec![plan_id.into()],
+            ))
+            .await?
+            .ok_or(CodeError::PlanUnavailable)?;
+        let groups: String = plan_row.try_get("", "group_ids")?;
+        let expires = now
+            .checked_add(SignedDuration::from_secs(duration))
+            .map_err(|_| "plan expiry overflow".to_string())?;
+        let expires_at = crate::timestamps::rfc3339(expires);
+        let (_, name) = self
+            .insert_subscription_from_plan_tx(
+                tx,
+                SubscriptionInsert {
+                    user_id,
+                    plan_id,
+                    price_id: None,
+                    plan_row: &plan_row,
+                    price_nano_usd: None,
+                    now_raw: &crate::timestamps::rfc3339(now),
+                    expires_raw: &expires_at,
+                },
+            )
+            .await?;
+        Ok(GrantedPlan {
+            name,
+            expires_at,
+            group_ids: parse_group_ids_json(Some(&groups), "billing_plans.group_ids")?,
+        })
+    }
+
     async fn record_plan_purchase_tx(
         &self,
         tx: &sea_orm::DatabaseTransaction,
@@ -510,9 +568,14 @@ impl UserStore {
         {
             return Ok(Err("active_subscription_exists".to_string()));
         }
+        let plan_lock = if self.db.is_postgres() {
+            " FOR SHARE"
+        } else {
+            ""
+        };
         let Some(plan_row) = tx
             .query_one_raw(self.db.stmt(
-                &format!("SELECT {PLAN_COLUMNS} FROM billing_plans WHERE id = $1 AND listed = 1{user_lock}"),
+                &format!("SELECT {PLAN_COLUMNS} FROM billing_plans WHERE id = $1 AND listed = 1{plan_lock}"),
                 vec![plan_id.into()],
             ))
             .await
@@ -568,6 +631,7 @@ impl UserStore {
         .await?;
         tx.commit().await.map_err(|error| error.to_string())?;
         self.plan_access.invalidate(user_id);
+        self.plan_capacity.invalidate(user_id);
         self.balance_cache.invalidate(user_id);
         self.get_active_billing_plan_subscription(user_id)
             .await?
@@ -594,14 +658,14 @@ impl UserStore {
             return Ok(Err("invalid_plan_duration".to_string()));
         };
         let now_raw = crate::timestamps::rfc3339(now);
-        let user_lock = if self.db.is_postgres() {
-            " FOR UPDATE"
+        let plan_lock = if self.db.is_postgres() {
+            " FOR SHARE"
         } else {
             ""
         };
         let Some(plan_row) = tx
             .query_one_raw(self.db.stmt(
-                &format!("SELECT {PLAN_COLUMNS} FROM billing_plans WHERE id = $1{user_lock}"),
+                &format!("SELECT {PLAN_COLUMNS} FROM billing_plans WHERE id = $1{plan_lock}"),
                 vec![plan_id.into()],
             ))
             .await
@@ -627,6 +691,7 @@ impl UserStore {
         .await?;
         tx.commit().await.map_err(|error| error.to_string())?;
         self.plan_access.invalidate(user_id);
+        self.plan_capacity.invalidate(user_id);
         self.get_active_billing_plan_subscription(user_id)
             .await?
             .ok_or_else(|| "created subscription is not active".to_string())
@@ -648,6 +713,7 @@ impl UserStore {
             .await?;
         tx.commit().await.map_err(|error| error.to_string())?;
         self.plan_access.invalidate(user_id);
+        self.plan_capacity.invalidate(user_id);
         Ok(Ok(()))
     }
 }

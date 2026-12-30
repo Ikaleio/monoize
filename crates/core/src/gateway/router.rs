@@ -100,7 +100,18 @@ pub fn layers(app: Router, state: &Gateway, proxies: TrustedProxyConfig) -> Rout
         axum::http::header::HeaderName::from_static("x-request-id"),
         MakeRequestUuid,
     ))
-    .layer(TraceLayer::new_for_http())
+    // Invite links and code searches can carry redeemable secrets in the query.
+    .layer(
+        TraceLayer::new_for_http().make_span_with(|request: &Request<Body>| {
+            tracing::debug_span!(
+                target: "tower_http::trace::make_span",
+                "request",
+                method = %request.method(),
+                uri = %request.uri().path(),
+                version = ?request.version(),
+            )
+        }),
+    )
 }
 
 pub fn routes() -> Router<Gateway> {

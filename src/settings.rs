@@ -21,9 +21,36 @@ use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, Set, sea_q
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum RegistrationMode {
+    Open,
+    Invite,
+    Closed,
+}
+
+impl RegistrationMode {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Invite => "invite",
+            Self::Closed => "closed",
+        }
+    }
+
+    fn decode(raw: &str) -> Result<Self, String> {
+        match raw {
+            "open" => Ok(Self::Open),
+            "invite" => Ok(Self::Invite),
+            "closed" => Ok(Self::Closed),
+            _ => Err("invalid registration_mode".to_string()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PublicSettings {
-    pub registration_enabled: bool,
+    pub registration_mode: RegistrationMode,
     pub captcha_enabled: bool,
     pub site_name: String,
     pub site_description: String,
@@ -33,7 +60,7 @@ pub struct PublicSettings {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SystemSettings {
-    pub registration_enabled: bool,
+    pub registration_mode: RegistrationMode,
     pub captcha_enabled: bool,
     pub session_ttl_days: i64,
     pub api_key_max_per_user: i64,
@@ -388,7 +415,7 @@ pub fn validate_tool_prices(value: &serde_json::Value) -> Result<(), String> {
 impl Default for SystemSettings {
     fn default() -> Self {
         Self {
-            registration_enabled: true,
+            registration_mode: RegistrationMode::Open,
             captcha_enabled: true,
             session_ttl_days: 7,
             api_key_max_per_user: 1000,
@@ -554,11 +581,6 @@ async fn bump_epoch_in_tx(
     .await
     .map_err(|e| e.to_string())?;
     Ok(())
-}
-
-fn decode_registration_enabled(raw: &str) -> Result<bool, String> {
-    raw.parse::<bool>()
-        .map_err(|error| format!("invalid registration_enabled boolean: {error}"))
 }
 
 fn decode_captcha_enabled(raw: &str) -> Result<bool, String> {

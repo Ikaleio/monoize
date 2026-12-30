@@ -185,19 +185,20 @@ impl UserStore {
             .ok_or("refund balance overflow")?;
         let now = crate::timestamps::rfc3339(Timestamp::now());
         let inserted = self
-            .insert_recharge_ledger_tx(
+            .insert_ledger_entry_tx(
                 tx,
-                RechargeLedgerInsert {
+                BillingLedgerEntry {
                     user_id: &order.user_id,
                     kind,
                     delta_nano_usd: delta,
-                    balance_after_nano_usd: balance,
+                    balance_after_nano_usd: Some(balance),
                     meta: &meta,
-                    idempotency_key: &format!("{key}:{}", reference.unwrap_or(&order.id)),
-                    created_at: &now,
+                    created_at_rfc3339: &now,
                 },
+                Some(&format!("{key}:{}", reference.unwrap_or(&order.id))),
             )
-            .await?;
+            .await
+            .map_err(|error| error.message)?;
         if !inserted {
             return Err("duplicate refund posting".into());
         }

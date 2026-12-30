@@ -71,6 +71,7 @@ fn pending_recharge_order(
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CreateOrderRequest {
     pub payment_channel_id: String,
     pub credit_nano_usd: Option<String>,

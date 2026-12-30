@@ -1,8 +1,8 @@
 use super::auth::{self, lock_account};
+use super::extract::Json;
 use super::session_helpers::{extract_session_token, get_current_user};
 use crate::app::AppState;
 use crate::users::UserStore;
-use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
@@ -175,6 +175,7 @@ fn name(value: &str) -> AppResult<String> {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Registration {
     name: String,
     password: String,
@@ -241,6 +242,7 @@ pub(crate) async fn start_registration(
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Finish<T> {
     ticket: Uuid,
     credential: T,
@@ -305,6 +307,7 @@ pub(crate) async fn finish_registration(
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Login {
     #[serde(default)]
     captcha_token: String,
@@ -403,6 +406,7 @@ pub(crate) async fn list(State(state): State<AppState>, headers: HeaderMap) -> A
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Rename {
     name: String,
 }

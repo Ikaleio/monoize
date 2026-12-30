@@ -1,11 +1,11 @@
 mod secret;
 
 use super::auth::{finish_login, lock_account};
+use super::extract::Json;
 use super::session_helpers::{extract_session_token, get_current_user};
 use crate::app::AppState;
 use crate::db::WriteTransaction;
 use crate::users::{User, UserStore};
-use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -48,13 +48,15 @@ fn private(body: serde_json::Value) -> Response {
     ([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
 }
 
-pub(super) async fn enabled_users(store: &UserStore) -> AppResult<HashSet<String>> {
+pub(super) async fn enabled_users(store: &UserStore, users: &[User]) -> AppResult<HashSet<String>> {
+    let mut values = Vec::new();
+    let filter = crate::users::store::user_page_filter(users, &mut values);
     store
         .db
         .read()
         .query_all_raw(store.db.stmt(
-            "SELECT user_id FROM user_two_factor WHERE last_step IS NOT NULL",
-            vec![],
+            &format!("SELECT user_id FROM user_two_factor WHERE last_step IS NOT NULL{filter}"),
+            values,
         ))
         .await
         .map_err(internal)?
@@ -184,6 +186,7 @@ impl Factor {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Setup {
     password: String,
 }
@@ -244,6 +247,7 @@ enum Action {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Manage {
     action: Action,
     code: String,
@@ -333,6 +337,7 @@ pub(super) async fn password_verified(state: &AppState, verified: User) -> AppRe
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Login {
     challenge: String,
     code: String,

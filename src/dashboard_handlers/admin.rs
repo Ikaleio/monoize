@@ -1,8 +1,9 @@
+use super::extract::Query;
 use crate::app::AppState;
 use crate::dashboard_handlers::session_helpers::require_admin;
 use crate::dashboard_handlers::settings::redact_dsn;
 use axum::Json;
-use axum::extract::{Query, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use monoize_core::error::{AppError, AppResult};
 use serde::Deserialize;

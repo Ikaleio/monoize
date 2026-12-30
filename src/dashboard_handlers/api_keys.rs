@@ -1,10 +1,12 @@
+use super::extract::Json;
 use crate::app::AppState;
-use crate::dashboard_handlers::session_helpers::{get_current_user, require_admin};
+use crate::dashboard_handlers::session_helpers::{
+    TokenAccess, get_current_user, require_admin, require_manageable_user,
+};
 use crate::users::currency::{format_nano_to_usd, parse_nano_usd};
-use crate::users::{ApiKey, BalanceMutationError, CreateApiKeyWithLimitError};
-use axum::Json;
+use crate::users::{ApiKey, BalanceMutationError, CreateApiKeyWithLimitError, User, UserStore};
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::IntoResponse;
 pub use monoize_core::api_keys::{
     ApiKeyCreatedResponse, ApiKeyResponse, BatchDeleteApiKeysRequest, CreateApiKeyRequest,
@@ -48,10 +50,14 @@ fn api_key_created_response(k: ApiKey, key: String) -> Result<ApiKeyCreatedRespo
     })
 }
 
-fn api_key_response(k: ApiKey) -> Result<ApiKeyResponse, String> {
+fn api_key_response(mut k: ApiKey, hide_key: bool) -> Result<ApiKeyResponse, String> {
     let last_used_at = k.last_used_at.map(crate::timestamps::rfc3339);
     let enabled = k.enabled;
-    let key = k.key.clone();
+    let key = if hide_key {
+        String::new()
+    } else {
+        std::mem::take(&mut k.key)
+    };
     Ok(ApiKeyResponse {
         key_data: api_key_created_response(k, key)?,
         last_used_at,
@@ -67,8 +73,10 @@ fn internal_error(e: String) -> AppError {
 pub async fn list_my_api_keys(
     State(state): State<AppState>,
     headers: HeaderMap,
+    access: Option<axum::Extension<TokenAccess>>,
 ) -> AppResult<impl IntoResponse> {
     let user = get_current_user(&headers, &state).await?;
+    let hide_key = TokenAccess::is_read_only(access);
 
     let keys = state
         .full_db()
@@ -78,7 +86,7 @@ pub async fn list_my_api_keys(
         .map_err(internal_error)?;
     let responses = keys
         .into_iter()
-        .map(api_key_response)
+        .map(|key| api_key_response(key, hide_key))
         .collect::<Result<Vec<_>, String>>()
         .map_err(internal_error)?;
 
@@ -91,26 +99,15 @@ pub async fn list_user_api_keys_admin(
     headers: HeaderMap,
     Path(user_id): Path<String>,
 ) -> AppResult<impl IntoResponse> {
-    require_admin(&headers, &state).await?;
-
+    manageable_owner(&state, &headers, &user_id).await?;
     let user_store = &state.full_db().user_store;
-    user_store
-        .get_user_by_id(&user_id)
-        .await
-        .map_err(internal_error)?
-        .ok_or_else(|| AppError::new(StatusCode::NOT_FOUND, "not_found", "user not found"))?;
     let keys = user_store
         .list_user_api_keys(&user_id)
         .await
         .map_err(internal_error)?;
     let responses = keys
         .into_iter()
-        .map(|key| {
-            api_key_response(key).map(|mut response| {
-                response.key_data.key = String::new();
-                response
-            })
-        })
+        .map(|key| api_key_response(key, true))
         .collect::<Result<Vec<_>, String>>()
         .map_err(internal_error)?;
 
@@ -123,7 +120,40 @@ pub async fn create_api_key(
     Json(input): Json<CreateApiKeyRequest>,
 ) -> AppResult<impl IntoResponse> {
     let user = get_current_user(&headers, &state).await?;
+    let caller_is_admin = user.role.can_manage_system();
+    create_for_owner(&state, user, input, caller_is_admin).await
+}
 
+async fn manageable_owner(
+    state: &AppState,
+    headers: &HeaderMap,
+    user_id: &str,
+) -> AppResult<(User, User)> {
+    let admin = require_admin(headers, state).await?;
+    let owner = require_manageable_user(state, &admin, user_id).await?;
+    Ok((admin, owner))
+}
+
+pub async fn create_user_api_key(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(user_id): Path<String>,
+    Json(input): Json<CreateApiKeyRequest>,
+) -> AppResult<impl IntoResponse> {
+    let (admin, owner) = manageable_owner(&state, &headers, &user_id).await?;
+    create_for_owner(&state, owner, input, admin.role.can_manage_system()).await
+}
+
+async fn create_for_owner(
+    state: &AppState,
+    user: User,
+    input: CreateApiKeyRequest,
+    caller_is_admin: bool,
+) -> AppResult<(
+    StatusCode,
+    [(header::HeaderName, &'static str); 1],
+    Json<ApiKeyCreatedResponse>,
+)> {
     input.validate_expiry()?;
 
     let db = state.full_db();
@@ -135,10 +165,16 @@ pub async fn create_api_key(
         .await
         .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
 
-    let is_admin = user.role.can_manage_system();
+    let owner_is_admin = user.role.can_manage_system();
 
     let (api_key, key) = user_store
-        .create_api_key_extended_with_limit(&user.id, input, is_admin, max_per_user)
+        .create_api_key_extended_with_limit(
+            &user.id,
+            input,
+            caller_is_admin,
+            owner_is_admin,
+            max_per_user,
+        )
         .await
         .map_err(|error| match error {
             CreateApiKeyWithLimitError::LimitReached { limit } => AppError::new(
@@ -152,26 +188,23 @@ pub async fn create_api_key(
         })?;
 
     let response = api_key_created_response(api_key, key).map_err(internal_error)?;
-    Ok((StatusCode::CREATED, Json(response)))
+    Ok((
+        StatusCode::CREATED,
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(response),
+    ))
 }
 
-async fn require_owned_api_key<'a>(
-    headers: &HeaderMap,
-    state: &'a AppState,
+async fn require_owned_api_key(
+    user_store: &UserStore,
+    owner: &User,
     key_id: &str,
-) -> AppResult<(
-    crate::users::User,
-    &'a crate::users::UserStore,
-    crate::users::ApiKey,
-)> {
-    let user = get_current_user(headers, state).await?;
-    let user_store = &state.full_db().user_store;
-    let api_key = user_store
-        .get_api_key_for_user(key_id, &user.id)
+) -> AppResult<ApiKey> {
+    user_store
+        .get_api_key_for_user(key_id, &owner.id)
         .await
-        .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?
-        .ok_or_else(|| AppError::new(StatusCode::NOT_FOUND, "not_found", "API key not found"))?;
-    Ok((user, user_store, api_key))
+        .map_err(internal_error)?
+        .ok_or_else(|| AppError::new(StatusCode::NOT_FOUND, "not_found", "API key not found"))
 }
 
 pub async fn delete_api_key(
@@ -179,11 +212,26 @@ pub async fn delete_api_key(
     headers: HeaderMap,
     Path(key_id): Path<String>,
 ) -> AppResult<impl IntoResponse> {
-    let (_, user_store, _) = require_owned_api_key(&headers, &state, &key_id).await?;
-    user_store
-        .delete_api_key(&key_id)
-        .await
-        .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
+    let user = get_current_user(&headers, &state).await?;
+    delete_for_owner(&state.full_db().user_store, &user, &key_id).await
+}
+
+pub async fn delete_user_api_key(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((user_id, key_id)): Path<(String, String)>,
+) -> AppResult<impl IntoResponse> {
+    let (_, owner) = manageable_owner(&state, &headers, &user_id).await?;
+    delete_for_owner(&state.full_db().user_store, &owner, &key_id).await
+}
+
+async fn delete_for_owner(
+    store: &UserStore,
+    owner: &User,
+    key_id: &str,
+) -> AppResult<Json<serde_json::Value>> {
+    require_owned_api_key(store, owner, key_id).await?;
+    store.delete_api_key(key_id).await.map_err(internal_error)?;
     Ok(Json(json!({ "success": true })))
 }
 
@@ -191,9 +239,13 @@ pub async fn get_api_key(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(key_id): Path<String>,
+    access: Option<axum::Extension<TokenAccess>>,
 ) -> AppResult<impl IntoResponse> {
-    let (_, _, api_key) = require_owned_api_key(&headers, &state, &key_id).await?;
-    Ok(Json(api_key_response(api_key).map_err(internal_error)?))
+    let user = get_current_user(&headers, &state).await?;
+    let api_key = require_owned_api_key(&state.full_db().user_store, &user, &key_id).await?;
+    Ok(Json(
+        api_key_response(api_key, TokenAccess::is_read_only(access)).map_err(internal_error)?,
+    ))
 }
 
 pub async fn update_api_key(
@@ -202,11 +254,53 @@ pub async fn update_api_key(
     Path(key_id): Path<String>,
     Json(body): Json<UpdateApiKeyRequest>,
 ) -> AppResult<impl IntoResponse> {
-    let (user, user_store, _) = require_owned_api_key(&headers, &state, &key_id).await?;
-    let is_admin = user.role.can_manage_system();
+    let user = get_current_user(&headers, &state).await?;
+    let caller_is_admin = user.role.can_manage_system();
+    update_for_owner(
+        &state.full_db().user_store,
+        &user,
+        &key_id,
+        body,
+        caller_is_admin,
+        false,
+    )
+    .await
+}
 
+pub async fn update_user_api_key(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((user_id, key_id)): Path<(String, String)>,
+    Json(body): Json<UpdateApiKeyRequest>,
+) -> AppResult<impl IntoResponse> {
+    let (admin, owner) = manageable_owner(&state, &headers, &user_id).await?;
+    update_for_owner(
+        &state.full_db().user_store,
+        &owner,
+        &key_id,
+        body,
+        admin.role.can_manage_system(),
+        true,
+    )
+    .await
+}
+
+async fn update_for_owner(
+    user_store: &UserStore,
+    owner: &User,
+    key_id: &str,
+    body: UpdateApiKeyRequest,
+    caller_is_admin: bool,
+    hide_key: bool,
+) -> AppResult<Json<ApiKeyResponse>> {
+    require_owned_api_key(user_store, owner, key_id).await?;
     let updated_key = user_store
-        .update_api_key(&key_id, body, is_admin)
+        .update_api_key(
+            key_id,
+            body,
+            caller_is_admin,
+            owner.role.can_manage_system(),
+        )
         .await
         .map_err(|e| match e {
             BalanceMutationError::BalanceChanged => AppError::new(
@@ -220,7 +314,9 @@ pub async fn update_api_key(
             }
         })?;
 
-    Ok(Json(api_key_response(updated_key).map_err(internal_error)?))
+    Ok(Json(
+        api_key_response(updated_key, hide_key).map_err(internal_error)?,
+    ))
 }
 
 pub async fn batch_delete_api_keys(
@@ -258,6 +354,7 @@ pub async fn get_apikey_presets(
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TransferToSubAccountRequest {
     pub amount_nano_usd: Option<String>,
     pub amount_usd: Option<String>,
@@ -302,12 +399,15 @@ pub async fn transfer_to_sub_account(
         .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?
         .ok_or_else(|| AppError::new(StatusCode::NOT_FOUND, "not_found", "API key not found"))?;
 
-    if api_key.user_id != user.id && !is_admin {
-        return Err(AppError::new(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "API key not found",
-        ));
+    if api_key.user_id != user.id {
+        if !is_admin {
+            return Err(AppError::new(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "API key not found",
+            ));
+        }
+        require_manageable_user(&state, &user, &api_key.user_id).await?;
     }
 
     let (key_balance, user_balance) = db

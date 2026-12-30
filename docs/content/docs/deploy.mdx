@@ -290,16 +290,16 @@ In **System Settings**, under **Site**, set **API Base URL** to `https://ai.exam
 
 `/health` needs no sign-in and returns `{"status":"ok"}` as long as the process is alive. It doesn't check the database or the upstreams.
 
-`/metrics` serves metrics in Prometheus format. Only admins can read it, and it takes a sign-in session, so an API key won't work. Create a separate admin account, sign in to the dashboard with it, and copy the value of `monoize_session` from the browser's cookies:
+`/metrics` serves metrics in Prometheus format. Create a [read-only access token with admin access](./automation.mdx) for Prometheus. Save it in a file readable only by Prometheus. A model API key won't work.
 
 ```yaml
 scrape_configs:
   - job_name: monoize
     scheme: https
     authorization:
-      credentials: urp_session_your_session
+      credentials_file: /etc/prometheus/monoize.token
     static_configs:
       - targets: ["ai.example.com"]
 ```
 
-When the session expires or the password of that account changes, scrapes start to return 401 and you need a new value. How long it lasts is set by **Session Duration** in **System Settings**. This value is as good as being signed in as an admin, so keep it safe.
+Replace the token before it expires. If scrapes fail, check whether the token expired or was revoked, and whether its owner is still an active admin.

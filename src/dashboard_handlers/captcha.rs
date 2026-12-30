@@ -1,6 +1,6 @@
+use super::extract::Json;
 use crate::app::AppState;
 use crate::captcha::{BuiltInCapError, BuiltInRedeemRequest};
-use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};

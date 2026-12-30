@@ -38,12 +38,60 @@ fn plan_common_values(plan: &ValidatedPlan, now: &str) -> Result<Vec<SeaValue>, 
     ])
 }
 
+impl BillingPlanPatch {
+    fn merge(self, current: BillingPlan) -> BillingPlanInput {
+        BillingPlanInput {
+            name: self.name.unwrap_or(current.name),
+            description: self.description.unwrap_or(current.description),
+            limit_5h_nano_usd: self.limit_5h_nano_usd.unwrap_or(current.limit_5h_nano_usd),
+            limit_24h_nano_usd: self
+                .limit_24h_nano_usd
+                .unwrap_or(current.limit_24h_nano_usd),
+            limit_7d_nano_usd: self.limit_7d_nano_usd.unwrap_or(current.limit_7d_nano_usd),
+            limit_30d_nano_usd: self
+                .limit_30d_nano_usd
+                .unwrap_or(current.limit_30d_nano_usd),
+            group_ids: self.group_ids.unwrap_or(current.group_ids),
+            model_limits: self.model_limits.unwrap_or(current.model_limits),
+            listed: self.listed.unwrap_or(current.listed),
+            prices: self.prices.unwrap_or_else(|| {
+                current
+                    .prices
+                    .into_iter()
+                    .map(|price| BillingPlanPriceInput {
+                        price_nano_usd: Some(price.price_nano_usd),
+                        price_usd: None,
+                        duration_seconds: price.duration_seconds,
+                    })
+                    .collect()
+            }),
+        }
+    }
+}
+
 impl UserStore {
-    pub(super) async fn validate_plan_groups(
+    async fn validate_plan_groups(
         &self,
+        tx: &DatabaseTransaction,
         group_ids: &[String],
     ) -> Result<Result<(), String>, String> {
-        if self.find_unknown_group_id(group_ids).await?.is_some() {
+        let ids = (1..=group_ids.len())
+            .map(|i| format!("${i}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let lock = if self.db.is_postgres() {
+            " FOR KEY SHARE"
+        } else {
+            ""
+        };
+        let rows = tx
+            .query_all_raw(self.db.stmt(
+                &format!("SELECT id FROM monoize_groups WHERE id IN ({ids}) ORDER BY id{lock}"),
+                group_ids.iter().map(|id| id.as_str().into()).collect(),
+            ))
+            .await
+            .map_err(|e| e.to_string())?;
+        if rows.len() != group_ids.len() {
             return Ok(Err("invalid_plan_groups".to_string()));
         }
         Ok(Ok(()))
@@ -173,9 +221,6 @@ impl UserStore {
             Ok(plan) => plan,
             Err(code) => return Ok(Err(code)),
         };
-        if let Err(code) = self.validate_plan_groups(&plan.group_ids).await? {
-            return Ok(Err(code));
-        }
         let id = uuid::Uuid::new_v4().to_string();
         let now = crate::timestamps::rfc3339(Timestamp::now());
         let mut values = Vec::with_capacity(11);
@@ -183,6 +228,9 @@ impl UserStore {
         values.extend(plan_common_values(&plan, &now)?);
         let write = self.db.write().await;
         let tx = write.begin().await.map_err(|error| error.to_string())?;
+        if let Err(code) = self.validate_plan_groups(&tx, &plan.group_ids).await? {
+            return Ok(Err(code));
+        }
         if self.plan_name_exists_on(&tx, None, &plan.name).await? {
             return Ok(Err("plan_name_exists".to_string()));
         }
@@ -210,33 +258,50 @@ impl UserStore {
     pub async fn update_billing_plan(
         &self,
         plan_id: &str,
-        input: BillingPlanInput,
+        patch: BillingPlanPatch,
     ) -> Result<Result<(), String>, String> {
-        let plan = match validate_plan_input(&input) {
-            Ok(plan) => plan,
-            Err(code) => return Ok(Err(code)),
+        let new_groups = match patch.group_ids.as_deref() {
+            Some(ids) => {
+                let ids = canonicalize_group_ids(ids);
+                if ids.is_empty() || ids.len() > MAX_GROUP_IDS {
+                    return Ok(Err("invalid_plan_groups".to_string()));
+                }
+                Some(ids)
+            }
+            None => None,
         };
-        if let Err(code) = self.validate_plan_groups(&plan.group_ids).await? {
-            return Ok(Err(code));
-        }
         let write = self.db.write().await;
         let tx = write.begin().await.map_err(|error| error.to_string())?;
+        // Lock referenced groups before the plan row to match delete_group's order.
+        if let Some(ids) = new_groups.as_deref()
+            && let Err(code) = self.validate_plan_groups(&tx, ids).await?
+        {
+            return Ok(Err(code));
+        }
         let lock_suffix = if self.db.is_postgres() {
             " FOR UPDATE"
         } else {
             ""
         };
-        if tx
+        let row = tx
             .query_one_raw(self.db.stmt(
-                &format!("SELECT id FROM billing_plans WHERE id = $1{lock_suffix}"),
+                &format!("SELECT {PLAN_COLUMNS} FROM billing_plans WHERE id = $1{lock_suffix}"),
                 vec![plan_id.into()],
             ))
             .await
             .map_err(|error| error.to_string())?
-            .is_none()
-        {
-            return Err("not_found".to_string());
-        }
+            .ok_or_else(|| "not_found".to_string())?;
+        let replace_prices = patch.prices.is_some();
+        let prices = if replace_prices {
+            Vec::new()
+        } else {
+            self.load_plan_prices_on(&tx, plan_id).await?
+        };
+        let input = patch.merge(row_to_plan(&row, prices)?);
+        let plan = match validate_plan_input(&input) {
+            Ok(plan) => plan,
+            Err(code) => return Ok(Err(code)),
+        };
         if self
             .plan_name_exists_on(&tx, Some(plan_id), &plan.name)
             .await?
@@ -259,21 +324,37 @@ impl UserStore {
             }
             return Err(message);
         }
-        tx.execute_raw(self.db.stmt(
-            "DELETE FROM billing_plan_prices WHERE plan_id = $1",
-            vec![plan_id.into()],
-        ))
-        .await
-        .map_err(|error| error.to_string())?;
-        self.insert_prices_tx(&tx, plan_id, &plan.prices, &now)
-            .await?;
+        if replace_prices {
+            tx.execute_raw(self.db.stmt(
+                "DELETE FROM billing_plan_prices WHERE plan_id = $1",
+                vec![plan_id.into()],
+            ))
+            .await
+            .map_err(|error| error.to_string())?;
+            self.insert_prices_tx(&tx, plan_id, &plan.prices, &now)
+                .await?;
+        }
         tx.commit().await.map_err(|error| error.to_string())?;
         Ok(Ok(()))
     }
 
-    pub async fn delete_billing_plan(&self, plan_id: &str) -> Result<(), String> {
+    pub async fn delete_billing_plan(&self, plan_id: &str) -> Result<Result<(), i64>, String> {
         let write = self.db.write().await;
         let tx = write.begin().await.map_err(|error| error.to_string())?;
+        // Plan-granting code creation and reactivation take a shared lock on this row.
+        if self.db.is_postgres() {
+            tx.query_one_raw(self.db.stmt(
+                "SELECT id FROM billing_plans WHERE id = $1 FOR UPDATE",
+                vec![plan_id.into()],
+            ))
+            .await
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| "not_found".to_string())?;
+        }
+        let count = self.active_code_count_tx(&tx, plan_id).await?;
+        if count > 0 {
+            return Ok(Err(count));
+        }
         let deleted = tx
             .execute_raw(self.db.stmt(
                 "DELETE FROM billing_plans WHERE id = $1",
@@ -291,6 +372,6 @@ impl UserStore {
         .await
         .map_err(|error| error.to_string())?;
         tx.commit().await.map_err(|error| error.to_string())?;
-        Ok(())
+        Ok(Ok(()))
     }
 }

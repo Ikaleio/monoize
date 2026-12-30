@@ -9,6 +9,26 @@ pub(crate) struct BillingLedgerEntry<'a> {
     pub(crate) created_at_rfc3339: &'a str,
 }
 
+pub(super) fn adjustment_meta(
+    actor: &str,
+    current: &LockedUserBalance,
+    balance: i128,
+    unlimited: bool,
+    note: Option<String>,
+) -> Value {
+    let mut meta = serde_json::json!({
+        "actor_user_id": actor,
+        "before_balance_nano_usd": current.balance.to_string(),
+        "after_balance_nano_usd": balance.to_string(),
+        "before_balance_unlimited": current.unlimited,
+        "after_balance_unlimited": unlimited,
+    });
+    if let Some(note) = note {
+        meta["note"] = Value::String(note);
+    }
+    meta
+}
+
 impl UserStore {
     pub(crate) async fn lock_user_balance_tx(
         &self,
@@ -189,13 +209,7 @@ impl UserStore {
         let delta = new_balance
             .checked_sub(current_balance)
             .ok_or_else(|| "balance delta overflow".to_string())?;
-        let meta = serde_json::json!({
-            "actor_user_id": actor_user_id,
-            "before_balance_nano_usd": current_balance.to_string(),
-            "after_balance_nano_usd": new_balance.to_string(),
-            "before_balance_unlimited": current_unlimited,
-            "after_balance_unlimited": new_unlimited,
-        });
+        let meta = adjustment_meta(actor_user_id, &current, new_balance, new_unlimited, None);
 
         self.insert_billing_ledger_tx(
             &tx,
@@ -221,6 +235,18 @@ impl UserStore {
         tx: &DatabaseTransaction,
         entry: BillingLedgerEntry<'_>,
     ) -> Result<(), BillingError> {
+        self.insert_ledger_entry_tx(tx, entry, None)
+            .await
+            .map(|_| ())
+    }
+
+    /// False means a keyed entry was already posted; the caller must not commit a second credit.
+    pub(crate) async fn insert_ledger_entry_tx(
+        &self,
+        tx: &DatabaseTransaction,
+        entry: BillingLedgerEntry<'_>,
+        idempotency_key: Option<&str>,
+    ) -> Result<bool, BillingError> {
         let BillingLedgerEntry {
             user_id,
             kind,
@@ -230,21 +256,25 @@ impl UserStore {
             created_at_rfc3339,
         } = entry;
         let id = uuid::Uuid::new_v4().to_string();
-        tx.execute_raw(self.db.stmt(
-            r#"INSERT INTO billing_ledger (id, user_id, kind, delta_nano_usd, balance_after_nano_usd, meta_json, created_at)
-               VALUES ($1, $2, $3, $4, $5, $6, $7)"#,
-            vec![
-                id.into(),
-                user_id.into(),
-                kind.into(),
-                delta_nano_usd.to_string().into(),
-                balance_after_nano_usd.map(|v| v.to_string()).into(),
-                meta.to_string().into(),
-                created_at_rfc3339.into(),
-            ],
-        ))
-        .await
-        .map_err(|e| BillingError::new(BillingErrorKind::Internal, e.to_string()))?;
-        Ok(())
+        let result = tx
+            .execute_raw(self.db.stmt(
+                "INSERT INTO billing_ledger (id, user_id, kind, delta_nano_usd, \
+             balance_after_nano_usd, meta_json, created_at, idempotency_key) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+             ON CONFLICT(idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING",
+                vec![
+                    id.into(),
+                    user_id.into(),
+                    kind.into(),
+                    delta_nano_usd.to_string().into(),
+                    balance_after_nano_usd.map(|v| v.to_string()).into(),
+                    meta.to_string().into(),
+                    created_at_rfc3339.into(),
+                    idempotency_key.into(),
+                ],
+            ))
+            .await
+            .map_err(|e| BillingError::new(BillingErrorKind::Internal, e.to_string()))?;
+        Ok(result.rows_affected() == 1)
     }
 }

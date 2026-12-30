@@ -15,23 +15,24 @@ impl UserStore {
     pub async fn get_users_today_usage(
         &self,
         today_start: &str,
+        users: &[crate::users::User],
     ) -> Result<Vec<crate::users::UserTodayUsage>, String> {
         let is_sqlite = self.db.is_sqlite();
         let today_start_unix_ms = crate::timestamps::parse(today_start)
             .map_err(|e| e.to_string())?
             .as_millisecond();
         let charge_columns = charge_aggregate_columns(!is_sqlite);
+        let mut values = vec![today_start_unix_ms.into()];
+        let filter = crate::users::store::user_page_filter(users, &mut values);
         let sql = format!(
             "SELECT rl.user_id, {charge_columns}, COUNT(*) AS call_count \
              FROM request_logs rl \
              WHERE rl.created_at_unix_ms >= $1 \
                AND rl.created_at_unix_ms IS NOT NULL \
-               AND rl.user_id IS NOT NULL \
+               AND rl.user_id IS NOT NULL{filter} \
              GROUP BY rl.user_id"
         );
-        let rows = self
-            .usage_report(self.db.stmt(&sql, vec![today_start_unix_ms.into()]))
-            .await?;
+        let rows = self.usage_report(self.db.stmt(&sql, values)).await?;
 
         rows.into_iter()
             .map(|row| {

@@ -224,6 +224,7 @@ fn charge_work(work: &Work<'_, '_>, inputs: &SettlementInputs<'_>) -> Result<Tok
 
 /// A request that nobody sent, to try a sheet on.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Trial {
     pub sheet: Value,
     #[serde(default)]
@@ -236,7 +237,7 @@ pub struct Trial {
 }
 
 #[derive(Default, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 struct Images {
     input: u64,
     output: u64,

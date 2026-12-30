@@ -1,6 +1,6 @@
+use crate::dashboard_handlers::extract::Json;
 use crate::{app::AppState, dashboard_handlers::session_helpers::require_admin};
 use axum::{
-    Json,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
@@ -106,7 +106,7 @@ pub async fn test_channel(
         &state.gateway,
         &provider,
         &channel_id,
-        body,
+        body.map(|Json(input)| axum::Json(input)),
         routing_config_revision,
     )
     .await

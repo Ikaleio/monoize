@@ -88,6 +88,7 @@ sea-orm = { version = "2.0.4", default-features = false, features = ["sqlx-sqlit
 sea-orm-migration = { version = "2.0.4", path = "vendor/sea-orm-migration", default-features = false, features = ["sqlx-sqlite", "sqlx-postgres", "runtime-tokio-rustls"] }
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
+serde_path_to_error = "0.1.20"
 sha2.workspace = true
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "sqlite", "postgres"] }
 tempfile.workspace = true

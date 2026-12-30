@@ -568,6 +568,7 @@ pub struct UpdateMonoizeProviderInput {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ReorderProvidersInput {
     pub provider_ids: Vec<String>,
     pub expected_updated_at: Option<HashMap<String, Timestamp>>,

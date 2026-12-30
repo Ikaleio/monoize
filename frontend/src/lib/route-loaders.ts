@@ -77,6 +77,9 @@ const usersRoute = createPreloadable(
       default: (await import("@/pages/users")).UsersPage,
     })),
 );
+const codesRoute = createPreloadable(
+  features.accounts && features.billing && (() => import("@/pages/codes")),
+);
 const groupsRoute = createPreloadable(
   features.groups &&
     (async () => ({
@@ -171,6 +174,7 @@ export const ProvidersPage = providersRoute.Component;
 export const ApiKeysPage = apiKeysRoute.Component;
 export const AnnouncementsPage = announcementsRoute.Component;
 export const UsersPage = usersRoute.Component;
+export const CodesPage = codesRoute.Component;
 export const GroupsPage = groupsRoute.Component;
 export const BillingPlansPage = billingPlansRoute.Component;
 export const SettingsPage = settingsRoute.Component;
@@ -207,6 +211,7 @@ const ROUTE_PRELOADERS: Record<string, () => Promise<unknown>> = {
   "/dashboard/plans": billingPlansRoute.preload,
   "/dashboard/payments": paymentsRoute.preload,
   "/dashboard/users": usersRoute.preload,
+  "/dashboard/codes": codesRoute.preload,
   "/dashboard/admin-announcements": announcementsRoute.preload,
   "/dashboard/admin-settings": settingsRoute.preload,
   "/settings": userSettingsRoute.preload,

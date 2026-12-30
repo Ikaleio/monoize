@@ -13,7 +13,7 @@ pub(crate) mod store;
 
 pub use groups::{CreateGroupInput, Group, GroupStoreError, ReorderGroupsInput, UpdateGroupInput};
 pub use plans::{
-    BillingPlan, BillingPlanInput, BillingPlanPrice, BillingPlanPriceInput,
+    BillingPlan, BillingPlanInput, BillingPlanPatch, BillingPlanPrice, BillingPlanPriceInput,
     BillingPlanSubscription, BillingPlanUsageWindows, PlanChargeAllocation, PlanWindowUsage,
 };
 pub(crate) use plans::{PlanCapacity, PlanChargeRequest};
@@ -206,8 +206,10 @@ pub struct ApiKey {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RegisterUserError {
+pub(crate) enum RegisterUserError {
     RegistrationDisabled,
+    InviteRequired,
+    Invite(store::codes::CodeError),
     UsernameExists,
     Storage(String),
 }

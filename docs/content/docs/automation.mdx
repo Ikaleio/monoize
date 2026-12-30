@@ -1,0 +1,115 @@
+---
+title: Automate the dashboard
+description: Give a script an access token, credit a user without paying twice, manage Channels and API keys, and issue redemption codes.
+---
+
+Use an **access token** (`mat_…`) for the standard edition's dashboard API. Use an [API key](./api-keys.mdx) (`sk-…`) for model requests. Send dashboard requests to the primary, not a replica.
+
+## Give a script access
+
+Open **Account Settings → Access tokens → Create token**. Name it after the job, choose an expiry, and copy the token into your secret store. You only see it once. Each account can have 50 tokens. To replace one, switch the script to a new token, then revoke the old one.
+
+- **Read-only** allows GET and HEAD. It hides API key secrets. Even a read-only admin can't list invite or redemption codes: anyone who sees a code can use it. A writable admin token is required for those lists.
+- Turn off **Read-only** to let a script use your own account: it can see and create your API keys, buy plans, redeem codes and top up. This can spend your balance.
+- Turn on **Admin access** only for jobs that need it. Without it, even an admin's token acts as an ordinary user. A token never has super admin privileges. It can't change an administrator's username, password, role or two-factor authentication, but it can adjust the balance and plan of every account that its owner may manage, including the owner's own. Demotion removes admin access immediately. Disabling the owner stops the token from working.
+- A token can't manage access tokens, change sign-in settings or edit its owner through the admin user routes. Of the `/auth/` endpoints, only `GET /auth/me` is available.
+
+Creating, listing and revoking access tokens require a signed-in session. `POST /api/dashboard/access-tokens` takes `name` (1–64 characters), `expires_in_days` (positive whole days or `null` for no expiry), `read_only` and `admin` (booleans). The 201 response includes `token`. GET on the same path lists the tokens without secrets. Use DELETE on `/api/dashboard/access-tokens/{id}` to revoke one.
+
+## Find a user
+
+The examples use Bash, curl 7.82 or newer, and jq. Set `MONOIZE_TOKEN` in the environment. Use an admin token for these examples and allow writes for everything after the lookup. Replace the site and username.
+
+```bash
+set -euo pipefail
+API=https://ai.example.com/api/dashboard
+AUTH="Authorization: Bearer $MONOIZE_TOKEN"
+USER_ID=$(curl -sS --fail-with-body -H "$AUTH" -G "$API/users" \
+  --data-urlencode 'username=alice' | jq -er '.[0].id')
+```
+
+`username` is exact. Use `search` to match part of a username or email. `limit` accepts 1–200, `offset` starts at 0, and omitting `limit` returns all matches from that offset. The body is an array. `X-Total-Count` counts all matches before pagination.
+
+## Credit a user safely
+
+Keep one `Idempotency-Key` per adjustment, for example your permanent order ID. If the connection drops, repeat the request **with the same key and body**. Don't generate a new key for a retry.
+
+```bash
+curl -sS --fail-with-body --retry 3 --max-time 20 -H "$AUTH" \
+  -H 'Idempotency-Key: order-419' \
+  --json '{"delta_usd":"5.25","note":"Order 419"}' \
+  "$API/users/$USER_ID/balance-adjustments"
+```
+
+The first response is 201 with `balance_nano_usd`, `balance_usd` and `replayed: false`. A retry returns 200, `replayed: true` and the balance just after that adjustment, even if the user has spent money since. The key is required (1–128 characters) and scoped to the account making the request. Reusing it for a different user, amount or note returns 409 `idempotency_key_reused`.
+
+Send exactly one signed amount as a string: `delta_usd` (up to nine decimal places) or `delta_nano_usd` (integer, one billion per dollar). Negative amounts deduct money. The optional note is visible to the user and can be up to 200 characters.
+
+## Add a Channel
+
+Find the Provider's `id` in `GET /api/dashboard/providers` and set `PROVIDER_ID`. Export `UPSTREAM_KEY` in the environment (`export UPSTREAM_KEY=...`) so `jq` can read it. The 201 response gives you the new Channel's `id`, never the upstream key.
+
+```bash
+CHANNELS="$API/providers/$PROVIDER_ID/channels"
+CHANNEL_ID=$(jq -cn '{name:"backup",provider_type:"responses",
+  base_url:"https://api.openai.com",api_key:env.UPSTREAM_KEY,
+  models:{"gpt-4.1-mini":{}}}' | \
+  curl -sS --fail-with-body -H "$AUTH" --json @- "$CHANNELS" | jq -er .id)
+```
+
+### Rotate the upstream key
+
+Export `NEW_UPSTREAM_KEY` with the replacement. Omit `api_key` in other edits to keep it.
+
+```bash
+jq -cn '{api_key:env.NEW_UPSTREAM_KEY}' | \
+  curl -sS --fail-with-body -X PATCH -H "$AUTH" --json @- "$CHANNELS/$CHANNEL_ID"
+```
+
+### Disable just this Channel
+
+```bash
+curl -sS --fail-with-body -X PATCH -H "$AUTH" \
+  --json '{"enabled":false}' "$CHANNELS/$CHANNEL_ID"
+```
+
+PATCH uses JSON Merge Patch. Omitted fields stay as they are. `null` clears an optional setting. Objects merge by name: `{"models":{"old":null,"new":{}}}` removes `old` and adds `new` without replacing the rest. Arrays are replaced. DELETE on the same URL removes the Channel. A Provider needs at least one Channel and at least one model across its Channels.
+
+To reject concurrent changes, send the Provider's `updated_at` as `expected_updated_at` in the POST or PATCH body, or as a query parameter on DELETE. A stale value gives 409 `provider_conflict`. Otherwise you can edit one Channel without fetching or resending the others.
+
+## Create an API key for a user
+
+This writes the secret to a private file instead of printing it. Deliver it securely, then remove the file. The admin API returns the full key only at creation.
+
+```bash
+KEY_FILE=$(mktemp)
+curl -sS --fail-with-body -H "$AUTH" --json '{"name":"job","expires_in_days":30}' \
+  "$API/users/$USER_ID/api-keys" | jq -er .key > "$KEY_FILE"
+```
+
+The owner's key limit and group permissions apply. For fixed groups, send `group_routing_mode: "custom"` with a nonempty `group_ids` array. GET on the collection lists IDs. To disable one key, PUT `{"enabled":false}` to `/api/dashboard/users/{user_id}/api-keys/{key_id}`. DELETE there removes it.
+
+## Issue redemption codes
+
+This creates three codes for existing accounts. Each can credit one person $5. Keep the 201 response private. A second POST creates another batch, so don't retry blindly.
+
+```bash
+CODES_FILE=$(mktemp)
+curl -sS --fail-with-body -H "$AUTH" \
+  --json '{"count":3,"credit_usd":"5","max_users":1,"note":"test"}' \
+  "$API/redemption-codes" > "$CODES_FILE"
+```
+
+The response is an array; each item has a `code`. `count` accepts 1–1000. A user can redeem each code once, in **Wallet** or with `POST /api/dashboard/redemptions` and `{"code":"…"}`. To grant a plan, include `plan_id` and `plan_duration_seconds`, with or without credit. Plans don't stack. If a user already has one, the code isn't used and no credit is applied. For new accounts, use [invite codes](./users-and-groups.mdx) instead.
+
+`PUT /api/dashboard/billing-plans/{id}` changes only the fields you send. Set a limit such as `limit_5h_nano_usd` to `null` to clear it. Omit `prices` to keep the existing prices and their IDs. Sending `prices` replaces the entire list.
+
+## Handle errors
+
+Check the HTTP status and `error.code`, not the wording of `message`. `param` identifies the field when available. For example, an invalid user role returns 400:
+
+```json
+{"error":{"type":"invalid_request_error","code":"invalid_role","param":"role","message":"role must be user, admin or super_admin"}}
+```
+
+A malformed body, unknown body field or invalid query value returns 400 `invalid_request`. For 401, check the token and expiry. For 403 `token_read_only`, the operation requires write access. For 403 `token_not_allowed`, check the restrictions above. Don't retry a 409 until you've resolved the conflict.

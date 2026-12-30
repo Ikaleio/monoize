@@ -1,16 +1,7 @@
 use super::*;
+use crate::users::store::BillingLedgerEntry;
 
 mod refunds;
-
-struct RechargeLedgerInsert<'a> {
-    user_id: &'a str,
-    kind: &'a str,
-    delta_nano_usd: i128,
-    balance_after_nano_usd: i128,
-    meta: &'a Value,
-    idempotency_key: &'a str,
-    created_at: &'a str,
-}
 
 impl UserStore {
     // ------------------------------------------------------------------
@@ -308,19 +299,20 @@ impl UserStore {
 
         let meta = ledger_meta(order, verified.provider_order_id.as_deref(), None);
         let inserted = self
-            .insert_recharge_ledger_tx(
+            .insert_ledger_entry_tx(
                 &tx,
-                RechargeLedgerInsert {
+                BillingLedgerEntry {
                     user_id: &order.user_id,
                     kind: "recharge",
                     delta_nano_usd: order.credit_nano_usd,
-                    balance_after_nano_usd: new_balance,
+                    balance_after_nano_usd: Some(new_balance),
                     meta: &meta,
-                    idempotency_key: &format!("recharge:{}", order.id),
-                    created_at: &now,
+                    created_at_rfc3339: &now,
                 },
+                Some(&format!("recharge:{}", order.id)),
             )
-            .await?;
+            .await
+            .map_err(|error| error.message)?;
         // RC-N8: the unique idempotency key is the independent second
         // barrier — a conflict rolls back the entire transaction.
         if !inserted {
@@ -459,43 +451,5 @@ impl UserStore {
         .await
         .map_err(|e| e.to_string())?;
         Ok(())
-    }
-
-    /// RC-L3 ledger insert. Returns `false` when the idempotency key already
-    /// exists, in which case the caller must roll back the transaction.
-    async fn insert_recharge_ledger_tx(
-        &self,
-        tx: &DatabaseTransaction,
-        entry: RechargeLedgerInsert<'_>,
-    ) -> Result<bool, String> {
-        let RechargeLedgerInsert {
-            user_id,
-            kind,
-            delta_nano_usd,
-            balance_after_nano_usd,
-            meta,
-            idempotency_key,
-            created_at,
-        } = entry;
-        let result = tx
-            .execute_raw(self.db.stmt(
-                "INSERT INTO billing_ledger (id, user_id, kind, delta_nano_usd, \
-                 balance_after_nano_usd, meta_json, created_at, idempotency_key) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
-                 ON CONFLICT(idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING",
-                vec![
-                    uuid::Uuid::new_v4().to_string().into(),
-                    user_id.into(),
-                    kind.into(),
-                    delta_nano_usd.to_string().into(),
-                    balance_after_nano_usd.to_string().into(),
-                    meta.to_string().into(),
-                    created_at.into(),
-                    idempotency_key.into(),
-                ],
-            ))
-            .await
-            .map_err(|e| e.to_string())?;
-        Ok(result.rows_affected() > 0)
     }
 }

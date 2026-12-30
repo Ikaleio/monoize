@@ -1,9 +1,9 @@
+use super::extract::Json;
 use crate::app::AppState;
 use crate::dashboard_handlers::session_helpers::{get_current_user, require_admin};
 use crate::users::{
     CreateGroupInput, Group, GroupStoreError, ReorderGroupsInput, UpdateGroupInput,
 };
-use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use monoize_core::error::{AppError, AppResult};

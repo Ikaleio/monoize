@@ -27,6 +27,7 @@ import {
   BillingPlansPage,
   CapabilitiesPage,
   ClientsPage,
+  CodesPage,
   CustomTransformsPage,
   GroupsPage,
   LoginPage,
@@ -228,6 +229,7 @@ export const router = createBrowserRouter([
                       features.billing && { path: "plans", ...page("nav.billingPlans", <BillingPlansPage />, { headerActions: 1, rows: 3, columns: 6 }) },
                       features.billing && { path: "payments", ...page("nav.payments", <PaymentsPage />) },
                       features.accounts && { path: "users", ...page("nav.users", <UsersPage />, { headerActions: 1 }) },
+                      features.accounts && features.billing && { path: "codes", ...page("nav.codes", <CodesPage />, { headerActions: 1, columns: 7 }) },
                       features.announcements && {
                         path: "admin-announcements",
                         ...page("nav.manageAnnouncements", <AnnouncementsPage admin />, { skeleton: "rows", headerActions: 1 }),

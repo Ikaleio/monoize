@@ -349,11 +349,12 @@ const SITE_ENTRIES = [
     ],
   },
   {
-    id: "registration_enabled",
+    id: "registration_mode",
     group: "access.registration",
-    labelKey: "settings.allowRegistration",
+    labelKey: "settings.registrationMode",
+    descriptionKey: "settings.registrationModeHelp",
     keywordsKey: "settings.keywordsRegistration",
-    fields: ["registration_enabled"],
+    fields: ["registration_mode"],
   },
   {
     id: "captcha_enabled",

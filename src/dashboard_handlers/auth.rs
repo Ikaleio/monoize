@@ -1,3 +1,4 @@
+use super::extract::Json;
 use crate::app::AppState;
 use crate::captcha::CapVerifyError;
 use crate::dashboard_handlers::session_helpers::{
@@ -6,7 +7,6 @@ use crate::dashboard_handlers::session_helpers::{
 use crate::db::WriteTransaction;
 use crate::users::currency::format_nano_to_usd;
 use crate::users::{RegisterUserError, User, UserRole, UserStore, UserTodayUsage};
-use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -18,14 +18,17 @@ use serde_json::json;
 const NONEXISTENT_USER_PASSWORD_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$bW9ub2l6ZS1mYWtlLXNhbHQ$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RegisterRequest {
     pub username: String,
     pub password: String,
+    pub invite_code: Option<String>,
     #[serde(default)]
     pub captcha_token: String,
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LoginRequest {
     pub username: String,
     pub password: String,
@@ -232,6 +235,7 @@ pub(super) async fn finish_login(
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateMeRequest {
     #[serde(
         default,
@@ -241,6 +245,7 @@ pub struct UpdateMeRequest {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ChangePasswordRequest {
     pub current_password: String,
     pub new_password: String,
@@ -280,13 +285,18 @@ pub async fn register(
         ));
     }
 
-    let registration_enabled = settings_store
-        .is_registration_enabled()
+    let session_ttl_days = settings_store
+        .get_session_ttl_days()
         .await
         .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
 
-    let user = user_store
-        .register_user_atomic(&body.username, &body.password, registration_enabled)
+    let registered = user_store
+        .register_user_atomic(
+            &body.username,
+            &body.password,
+            body.invite_code.as_deref(),
+            session_ttl_days,
+        )
         .await
         .map_err(|error| match error {
             RegisterUserError::RegistrationDisabled => AppError::new(
@@ -294,6 +304,13 @@ pub async fn register(
                 "registration_disabled",
                 "user registration is currently disabled",
             ),
+            RegisterUserError::InviteRequired => AppError::new(
+                StatusCode::BAD_REQUEST,
+                "invite_required",
+                "an invite code is required to register",
+            )
+            .with_param("invite_code"),
+            RegisterUserError::Invite(error) => super::codes::invite_error(error),
             RegisterUserError::UsernameExists => AppError::new(
                 StatusCode::CONFLICT,
                 "username_exists",
@@ -304,23 +321,14 @@ pub async fn register(
             }
         })?;
 
+    let mut user = UserResponse::from(registered.user);
+    user.active_plan_group_ids = registered.active_plan_group_ids;
     if user.role.can_manage_system() {
+        user.legacy_bare_startup = crate::app::is_legacy_bare_startup();
         state.update_settings_changed.notify_one();
     }
-    let session_ttl_days = settings_store
-        .get_session_ttl_days()
-        .await
-        .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
-
-    let session = user_store
-        .create_session(&user.id, session_ttl_days)
-        .await
-        .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
-
+    let session = registered.session;
     let cookie = build_session_cookie(&session.token, session_ttl_days);
-    let user = user_response_from_store(user_store, user)
-        .await
-        .map_err(map_user_response_error)?;
     let body = Json(AuthResponse {
         token: session.token,
         user,

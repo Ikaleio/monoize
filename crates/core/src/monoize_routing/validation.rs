@@ -380,12 +380,27 @@ fn validate_channels(
     channels: &[CreateMonoizeChannelInput],
     require_api_key: bool,
 ) -> Result<(), String> {
-    if channels.is_empty() {
+    validate_channel_set(
+        !channels.is_empty(),
+        channels.iter().any(|c| !c.models.is_empty()),
+    )?;
+    validate_channel_inputs(channels, require_api_key)
+}
+
+pub fn validate_channel_set(has_channels: bool, has_models: bool) -> Result<(), String> {
+    if !has_channels {
         return Err("channels must not be empty".to_string());
     }
-    if !channels.iter().any(|channel| !channel.models.is_empty()) {
+    if !has_models {
         return Err("at least one channel must define a model".to_string());
     }
+    Ok(())
+}
+
+pub fn validate_channel_inputs(
+    channels: &[CreateMonoizeChannelInput],
+    require_api_key: bool,
+) -> Result<(), String> {
     let mut ids = HashSet::new();
     for (index, c) in channels.iter().enumerate() {
         if c.name.trim().is_empty() {

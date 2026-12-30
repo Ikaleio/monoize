@@ -24,7 +24,7 @@ export interface FailureClassificationRule {
 }
 
 export interface SystemSettings {
-  registration_enabled: boolean;
+  registration_mode: "open" | "invite" | "closed";
   captcha_enabled: boolean;
   session_ttl_days: number;
   api_key_max_per_user: number;
@@ -77,7 +77,7 @@ export interface SystemSettings {
 }
 
 export interface PublicSystemSettings {
-  registration_enabled: boolean;
+  registration_mode: SystemSettings["registration_mode"];
   captcha_enabled: boolean;
   site_name: string;
   site_description: string;

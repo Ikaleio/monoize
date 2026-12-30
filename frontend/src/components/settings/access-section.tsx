@@ -1,10 +1,11 @@
 import { TriangleAlert } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import { StatusAlert } from "@/components/ui/status";
 import type { SystemSettings } from "@/lib/api";
 import { ServerGroup } from "./server-group";
-import { SettingsGroup } from "./settings-layout";
+import { SettingBlock, SettingsGroup } from "./settings-layout";
 import { NumberRow, SwitchRow } from "./settings-rows";
 import type { ServerDraft } from "./use-server-settings";
 
@@ -21,7 +22,7 @@ export function AccessSection({ settings, onChange, server }: AccessSectionProps
 
   return (
     <>
-      {settings.registration_enabled && !settings.captcha_enabled ? (
+      {settings.registration_mode === "open" && !settings.captcha_enabled ? (
         <StatusAlert
           variant="warning"
           icon={<TriangleAlert className="size-4" aria-hidden="true" />}
@@ -31,11 +32,16 @@ export function AccessSection({ settings, onChange, server }: AccessSectionProps
       ) : null}
 
       <SettingsGroup id="access.registration">
-        <SwitchRow
-          id="registration_enabled"
-          checked={settings.registration_enabled}
-          onCheckedChange={(registration_enabled) => onChange({ registration_enabled })}
-        />
+        <SettingBlock id="registration_mode" inRowGroup>
+          <SegmentedControl
+            ariaLabel={t("settings.registrationMode")}
+            options={["open", "invite", "closed"] as const}
+            label={(mode) => t(`settings.registrationModes.${mode}`)}
+            value={settings.registration_mode}
+            onChange={(registration_mode) => onChange({ registration_mode })}
+            className="max-sm:w-full max-sm:[&>button]:flex-1 max-sm:[&>button]:px-2"
+          />
+        </SettingBlock>
       </SettingsGroup>
 
       <SettingsGroup id="access.session">

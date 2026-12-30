@@ -13,11 +13,23 @@ const USER_REFRESH_INTERVAL_MS = 60000;
 interface AuthContextType {
   user: User | null;
   loading: boolean;
-  login: (username: string, password: string, captchaToken: string) => Promise<string | undefined>;
+  login: (
+    username: string,
+    password: string,
+    captchaToken: string,
+  ) => Promise<string | undefined>;
   verifyLogin: (challenge: string, code: string) => Promise<void>;
   loginWithPasskey: (captchaToken: string) => Promise<void>;
-  register: (username: string, password: string, captchaToken: string) => Promise<void>;
-  changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
+  register: (
+    username: string,
+    password: string,
+    captchaToken: string,
+    inviteCode?: string,
+  ) => Promise<void>;
+  changePassword: (
+    currentPassword: string,
+    newPassword: string,
+  ) => Promise<void>;
   logout: () => Promise<void>;
   refreshUser: () => Promise<void>;
 }
@@ -35,7 +47,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   });
   const sessionUser = sessionActive ? (data ?? null) : null;
   const user = features.accounts ? sessionUser : LOCAL_USER;
-  const loading = features.accounts && sessionActive && data === undefined && !error;
+  const loading =
+    features.accounts && sessionActive && data === undefined && !error;
 
   useEffect(() => {
     return subscribeDashboardUnauthorized(() => {
@@ -54,7 +67,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await mutate();
   };
 
-  const login = async (username: string, password: string, captchaToken: string) => {
+  const login = async (
+    username: string,
+    password: string,
+    captchaToken: string,
+  ) => {
     const response = await api.login(username, password, captchaToken);
     if ("challenge" in response) return response.challenge;
     await adoptSession(response.user);
@@ -70,12 +87,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await adoptSession(response.user);
   };
 
-  const register = async (username: string, password: string, captchaToken: string) => {
-    const response = await api.register(username, password, captchaToken);
+  const register = async (
+    username: string,
+    password: string,
+    captchaToken: string,
+    inviteCode?: string,
+  ) => {
+    const response = await api.request<{ user: User }>("/auth/register", {
+      method: "POST",
+      body: JSON.stringify({
+        username,
+        password,
+        captcha_token: captchaToken,
+        invite_code: inviteCode,
+      }),
+    });
     await adoptSession(response.user);
   };
 
-  const changePassword = async (currentPassword: string, newPassword: string) => {
+  const changePassword = async (
+    currentPassword: string,
+    newPassword: string,
+  ) => {
     const response = await api.changePassword(currentPassword, newPassword);
     await adoptSession(response.user);
   };
@@ -91,7 +124,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   return (
     <AuthContext.Provider
-      value={{ user, loading, login, verifyLogin, loginWithPasskey, register, changePassword, logout, refreshUser }}
+      value={{
+        user,
+        loading,
+        login,
+        verifyLogin,
+        loginWithPasskey,
+        register,
+        changePassword,
+        logout,
+        refreshUser,
+      }}
     >
       {children}
     </AuthContext.Provider>

@@ -1,42 +1,14 @@
+use super::extract::Json;
 use crate::app::AppState;
+use crate::dashboard_handlers::session_helpers::require_fundable_user;
 use crate::users::currency::format_nano_to_usd;
-use crate::users::{
-    BillingPlan, BillingPlanInput, BillingPlanPrice, BillingPlanPriceInput, User, UserRole,
-};
-use axum::Json;
+use crate::users::{BillingPlan, BillingPlanInput, BillingPlanPatch, BillingPlanPrice};
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use monoize_core::error::{AppError, AppResult};
 use serde::Deserialize;
 use serde_json::json;
-
-#[derive(Debug, Deserialize)]
-pub struct BillingPlanPriceRequest {
-    pub price_nano_usd: Option<String>,
-    pub price_usd: Option<String>,
-    pub duration_seconds: i64,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct CreateBillingPlanRequest {
-    pub name: String,
-    #[serde(default)]
-    pub description: String,
-    pub limit_5h_nano_usd: Option<String>,
-    pub limit_24h_nano_usd: Option<String>,
-    pub limit_7d_nano_usd: Option<String>,
-    pub limit_30d_nano_usd: Option<String>,
-    pub group_ids: Vec<String>,
-    #[serde(default)]
-    pub model_limits: Vec<String>,
-    #[serde(default)]
-    pub listed: bool,
-    #[serde(default)]
-    pub prices: Vec<BillingPlanPriceRequest>,
-}
-
-pub type UpdateBillingPlanRequest = CreateBillingPlanRequest;
 
 #[derive(Debug, serde::Serialize)]
 pub struct BillingPlanPriceResponse {
@@ -100,29 +72,6 @@ impl From<BillingPlan> for BillingPlanResponse {
     }
 }
 
-fn plan_input(body: CreateBillingPlanRequest) -> BillingPlanInput {
-    BillingPlanInput {
-        name: body.name,
-        description: body.description,
-        limit_5h_nano_usd: body.limit_5h_nano_usd,
-        limit_24h_nano_usd: body.limit_24h_nano_usd,
-        limit_7d_nano_usd: body.limit_7d_nano_usd,
-        limit_30d_nano_usd: body.limit_30d_nano_usd,
-        group_ids: body.group_ids,
-        model_limits: body.model_limits,
-        listed: body.listed,
-        prices: body
-            .prices
-            .into_iter()
-            .map(|price| BillingPlanPriceInput {
-                price_nano_usd: price.price_nano_usd,
-                price_usd: price.price_usd,
-                duration_seconds: price.duration_seconds,
-            })
-            .collect(),
-    }
-}
-
 fn map_plan_error(error: String) -> AppError {
     match error.as_str() {
         "plan_name_exists" => AppError::new(
@@ -130,13 +79,48 @@ fn map_plan_error(error: String) -> AppError {
             "plan_name_exists",
             "a billing plan with this name already exists",
         ),
-        "invalid_plan_name"
-        | "invalid_plan_description"
-        | "invalid_plan_limits"
-        | "invalid_plan_groups"
-        | "invalid_plan_prices"
-        | "invalid_plan_price_duration"
-        | "invalid_plan_duration" => AppError::new(StatusCode::BAD_REQUEST, error.clone(), error),
+        "invalid_plan_name" => AppError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_plan_name",
+            "name must be 1–100 characters",
+        )
+        .with_param("name"),
+        "invalid_plan_description" => AppError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_plan_description",
+            "description must be at most 1000 characters",
+        )
+        .with_param("description"),
+        "invalid_plan_limits" => AppError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_plan_limits",
+            "supply at least one positive integer spending limit",
+        )
+        .with_param("limit_5h_nano_usd"),
+        "invalid_plan_groups" => AppError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_plan_groups",
+            "supply 1–32 existing group IDs",
+        )
+        .with_param("group_ids"),
+        "invalid_plan_prices" => AppError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_plan_prices",
+            "prices must have positive amounts and unique durations; listed plans require at least one price",
+        )
+        .with_param("prices"),
+        "invalid_plan_price_duration" => AppError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_plan_price_duration",
+            "price duration_seconds must be a positive multiple of 86400 (whole days)",
+        )
+        .with_param("prices"),
+        "invalid_plan_duration" => AppError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_plan_duration",
+            "duration_seconds must be a positive integer within the supported timestamp range",
+        )
+        .with_param("duration_seconds"),
         "not_found" => AppError::new(StatusCode::NOT_FOUND, "not_found", "plan not found"),
         "plan_not_available" => AppError::new(
             StatusCode::CONFLICT,
@@ -158,38 +142,6 @@ fn map_plan_error(error: String) -> AppError {
         }
         _ => AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", error),
     }
-}
-
-async fn require_manageable_user(
-    state: &AppState,
-    current_user: &User,
-    user_id: &str,
-) -> AppResult<User> {
-    let target_user = state
-        .full_db()
-        .user_store
-        .get_user_by_id(user_id)
-        .await
-        .map_err(|error| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", error))?
-        .ok_or_else(|| AppError::new(StatusCode::NOT_FOUND, "not_found", "user not found"))?;
-    if target_user.role == UserRole::SuperAdmin && current_user.role != UserRole::SuperAdmin {
-        return Err(AppError::new(
-            StatusCode::FORBIDDEN,
-            "forbidden",
-            "only super admin can modify super admin accounts",
-        ));
-    }
-    if target_user.role == UserRole::Admin
-        && current_user.id != target_user.id
-        && current_user.role != UserRole::SuperAdmin
-    {
-        return Err(AppError::new(
-            StatusCode::FORBIDDEN,
-            "forbidden",
-            "only super admin can modify other admin accounts",
-        ));
-    }
-    Ok(target_user)
 }
 
 pub async fn list_billing_plans(
@@ -248,13 +200,13 @@ pub async fn get_billing_plan_subscription(
 pub async fn create_billing_plan(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(body): Json<CreateBillingPlanRequest>,
+    Json(body): Json<BillingPlanInput>,
 ) -> AppResult<impl IntoResponse> {
     crate::dashboard_handlers::session_helpers::require_admin(&headers, &state).await?;
     match state
         .full_db()
         .user_store
-        .create_billing_plan(plan_input(body))
+        .create_billing_plan(body)
         .await
         .map_err(map_plan_error)?
     {
@@ -267,13 +219,13 @@ pub async fn update_billing_plan(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(plan_id): Path<String>,
-    Json(body): Json<UpdateBillingPlanRequest>,
+    Json(body): Json<BillingPlanPatch>,
 ) -> AppResult<impl IntoResponse> {
     crate::dashboard_handlers::session_helpers::require_admin(&headers, &state).await?;
     match state
         .full_db()
         .user_store
-        .update_billing_plan(&plan_id, plan_input(body))
+        .update_billing_plan(&plan_id, body)
         .await
         .map_err(map_plan_error)?
     {
@@ -293,11 +245,19 @@ pub async fn delete_billing_plan(
         .user_store
         .delete_billing_plan(&plan_id)
         .await
-        .map_err(map_plan_error)?;
+        .map_err(map_plan_error)?
+        .map_err(|count| {
+            AppError::new(
+                StatusCode::CONFLICT,
+                "plan_used_by_codes",
+                format!("{count} active code(s) grant this plan. Disable or delete them first."),
+            )
+        })?;
     Ok(Json(json!({ "success": true })))
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PurchaseBillingPlanRequest {
     pub price_id: String,
 }
@@ -329,7 +289,7 @@ pub async fn get_user_billing_plan_subscription(
 ) -> AppResult<impl IntoResponse> {
     let current_user =
         crate::dashboard_handlers::session_helpers::require_admin(&headers, &state).await?;
-    require_manageable_user(&state, &current_user, &user_id).await?;
+    require_fundable_user(&state, &current_user, &user_id).await?;
     let subscription = state
         .full_db()
         .user_store
@@ -340,6 +300,7 @@ pub async fn get_user_billing_plan_subscription(
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AssignBillingPlanRequest {
     pub plan_id: String,
     pub duration_seconds: i64,
@@ -353,7 +314,7 @@ pub async fn assign_user_billing_plan_subscription(
 ) -> AppResult<impl IntoResponse> {
     let current_user =
         crate::dashboard_handlers::session_helpers::require_admin(&headers, &state).await?;
-    require_manageable_user(&state, &current_user, &user_id).await?;
+    require_fundable_user(&state, &current_user, &user_id).await?;
     match state
         .full_db()
         .user_store
@@ -373,7 +334,7 @@ pub async fn revoke_user_billing_plan_subscription(
 ) -> AppResult<impl IntoResponse> {
     let current_user =
         crate::dashboard_handlers::session_helpers::require_admin(&headers, &state).await?;
-    require_manageable_user(&state, &current_user, &user_id).await?;
+    require_fundable_user(&state, &current_user, &user_id).await?;
     match state
         .full_db()
         .user_store

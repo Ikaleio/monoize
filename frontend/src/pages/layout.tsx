@@ -6,6 +6,7 @@ import {
   LayoutDashboard,
   Bell,
   Megaphone,
+  Ticket,
   Users,
   Key,
   Settings,
@@ -305,6 +306,12 @@ function navigation(t: TFunction) {
       icon: Users,
       label: t("nav.users"),
     },
+    features.accounts &&
+      features.billing && {
+        to: "/dashboard/codes",
+        icon: Ticket,
+        label: t("nav.codes"),
+      },
     features.groups && {
       to: "/dashboard/groups",
       icon: Boxes,

@@ -47,9 +47,11 @@ impl UserStore {
         &self,
         user_id: &str,
         input: &CreateApiKeyInput,
-        is_admin: bool,
     ) -> Result<Vec<String>, String> {
         if input.group_routing_mode != ApiKeyGroupRoutingMode::Custom {
+            if !input.group_ids.is_empty() {
+                return Err("group_ids requires group_routing_mode custom".to_string());
+            }
             return Ok(Vec::new());
         }
         let owner = self
@@ -63,7 +65,7 @@ impl UserStore {
                 "group_ids must be non-empty when group_routing_mode is custom".to_string(),
             );
         }
-        self.validate_api_key_group_selection(&owner, &group_ids, is_admin)
+        self.validate_api_key_group_selection(&owner, &group_ids)
             .await?;
         Ok(group_ids)
     }
@@ -97,6 +99,7 @@ impl UserStore {
                 request_capture_retention: RequestCaptureRetention::default(),
                 responses_ws_mode: ResponsesWsMode::Auto,
             },
+            false,
             false,
         )
         .await
@@ -152,11 +155,13 @@ impl UserStore {
         &self,
         user_id: &str,
         mut input: CreateApiKeyInput,
-        is_admin: bool,
+        caller_is_admin: bool,
+        owner_is_admin: bool,
     ) -> Result<(ApiKey, String), String> {
-        let compiled_model_redirects = self.prepare_create_api_key_input(&mut input, is_admin)?;
-        let initial_sub_account_balance = initial_balance(&input, is_admin)?;
-        let group_ids = self.selected_key_groups(user_id, &input, is_admin).await?;
+        let compiled_model_redirects =
+            self.prepare_create_api_key_input(&mut input, owner_is_admin)?;
+        let initial_sub_account_balance = initial_balance(&input, caller_is_admin)?;
+        let group_ids = self.selected_key_groups(user_id, &input).await?;
         let id = uuid::Uuid::new_v4().to_string();
         let key = format!("sk-{}", uuid::Uuid::new_v4().to_string().replace("-", ""));
         let key_prefix = key[..12].to_string();
@@ -262,7 +267,8 @@ impl UserStore {
         &self,
         user_id: &str,
         input: CreateApiKeyInput,
-        is_admin: bool,
+        caller_is_admin: bool,
+        owner_is_admin: bool,
         max_per_user: i64,
     ) -> Result<(ApiKey, String), CreateApiKeyWithLimitError> {
         if max_per_user <= 0 {
@@ -280,7 +286,7 @@ impl UserStore {
                 limit: max_per_user,
             });
         }
-        self.create_api_key_extended(user_id, input, is_admin)
+        self.create_api_key_extended(user_id, input, caller_is_admin, owner_is_admin)
             .await
             .map_err(CreateApiKeyWithLimitError::InvalidRequest)
     }

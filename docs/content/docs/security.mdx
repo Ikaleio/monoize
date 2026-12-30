@@ -6,11 +6,11 @@ description: What to turn on and off once your site is on the internet, and what
 ## Do these first
 
 1. Register the first account before anyone else does. Whoever registers first becomes the super admin.
-2. In **System Settings**, under **Access & Sessions**, turn off **Allow Registration**. Create accounts for friends and colleagues yourself in **Users**.
+2. In **System Settings**, under **Access & Sessions**, set registration to **Closed** to create accounts yourself in **Users**, or choose **Invite only** to let people sign up with a code.
 3. Add a passkey or two-factor authentication to your own account.
 4. Check that the Monoize port isn't open to the internet. Outside traffic should only come in through the reverse proxy. See [Deploy to a server](./deploy.mdx).
 
-If you want to keep registration open, leave **Require human verification** on. New users have a balance of 0, so they can't spend your money right after signing up. Still, decide on your public groups, plans, and prices first. See [Users and groups](./users-and-groups.mdx).
+With **Open** registration, anyone can sign up. Invite codes are optional and can grant credit, a plan, or access to groups. Leave **Require human verification** on and review your public groups, plans, and prices first. See [Users and groups](./users-and-groups.mdx).
 
 ## Human verification
 
@@ -63,13 +63,13 @@ SET password_hash = (SELECT password_hash FROM users WHERE username = 'helper')
 WHERE username = 'root_admin';
 ```
 
-If registration is off, turn it on with the statement below while Monoize is stopped. Start Monoize, register `helper`, stop it again, and run the statement above:
+If registration is closed or requires an invite, restrict access to the site and run this statement while Monoize is stopped. Start Monoize, register `helper`, stop it again, and run the statement above:
 
 ```sql
-UPDATE system_settings SET value = 'true' WHERE key = 'registration_enabled';
+UPDATE system_settings SET value = 'open' WHERE key = 'registration_mode';
 ```
 
-Open the database with `sqlite3 data/monoize.db` for SQLite, or with `psql` for PostgreSQL. As soon as you're signed in, change the password, delete `helper`, and turn registration off again.
+Open the database with `sqlite3 data/monoize.db` for SQLite, or with `psql` for PostgreSQL. As soon as you're signed in, change the password, delete `helper`, and restore your registration setting before reopening the site.
 
 ## Upstream details in error messages
 

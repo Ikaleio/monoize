@@ -125,6 +125,8 @@ export const WALLET_LEDGER_KINDS = [
   "recharge_refund_hold",
   "recharge_refund_release",
   "admin_adjustment",
+  "invite",
+  "redemption",
   "plan_purchase",
   "sub_account_transfer_out",
   "sub_account_transfer_in",

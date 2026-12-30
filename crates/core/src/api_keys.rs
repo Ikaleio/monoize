@@ -49,6 +49,7 @@ fn default_true() -> bool {
 
 /// Input for creating a new API key with extended fields
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CreateApiKeyInput {
     pub name: String,
     pub expires_in_days: Option<i64>,
@@ -88,6 +89,7 @@ pub struct CreateApiKeyInput {
 
 /// Input for updating an existing API key
 #[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateApiKeyInput {
     pub name: Option<String>,
     pub enabled: Option<bool>,
@@ -175,6 +177,7 @@ pub type UpdateApiKeyRequest = UpdateApiKeyInput;
 
 /// Selected keys to remove in one operation.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BatchDeleteApiKeysRequest {
     pub ids: Vec<String>,
 }

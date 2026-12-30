@@ -3,7 +3,7 @@ title: 接口列表
 description: 查 Monoize 对外提供哪些接口，用什么路径、怎么带密钥，和官方接口有哪些差别。
 ---
 
-这里只列给客户端用的接口。后台页面自己调用的那些不在内，它们随时会变，不适合拿来写脚本。
+这里只列给客户端用的接口。要用脚本管理用户、余额、API 密钥和 Channel，见[用脚本管理后台](./automation.mdx)。
 
 客户端用哪一组都可以，和上游是什么类型没有关系，格式由 Monoize 转换。例外是决策模型和数 Token，它们要有对应类型的 Channel 才能用。
 
@@ -113,7 +113,7 @@ POST 的路径把 `/v1beta` 换成 `/v1` 也能用。GET 不行，`/v1/models` �
 | GET | `/health` | 不用 | 进程正常时返回 `{"status":"ok"}` |
 | GET | `/metrics` | 见下 | Prometheus 格式的指标 |
 
-标准版的 `/metrics` 要管理员的登录会话，用 API 密钥会得到 401。Lite 用入口密钥就能读，没设入口密钥时不用鉴权。路径可以改，标准版是「指标路径」，Lite 是 `metrics_path`。
+标准版的 `/metrics` 可以用管理员的只读[访问令牌](./automation.mdx)或登录会话，用模型 API 密钥会得到 401。Lite 用入口密钥就能读，没设入口密钥时不用鉴权。路径可以改，标准版是「指标路径」，Lite 是 `metrics_path`。
 
 ## 两台 Monoize 之间
 

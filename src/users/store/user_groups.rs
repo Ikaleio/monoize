@@ -87,15 +87,17 @@ impl UserStore {
             .collect()
     }
 
-    pub(crate) async fn load_all_user_groups_map(
+    pub(super) async fn load_user_groups_map(
         &self,
+        read: &DatabaseTransaction,
+        users: &[crate::users::User],
     ) -> Result<HashMap<String, Vec<String>>, String> {
-        let rows = self
-            .db
-            .read()
+        let mut values = Vec::new();
+        let filter = super::user_page_filter(users, &mut values);
+        let rows = read
             .query_all_raw(self.db.stmt(
-                "SELECT user_id, group_id FROM user_groups ORDER BY user_id ASC, group_id ASC",
-                vec![],
+                &format!("SELECT user_id, group_id FROM user_groups WHERE 1=1{filter} ORDER BY user_id ASC, group_id ASC"),
+                values,
             ))
             .await
             .map_err(|e| e.to_string())?;

@@ -6,6 +6,7 @@ mod orders;
 pub use orders::{CreateOrderRequest, create_recharge_order};
 
 use crate::app::AppState;
+use crate::dashboard_handlers::extract::{Json, Query};
 use crate::dashboard_handlers::session_helpers::{get_current_user, require_admin};
 use crate::recharge::amount::{
     format_minor_units, parse_canonical_positive_nano, parse_positive_decimal,
@@ -16,8 +17,7 @@ use crate::recharge::store::{
 };
 use crate::recharge::{AckOutcome, NotifyOutcome, PaymentUrls, Verification, adapter_for};
 use crate::users::currency::format_nano_to_usd;
-use axum::Json;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use jiff::Timestamp;
@@ -257,8 +257,19 @@ pub async fn list_ledger(
         .await
         .map_err(internal)?;
     let entries = entries
-        .iter()
-        .map(|entry| {
+        .into_iter()
+        .map(|mut entry| {
+            if !is_admin && let Some(meta) = entry.meta_json.as_object_mut() {
+                for key in [
+                    "provider_id",
+                    "provider_name",
+                    "channel_id",
+                    "channel_name",
+                    "upstream_model",
+                ] {
+                    meta.remove(key);
+                }
+            }
             let mut object = json!({
                 "id": entry.id,
                 "user_id": entry.user_id,
@@ -270,7 +281,7 @@ pub async fn list_ledger(
                 "created_at": entry.created_at,
             });
             if is_admin && let Some(map) = object.as_object_mut() {
-                map.insert("username".to_string(), entry.username.clone().into());
+                map.insert("username".to_string(), entry.username.into());
             }
             object
         })
@@ -327,6 +338,7 @@ pub async fn list_payment_channels(
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CreateChannelRequest {
     pub name: String,
     pub type_id: String,
@@ -436,6 +448,7 @@ fn map_channel_write_error(error: ChannelWriteError) -> AppError {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateChannelRequest {
     pub name: Option<String>,
     pub type_id: Option<String>,
@@ -575,6 +588,7 @@ pub async fn delete_payment_channel(
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 pub struct RefundRequest {
     #[serde(default)]
     pub manual: bool,

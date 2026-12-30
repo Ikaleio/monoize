@@ -339,6 +339,7 @@ fn has_channel_ids(provider_id: &Option<String>, channel_id: &Option<String>) ->
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TestChannelRequest {
     pub model: Option<String>,
     pub stream: Option<bool>,

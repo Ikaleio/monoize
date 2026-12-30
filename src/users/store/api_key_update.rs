@@ -21,7 +21,8 @@ impl UserStore {
     fn pre_validate_api_key_input(
         &self,
         input: &UpdateApiKeyInput,
-        is_admin: bool,
+        caller_is_admin: bool,
+        owner_is_admin: bool,
     ) -> Result<PreValidatedApiKeyInput, BalanceMutationError> {
         validate_positive_max_multiplier(input.max_multiplier.flatten())?;
         if let Some(Some(expires_at)) = input.expires_at.as_ref() {
@@ -29,7 +30,7 @@ impl UserStore {
                 .map_err(|_| "expires_at must be a valid RFC3339 timestamp".to_string())?;
         }
         if let Some(transforms) = &input.transforms {
-            validate_api_key_transforms(transforms, is_admin, &self.custom_transforms.get())?;
+            validate_api_key_transforms(transforms, owner_is_admin, &self.custom_transforms.get())?;
         }
         if let Some(model_redirects) = &input.model_redirects {
             validate_model_redirects(model_redirects)?;
@@ -39,7 +40,7 @@ impl UserStore {
             .as_ref()
             .map(|entries| canonicalize_ip_whitelist(entries))
             .transpose()?;
-        if input.sub_account_balance_nano_usd.is_some() && !is_admin {
+        if input.sub_account_balance_nano_usd.is_some() && !caller_is_admin {
             return Err("only admins may set a sub-account balance"
                 .to_string()
                 .into());
@@ -103,6 +104,11 @@ impl UserStore {
             .unwrap_or(existing_key.group_routing_mode);
         let effective_group_ids = if effective_group_routing_mode != ApiKeyGroupRoutingMode::Custom
         {
+            if input.group_ids.as_ref().is_some_and(|ids| !ids.is_empty()) {
+                return Err("group_ids requires group_routing_mode custom"
+                    .to_string()
+                    .into());
+            }
             Vec::new()
         } else {
             let group_ids = input
@@ -196,7 +202,8 @@ impl UserStore {
         &self,
         key_id: &str,
         mut input: UpdateApiKeyInput,
-        is_admin: bool,
+        caller_is_admin: bool,
+        owner_is_admin: bool,
     ) -> Result<ApiKey, BalanceMutationError> {
         lower_legacy_update(
             &mut input.transforms,
@@ -211,7 +218,7 @@ impl UserStore {
         if let Some(wire) = &input.downstream_wire {
             monoize_core::transforms::legacy::validate_downstream_wire(wire)?;
         }
-        let pre = self.pre_validate_api_key_input(&input, is_admin)?;
+        let pre = self.pre_validate_api_key_input(&input, caller_is_admin, owner_is_admin)?;
         let existing_key = self
             .get_api_key_by_id(key_id)
             .await?
@@ -229,7 +236,7 @@ impl UserStore {
                 .get_user_by_id(&existing_key.user_id)
                 .await?
                 .ok_or_else(|| "user not found".to_string())?;
-            self.validate_api_key_group_selection(&owner, &validated.effective_group_ids, is_admin)
+            self.validate_api_key_group_selection(&owner, &validated.effective_group_ids)
                 .await?;
         }
 

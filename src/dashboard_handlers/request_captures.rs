@@ -1,13 +1,13 @@
 //! Shows the captures of requests. A normal user sees what their client sent and got, and nothing
 //! of the way in between.
 
+use super::extract::{Json, Query};
 use crate::app::AppState;
 use crate::dashboard_handlers::session_helpers::get_current_user;
 use crate::request_capture::{CaptureRecord, ReadError};
 use crate::users::{User, UserRole};
-use axum::Json;
 use axum::body::Body;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use jiff::Timestamp;
@@ -27,6 +27,7 @@ pub struct RequestCaptureQuery {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PinRequest {
     pinned: bool,
 }

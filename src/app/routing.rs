@@ -22,7 +22,9 @@ pub fn build_app(state: AppState) -> Router {
         // D1/D2: API-only surface; /v1/** and /metrics stay local.
         root_api_router.fallback(replica_disabled_fallback)
     } else {
-        let api_router = root_api_router.clone().merge(build_dashboard_api_router());
+        let api_router = root_api_router
+            .clone()
+            .merge(build_dashboard_api_router(&state));
         let mut app = root_api_router.nest("/api", api_router);
         if state.metering_token_digest.is_some() {
             // PRP6/I1: ingest mounted only when a replica token is configured.
@@ -121,10 +123,18 @@ fn build_balance_compatibility_router() -> Router<AppState> {
         .layer(CorsLayer::very_permissive())
 }
 
-fn build_dashboard_api_router() -> Router<AppState> {
-    use crate::dashboard_handlers::passkeys;
+fn build_dashboard_api_router(state: &AppState) -> Router<AppState> {
+    use crate::dashboard_handlers::{access_tokens, passkeys, session_helpers};
 
     Router::new()
+        .route(
+            "/dashboard/access-tokens",
+            get(access_tokens::list).post(access_tokens::create),
+        )
+        .route(
+            "/dashboard/access-tokens/{id}",
+            axum::routing::delete(access_tokens::revoke),
+        )
         .route(
             "/dashboard/auth/register",
             post(crate::dashboard_handlers::register),
@@ -208,13 +218,28 @@ fn build_dashboard_api_router() -> Router<AppState> {
             axum::routing::delete(crate::dashboard_handlers::delete_user),
         )
         .route(
+            "/dashboard/users/{user_id}/balance-adjustments",
+            post(crate::dashboard_handlers::adjust_balance),
+        )
+        .route(
             "/dashboard/users/{user_id}/api-keys",
-            get(crate::dashboard_handlers::list_user_api_keys_admin),
+            get(crate::dashboard_handlers::list_user_api_keys_admin)
+                .post(crate::dashboard_handlers::create_user_api_key),
+        )
+        .route(
+            "/dashboard/users/{user_id}/api-keys/{key_id}",
+            put(crate::dashboard_handlers::update_user_api_key)
+                .delete(crate::dashboard_handlers::delete_user_api_key),
         )
         .merge(dashboard_account_routes())
+        .merge(crate::dashboard_handlers::codes::routes())
         .merge(dashboard_routing_routes())
         .merge(dashboard_model_routes())
         .merge(dashboard_usage_routes())
+        .layer(axum::middleware::from_fn_with_state(
+            state.db.clone(),
+            session_helpers::guard_token,
+        ))
 }
 
 fn dashboard_account_routes() -> Router<AppState> {
@@ -464,6 +489,15 @@ fn dashboard_model_routes() -> Router<AppState> {
             "/dashboard/model-prices/{*model_id}",
             put(crate::dashboard_handlers::save_model_price)
                 .delete(crate::dashboard_handlers::delete_model_price),
+        )
+        .route(
+            "/dashboard/providers/{provider_id}/channels",
+            post(crate::dashboard_handlers::providers::channels::create),
+        )
+        .route(
+            "/dashboard/providers/{provider_id}/channels/{channel_id}",
+            axum::routing::patch(crate::dashboard_handlers::providers::channels::patch)
+                .delete(crate::dashboard_handlers::providers::channels::delete),
         )
         .route(
             "/dashboard/providers/{provider_id}/channels/{channel_id}/test",

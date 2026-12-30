@@ -3,7 +3,7 @@ title: API endpoints
 description: Look up the endpoints Monoize offers, their paths, how to send your API key, and where they differ from the official APIs.
 ---
 
-This page covers the endpoints meant for clients. The ones the dashboard calls for itself are left out. They can change at any time, so don't build scripts on them.
+This page covers client endpoints. To manage users, balances, API keys and Channels from a script, see [Automate the dashboard](./automation.mdx).
 
 A client can use any group below, whatever type the upstream is, because Monoize converts the format. Decision models and token counting are the exceptions. They only work with a Channel of a matching type.
 
@@ -113,7 +113,7 @@ Both paths are fixed. You can't add `/api` to the first or drop it from the seco
 | GET | `/health` | None | Returns `{"status":"ok"}` while the process is healthy |
 | GET | `/metrics` | See below | Metrics in Prometheus format |
 
-On the standard edition, `/metrics` needs an admin's signed-in session, and an API key gets a 401. On Lite, an inbound key can read it, and if you haven't set any inbound keys, no authentication is needed. You can change the path with **Metrics path** on the standard edition or `metrics_path` on Lite.
+On the standard edition, `/metrics` accepts a read-only admin [access token](./automation.mdx) or an admin session. A model API key gets a 401. On Lite, an inbound key can read it, and if you haven't set any inbound keys, no authentication is needed. You can change the path with **Metrics path** on the standard edition or `metrics_path` on Lite.
 
 ## Between two Monoize instances
 

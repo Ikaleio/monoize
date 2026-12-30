@@ -110,11 +110,15 @@ impl MonoizeRoutingStore {
         mut update: ProviderUpdateBuilder,
     ) -> Result<(), String> {
         let db = &self.db;
+        // Serialize sibling channel edits before reading the version. Unlike a full
+        // provider replacement they need not have a client-supplied CAS token.
+        let sql = if db.is_postgres() {
+            "SELECT updated_at FROM monoize_providers WHERE id = $1 FOR UPDATE"
+        } else {
+            "SELECT updated_at FROM monoize_providers WHERE id = $1"
+        };
         let row = conn
-            .query_one_raw(db.stmt(
-                "SELECT updated_at FROM monoize_providers WHERE id = $1",
-                vec![id.into()],
-            ))
+            .query_one_raw(db.stmt(sql, vec![id.into()]))
             .await
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "provider not found".to_string())?;
@@ -299,7 +303,7 @@ impl MonoizeRoutingStore {
             .await
             .map_err(|e| e.to_string())?;
 
-        self.apply_channel_delta(&*txn, &id, &[], &mut input.channels)
+        self.apply_channel_delta(&*txn, &id, &[], &mut input.channels, 0)
             .await?;
         let provider = self.read_written_provider(&txn, &id).await?;
         crate::settings::bump_routing_epoch_in_tx(db, &txn).await?;
@@ -417,7 +421,7 @@ impl MonoizeRoutingStore {
         self.write_provider_version(&*txn, id, Some(before.updated_at), update)
             .await?;
         if let Some(channels) = &mut input.channels {
-            self.apply_channel_delta(&*txn, id, &before.channels, channels)
+            self.apply_channel_delta(&*txn, id, &before.channels, channels, 0)
                 .await?;
         }
         let after = self.read_written_provider(&txn, id).await?;

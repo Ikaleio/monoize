@@ -1,3 +1,4 @@
+pub(crate) mod access_tokens;
 mod admin;
 mod analytics_request_logs;
 pub(crate) mod announcements;
@@ -6,14 +7,16 @@ mod auth;
 mod billing_plans;
 mod capabilities;
 mod captcha;
+pub(crate) mod codes;
 mod custom_transforms;
+pub(crate) mod extract;
 mod groups;
 pub(crate) mod home;
 mod model_prices;
 mod model_registry;
 pub(crate) mod passkeys;
 mod performance;
-mod providers;
+pub(crate) mod providers;
 mod request_captures;
 pub(crate) mod session_helpers;
 mod settings;
@@ -46,8 +49,9 @@ pub use analytics_request_logs::{
 pub use api_keys::{
     ApiKeyCreatedResponse, ApiKeyResponse, BatchDeleteApiKeysRequest, CreateApiKeyRequest,
     TransferToSubAccountRequest, UpdateApiKeyRequest, batch_delete_api_keys, create_api_key,
-    delete_api_key, get_api_key, get_apikey_presets, list_my_api_keys, list_user_api_keys_admin,
-    transfer_to_sub_account, update_api_key,
+    create_user_api_key, delete_api_key, delete_user_api_key, get_api_key, get_apikey_presets,
+    list_my_api_keys, list_user_api_keys_admin, transfer_to_sub_account, update_api_key,
+    update_user_api_key,
 };
 pub use auth::{
     AuthResponse, ChangePasswordRequest, LoginRequest, RegisterRequest, UpdateMeRequest,
@@ -55,11 +59,10 @@ pub use auth::{
     user_response_from_store,
 };
 pub use billing_plans::{
-    AssignBillingPlanRequest, BillingPlanResponse, CreateBillingPlanRequest,
-    UpdateBillingPlanRequest, assign_user_billing_plan_subscription, create_billing_plan,
-    delete_billing_plan, get_billing_plan_subscription, get_user_billing_plan_subscription,
-    list_billing_plan_marketplace, list_billing_plans, purchase_billing_plan,
-    revoke_user_billing_plan_subscription, update_billing_plan,
+    AssignBillingPlanRequest, BillingPlanResponse, assign_user_billing_plan_subscription,
+    create_billing_plan, delete_billing_plan, get_billing_plan_subscription,
+    get_user_billing_plan_subscription, list_billing_plan_marketplace, list_billing_plans,
+    purchase_billing_plan, revoke_user_billing_plan_subscription, update_billing_plan,
 };
 pub use capabilities::{
     delete_capability_rule, delete_model_alias, list_capability_rules, list_model_aliases,
@@ -99,6 +102,6 @@ pub use settings::{
     get_settings, update_settings,
 };
 pub use users::{
-    CreateUserRequest, UpdateUserRequest, create_user, delete_user, get_user, list_users,
-    update_user,
+    CreateUserRequest, UpdateUserRequest, adjust_balance, create_user, delete_user, get_user,
+    list_users, update_user,
 };

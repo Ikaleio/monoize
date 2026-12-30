@@ -3,7 +3,7 @@ title: Users and groups
 description: Open accounts for coworkers or customers, give them balance, and decide which upstreams they can use.
 ---
 
-A new account can sign in and create API keys, but its balance is 0, so its requests are rejected. Which upstreams it can use depends on groups.
+New accounts start with no balance unless an invite grants credit. To make paid requests, they need credit or a plan. Which upstreams they can use depends on groups.
 
 ## How groups work
 
@@ -35,7 +35,9 @@ You can also do step 4 from **Groups**. Edit `premium` and tick several people a
 
 ## Add accounts and balance
 
-In **Users**, click **Add User** and enter a username and password. Usernames are 3 to 22 letters, digits, or underscores, and passwords need at least 8 characters. If you allow registration, accounts that people create themselves also start with a balance of 0 and access to all public groups.
+In **Users**, click **Add User** and enter a username and password. Usernames are 3 to 22 letters, digits, or underscores, and passwords need at least 8 characters. People who register themselves get all public groups by default.
+
+Use **Invites & codes** to create an invite for sign-up. It can grant credit, a plan or additional groups. Without a use limit, everyone who signs up with the code gets the credit or plan. Registration can be [open, invite only or closed](./security.mdx). Existing users need a redemption code instead, which they enter in **Wallet**. See [Automate the dashboard](./automation.mdx) to issue codes in bulk or credit a user from a script.
 
 To add balance, edit the account after you've created it. Under **Balance (USD)**, pick **Add** and enter how much to give, such as `10` for $10. **Set** replaces the balance with the number you enter. Whatever you write in **Note (optional, visible to the user)** shows up in their balance history.
 
@@ -81,7 +83,7 @@ Settle a user's top-ups before you delete them. Once the user is gone, payments 
 
 ## Delete a group
 
-Deleting a group removes it from every user, API key, and Provider. Two cases may surprise you:
+Deleting a group removes it from users, API keys, Providers and invite codes. Two cases may surprise you:
 
 - A Provider that was only in this group moves to the first group left in the list.
 - An API key set to **Custom** with only this group selected switches to **Auto** and starts using every group its owner can access.

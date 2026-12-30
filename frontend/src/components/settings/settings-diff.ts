@@ -122,6 +122,8 @@ function formatValue(
   }
 
   const [single] = value as unknown[];
+  if (entry.id === "registration_mode")
+    return t(`settings.registrationModes.${single}`);
   if (
     single &&
     (entry.id === "global_media_policy" ||
@@ -236,8 +238,8 @@ export function diffSettings(
 
 const HIGH_RISK_CHANGES = [
   {
-    id: "registration_enabled",
-    riskyValue: true,
+    id: "registration_mode",
+    riskyValue: "open",
     riskKey: "settings.riskRegistration",
   },
   { id: "captcha_enabled", riskyValue: false, riskKey: "settings.riskCaptcha" },

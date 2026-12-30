@@ -1,8 +1,8 @@
 use super::*;
+use crate::dashboard_handlers::extract::{Json, Query};
 use crate::{app::AppState, dashboard_handlers::session_helpers::require_admin};
 use axum::{
-    Json,
-    extract::{Query, State},
+    extract::State,
     http::{HeaderMap, StatusCode},
 };
 use monoize_core::error::{AppError, AppResult};

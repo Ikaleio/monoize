@@ -1,7 +1,7 @@
+use super::extract::Json;
 use crate::app::AppState;
 use crate::dashboard_handlers::auth::user_response_from_store;
-use crate::dashboard_handlers::session_helpers::{get_current_user, require_admin};
-use axum::Json;
+use crate::dashboard_handlers::session_helpers::{TokenAccess, get_current_user, require_admin};
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
@@ -19,8 +19,9 @@ use serde::Deserialize;
 use serde_json::json;
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateSettingsRequest {
-    pub registration_enabled: Option<bool>,
+    pub registration_mode: Option<crate::settings::RegistrationMode>,
     pub captcha_enabled: Option<bool>,
     pub session_ttl_days: Option<i64>,
     pub api_key_max_per_user: Option<i64>,
@@ -115,6 +116,7 @@ fn mask_price_sync_token(settings: &mut crate::settings::SystemSettings) {
 pub async fn get_settings(
     State(state): State<AppState>,
     headers: HeaderMap,
+    access: Option<axum::Extension<TokenAccess>>,
 ) -> AppResult<impl IntoResponse> {
     require_admin(&headers, &state).await?;
 
@@ -125,6 +127,10 @@ pub async fn get_settings(
         .await
         .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
     mask_price_sync_token(&mut settings);
+    if TokenAccess::is_read_only(access) {
+        settings.price_sync_new_api_base_url =
+            super::access_tokens::public_origin(&settings.price_sync_new_api_base_url);
+    }
 
     Ok(Json(settings))
 }
@@ -256,7 +262,8 @@ pub async fn get_public_settings(State(state): State<AppState>) -> AppResult<imp
 /// Redact credentials from a DSN string.
 /// e.g. postgres://user:password@host/db → postgres://***@host/db
 pub(super) fn redact_dsn(dsn: &str) -> String {
-    if let Some(at_pos) = dsn.find('@')
+    let dsn = dsn.split(['?', '#']).next().unwrap_or_default();
+    if let Some(at_pos) = dsn.rfind('@')
         && let Some(scheme_end) = dsn.find("://")
     {
         return format!("{}://***@{}", &dsn[..scheme_end], &dsn[at_pos + 1..]);
@@ -271,8 +278,8 @@ fn apply_general_settings(
     settings: &mut crate::settings::SystemSettings,
     body: &mut UpdateSettingsRequest,
 ) -> AppResult<()> {
-    if let Some(v) = body.registration_enabled {
-        settings.registration_enabled = v;
+    if let Some(v) = body.registration_mode {
+        settings.registration_mode = v;
     }
     if let Some(v) = body.captcha_enabled {
         settings.captcha_enabled = v;

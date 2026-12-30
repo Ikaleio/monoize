@@ -55,7 +55,7 @@ impl SettingsStore {
 
     pub async fn get_public_settings(&self) -> Result<PublicSettings, String> {
         const PUBLIC_KEYS: [&str; 5] = [
-            "registration_enabled",
+            "registration_mode",
             "captcha_enabled",
             "site_name",
             "site_description",
@@ -68,7 +68,7 @@ impl SettingsStore {
             .map_err(|error| error.to_string())?;
         let defaults = SystemSettings::default();
         let mut public = PublicSettings {
-            registration_enabled: defaults.registration_enabled,
+            registration_mode: defaults.registration_mode,
             captcha_enabled: defaults.captcha_enabled,
             site_name: defaults.site_name,
             site_description: defaults.site_description,
@@ -77,8 +77,8 @@ impl SettingsStore {
         };
         for row in rows {
             match row.key.as_str() {
-                "registration_enabled" => {
-                    public.registration_enabled = decode_registration_enabled(&row.value)?;
+                "registration_mode" => {
+                    public.registration_mode = RegistrationMode::decode(&row.value)?;
                 }
                 "captcha_enabled" => {
                     public.captcha_enabled = decode_captcha_enabled(&row.value)?;
@@ -135,8 +135,8 @@ impl SettingsStore {
             }
 
             match row.key.as_str() {
-                "registration_enabled" => {
-                    settings.registration_enabled = decode_registration_enabled(&row.value)?;
+                "registration_mode" => {
+                    settings.registration_mode = RegistrationMode::decode(&row.value)?;
                 }
                 "captcha_enabled" => {
                     settings.captcha_enabled = decode_captcha_enabled(&row.value)?;
@@ -266,11 +266,39 @@ impl SettingsStore {
         Ok(settings)
     }
 
-    pub async fn is_registration_enabled(&self) -> Result<bool, String> {
-        match self.get("registration_enabled").await? {
-            Some(raw) => decode_registration_enabled(&raw),
-            None => Ok(true),
-        }
+    // Serialize first-account selection across primary processes and observe
+    // registration policy changes committed while the password was being hashed.
+    pub(crate) async fn lock_registration_mode(
+        db: &DbPool,
+        tx: &sea_orm::DatabaseTransaction,
+    ) -> Result<RegistrationMode, String> {
+        let lock = if db.is_postgres() { " FOR UPDATE" } else { "" };
+        let select =
+            format!("SELECT value FROM system_settings WHERE key = 'registration_mode'{lock}");
+        let row = match tx
+            .query_one_raw(db.stmt(&select, vec![]))
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            Some(row) => row,
+            None => {
+                // Fresh migrated databases may not have run SettingsStore::ensure_defaults yet.
+                tx.execute_raw(db.stmt(
+                    "INSERT INTO system_settings (key, value, updated_at) VALUES ('registration_mode', 'open', $1) ON CONFLICT (key) DO NOTHING",
+                    vec![crate::timestamps::rfc3339(Timestamp::now()).into()],
+                ))
+                .await
+                .map_err(|e| e.to_string())?;
+                tx.query_one_raw(db.stmt(&select, vec![]))
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .ok_or_else(|| "missing registration_mode".to_string())?
+            }
+        };
+        RegistrationMode::decode(
+            &row.try_get::<String>("", "value")
+                .map_err(|e| e.to_string())?,
+        )
     }
 
     pub async fn is_captcha_enabled(&self) -> Result<bool, String> {
@@ -397,8 +425,8 @@ fn decode_routing_setting(
 fn settings_values(settings: &SystemSettings) -> Result<Vec<(&'static str, String)>, String> {
     let mut values = vec![
         (
-            "registration_enabled",
-            settings.registration_enabled.to_string(),
+            "registration_mode",
+            settings.registration_mode.as_str().into(),
         ),
         ("captcha_enabled", settings.captcha_enabled.to_string()),
         ("session_ttl_days", settings.session_ttl_days.to_string()),

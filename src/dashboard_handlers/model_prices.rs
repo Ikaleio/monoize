@@ -1,12 +1,12 @@
 //! The dashboard endpoints of model prices (`model-pricing.spec.md` §10).
 
+use super::extract::{Json, Query};
 use crate::app::AppState;
 use crate::dashboard_handlers::session_helpers::require_admin;
 use crate::model_price_store::{ModelPriceRecord, SaveModelPrice};
 use crate::price_sheet;
 use crate::settlement::Trial;
-use axum::Json;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use monoize_core::error::{AppError, AppResult};
@@ -242,7 +242,8 @@ pub async fn preview_price_sync(
 }
 
 #[derive(Debug, Deserialize)]
-struct ApplyPriceSyncInput {
+#[serde(deny_unknown_fields)]
+pub struct ApplyPriceSyncInput {
     preview_id: String,
 }
 
@@ -252,14 +253,12 @@ pub async fn apply_price_sync(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(source): Path<String>,
-    body: axum::body::Bytes,
+    Json(input): Json<ApplyPriceSyncInput>,
 ) -> AppResult<impl IntoResponse> {
     require_admin(&headers, &state).await?;
     let source = parse_sync_source(&source)?;
-    let preview = serde_json::from_slice::<ApplyPriceSyncInput>(&body)
-        .ok()
-        .and_then(|input| crate::price_sync::take_preview(input.preview_id.trim(), source))
-        .ok_or_else(|| {
+    let preview =
+        crate::price_sync::take_preview(input.preview_id.trim(), source).ok_or_else(|| {
             AppError::new(
                 StatusCode::CONFLICT,
                 "price_sync_preview_expired",

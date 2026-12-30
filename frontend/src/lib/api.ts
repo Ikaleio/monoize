@@ -944,17 +944,6 @@ class ApiClient {
   }
 
   // Auth
-  async register(
-    username: string,
-    password: string,
-    captchaToken: string,
-  ): Promise<AuthResponse> {
-    return this.request("/auth/register", {
-      method: "POST",
-      body: JSON.stringify({ username, password, captcha_token: captchaToken }),
-    });
-  }
-
   async login(
     username: string,
     password: string,

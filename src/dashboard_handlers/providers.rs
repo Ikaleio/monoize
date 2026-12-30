@@ -1,15 +1,17 @@
+pub(crate) mod channels;
 mod probes;
 pub(super) mod runtime;
 
+use super::extract::Json;
 use crate::app::AppState;
-use crate::dashboard_handlers::session_helpers::require_admin;
-use axum::Json;
+use crate::dashboard_handlers::session_helpers::{TokenAccess, require_admin};
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use monoize_core::error::{AppError, AppResult};
 use monoize_core::monoize_routing::{
-    CreateMonoizeProviderInput, ReorderProvidersInput, UpdateMonoizeProviderInput, console::*,
+    CreateMonoizeProviderInput, MonoizeProvider, ReorderProvidersInput, UpdateMonoizeProviderInput,
+    console::*,
 };
 use runtime::{advance_routing_config_revision, prune_provider_channel_affinity};
 use serde_json::json;
@@ -32,11 +34,21 @@ fn provider_pricing_model<'a>(
         .unwrap_or(logical_model)
 }
 
+fn mask_channel_credentials(provider: &mut MonoizeProvider) {
+    for channel in &mut provider.channels {
+        channel.base_url = super::access_tokens::public_origin(&channel.base_url);
+        channel.proxy_url = None;
+        channel.extra_headers = None;
+    }
+}
+
 pub async fn list_providers(
     State(state): State<AppState>,
     headers: HeaderMap,
+    access: Option<axum::Extension<TokenAccess>>,
 ) -> AppResult<impl IntoResponse> {
     require_admin(&headers, &state).await?;
+    let read_only = TokenAccess::is_read_only(access);
 
     let providers = state
         .monoize_store
@@ -89,6 +101,9 @@ pub async fn list_providers(
         let model_runtime_statuses =
             build_provider_model_runtime_statuses(&provider, &unpriced_entries, &health);
         let usage = live_usage.get(&provider.id).copied().unwrap_or_default();
+        if read_only {
+            mask_channel_credentials(&mut provider);
+        }
         out.push(ProviderListEntry {
             provider,
             live_usage: usage.window(),
@@ -105,6 +120,7 @@ pub async fn get_provider(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(provider_id): Path<String>,
+    access: Option<axum::Extension<TokenAccess>>,
 ) -> AppResult<impl IntoResponse> {
     require_admin(&headers, &state).await?;
 
@@ -115,7 +131,11 @@ pub async fn get_provider(
         .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?
         .ok_or_else(|| AppError::new(StatusCode::NOT_FOUND, "not_found", "provider not found"))?;
 
-    Ok(Json(provider_with_runtime(&state.gateway, provider).await))
+    let mut provider = provider_with_runtime(&state.gateway, provider).await;
+    if TokenAccess::is_read_only(access) {
+        mask_channel_credentials(&mut provider);
+    }
+    Ok(Json(provider))
 }
 
 pub async fn create_provider(

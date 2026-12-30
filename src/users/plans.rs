@@ -53,6 +53,7 @@ pub struct BillingPlan {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BillingPlanPriceInput {
     #[serde(default)]
     pub price_nano_usd: Option<String>,
@@ -62,6 +63,7 @@ pub struct BillingPlanPriceInput {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BillingPlanInput {
     pub name: String,
     #[serde(default)]
@@ -81,6 +83,38 @@ pub struct BillingPlanInput {
     pub listed: bool,
     #[serde(default)]
     pub prices: Vec<BillingPlanPriceInput>,
+}
+
+// Only limits accept explicit null. Every omitted field keeps its stored value.
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BillingPlanPatch {
+    #[serde(deserialize_with = "present")]
+    name: Option<String>,
+    #[serde(deserialize_with = "present")]
+    description: Option<String>,
+    #[serde(deserialize_with = "present")]
+    limit_5h_nano_usd: Option<Option<String>>,
+    #[serde(deserialize_with = "present")]
+    limit_24h_nano_usd: Option<Option<String>>,
+    #[serde(deserialize_with = "present")]
+    limit_7d_nano_usd: Option<Option<String>>,
+    #[serde(deserialize_with = "present")]
+    limit_30d_nano_usd: Option<Option<String>>,
+    #[serde(deserialize_with = "present")]
+    group_ids: Option<Vec<String>>,
+    #[serde(deserialize_with = "present")]
+    model_limits: Option<Vec<String>>,
+    #[serde(deserialize_with = "present")]
+    listed: Option<bool>,
+    #[serde(deserialize_with = "present")]
+    prices: Option<Vec<BillingPlanPriceInput>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

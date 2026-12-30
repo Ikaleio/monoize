@@ -290,16 +290,16 @@ docker compose up -d
 
 `/health` 不需要登录，进程活着就返回 `{"status":"ok"}`。它不检查数据库和上游。
 
-`/metrics` 是 Prometheus 格式的指标，只有管理员能看，用的是登录后的会话，不是 API 密钥。单独建一个管理员账号，用它登录后台，从浏览器的 Cookie 里复制 `monoize_session` 的值：
+`/metrics` 是 Prometheus 格式的指标。给 Prometheus 创建一枚[有管理员权限的只读访问令牌](./automation.mdx)，把它保存在只有 Prometheus 能读的文件里。这里不能用调用模型的 API 密钥。
 
 ```yaml
 scrape_configs:
   - job_name: monoize
     scheme: https
     authorization:
-      credentials: urp_session_你的会话
+      credentials_file: /etc/prometheus/monoize.token
     static_configs:
       - targets: ["ai.example.com"]
 ```
 
-会话到期或者改了这个账号的密码后，抓取会开始返回 401，要换一个新的。有效期就是「系统设置」里的「会话有效期」。这个值等同于管理员的登录状态，保管好它。
+记得在令牌过期前换新。抓取失败时，检查令牌是否过期、被撤销，以及所属账号是否仍然启用并有管理员权限。

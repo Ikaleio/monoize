@@ -14,7 +14,7 @@ pub struct UpdateUserInput<'a> {
     pub group_ids: Option<&'a [String]>,
 }
 
-const USER_SELECT_COLUMNS: &str = "id, username, password_hash, role, created_at, updated_at, \
+pub(super) const USER_SELECT_COLUMNS: &str = "id, username, password_hash, role, created_at, updated_at, \
      last_login_at, enabled, balance_nano_usd, balance_unlimited, email, include_public_groups";
 
 impl UserStore {
@@ -71,34 +71,57 @@ impl UserStore {
         include_public_groups: bool,
         group_ids: &[String],
     ) -> Result<User, String> {
-        let id = uuid::Uuid::new_v4().to_string();
         let password_hash = Self::hash_password_async(password).await?;
-        let now = Timestamp::now();
         let group_ids = self.validate_assigned_group_ids(group_ids).await?;
+        let tx = self.db.begin_write().await.map_err(|e| e.to_string())?;
+        let user = self
+            .insert_user_tx(
+                &tx,
+                username,
+                password_hash,
+                role,
+                include_public_groups,
+                group_ids,
+            )
+            .await?
+            .ok_or_else(|| "username already exists".to_string())?;
+        tx.commit().await.map_err(|e| e.to_string())?;
+        Ok(user)
+    }
 
-        let write = self.db.write().await;
-        let tx = write.begin().await.map_err(|e| e.to_string())?;
-        tx.execute_raw(self.db.stmt(
+    pub(super) async fn insert_user_tx(
+        &self,
+        tx: &DatabaseTransaction,
+        username: &str,
+        password_hash: String,
+        role: UserRole,
+        include_public_groups: bool,
+        group_ids: Vec<String>,
+    ) -> Result<Option<User>, String> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let now = Timestamp::now();
+        let inserted = tx.execute_raw(self.db.stmt(
             r#"INSERT INTO users (id, username, password_hash, role, created_at, updated_at, enabled, balance_nano_usd, balance_unlimited, include_public_groups)
-               VALUES ($1, $2, $3, $4, $5, $6, 1, '0', 0, $7)"#,
+               VALUES ($1, $2, $3, $4, $5, $5, 1, '0', 0, $6) ON CONFLICT (username) DO NOTHING"#,
             vec![
                 id.clone().into(),
                 username.into(),
                 password_hash.clone().into(),
                 role.as_str().into(),
                 crate::timestamps::rfc3339(now).into(),
-                crate::timestamps::rfc3339(now).into(),
                 SeaValue::Int(Some(if include_public_groups { 1 } else { 0 })),
             ],
         ))
         .await
         .map_err(|e| e.to_string())?;
-        if !group_ids.is_empty() {
-            self.replace_user_groups_tx(&tx, &id, &group_ids).await?;
+        if inserted.rows_affected() == 0 {
+            return Ok(None);
         }
-        tx.commit().await.map_err(|e| e.to_string())?;
+        if !group_ids.is_empty() {
+            self.replace_user_groups_tx(tx, &id, &group_ids).await?;
+        }
 
-        Ok(User {
+        Ok(Some(User {
             id,
             username: username.to_string(),
             password_hash,
@@ -112,39 +135,7 @@ impl UserStore {
             email: None,
             include_public_groups,
             group_ids,
-        })
-    }
-
-    pub async fn register_user_atomic(
-        &self,
-        username: &str,
-        password: &str,
-        registration_enabled: bool,
-    ) -> Result<User, RegisterUserError> {
-        let _registration_guard = self.registration_lock.lock().await;
-        let user_count = self
-            .user_count()
-            .await
-            .map_err(RegisterUserError::Storage)?;
-        if user_count != 0 && !registration_enabled {
-            return Err(RegisterUserError::RegistrationDisabled);
-        }
-        if self
-            .get_user_by_username(username)
-            .await
-            .map_err(RegisterUserError::Storage)?
-            .is_some()
-        {
-            return Err(RegisterUserError::UsernameExists);
-        }
-        let role = if user_count == 0 {
-            UserRole::SuperAdmin
-        } else {
-            UserRole::User
-        };
-        self.create_user(username, password, role, true, &[])
-            .await
-            .map_err(RegisterUserError::Storage)
+        }))
     }
 
     pub async fn get_user_by_id(&self, id: &str) -> Result<Option<User>, String> {
@@ -184,30 +175,6 @@ impl UserStore {
         } else {
             Ok(None)
         }
-    }
-
-    pub async fn list_users(&self) -> Result<Vec<User>, String> {
-        let rows = self
-            .db
-            .read()
-            .query_all_raw(self.db.stmt(
-                &format!(
-                    "SELECT {USER_SELECT_COLUMNS} FROM users \
-                     WHERE substr(lower(username), 1, 9) != '_monoize_' \
-                     ORDER BY created_at DESC, id DESC"
-                ),
-                vec![],
-            ))
-            .await
-            .map_err(|e| e.to_string())?;
-        let mut groups_map = self.load_all_user_groups_map().await?;
-        rows.iter()
-            .map(|row| {
-                let id: String = row.try_get("", "id").map_err(|e| e.to_string())?;
-                let group_ids = groups_map.remove(&id).unwrap_or_default();
-                self.row_to_user(row, group_ids)
-            })
-            .collect()
     }
 
     pub async fn update_user(&self, id: &str, input: UpdateUserInput<'_>) -> Result<(), String> {
@@ -432,16 +399,13 @@ impl UserStore {
             .new_balance
             .checked_sub(adj.current.balance)
             .ok_or_else(|| "balance delta overflow".to_string())?;
-        let mut meta = serde_json::json!({
-            "actor_user_id": adj.actor_user_id,
-            "before_balance_nano_usd": adj.current.balance.to_string(),
-            "after_balance_nano_usd": adj.new_balance.to_string(),
-            "before_balance_unlimited": adj.current.unlimited,
-            "after_balance_unlimited": adj.new_unlimited,
-        });
-        if let Some(note) = adj.note {
-            meta["note"] = Value::String(note);
-        }
+        let meta = balances::adjustment_meta(
+            adj.actor_user_id,
+            &adj.current,
+            adj.new_balance,
+            adj.new_unlimited,
+            adj.note,
+        );
         self.insert_billing_ledger_tx(
             tx,
             BillingLedgerEntry {
@@ -496,6 +460,7 @@ impl UserStore {
         self.api_key_cache.invalidate_by_user_id(id);
         self.balance_cache.invalidate(id);
         self.plan_access.invalidate(id);
+        self.plan_capacity.invalidate(id);
         self.sub_account_balance_cache.invalidate_all();
         Ok(())
     }

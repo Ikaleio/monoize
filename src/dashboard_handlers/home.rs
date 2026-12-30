@@ -1,3 +1,4 @@
+use super::extract::Query;
 use super::session_helpers::get_current_user;
 use crate::{
     app::AppState,
@@ -5,7 +6,7 @@ use crate::{
 };
 use axum::{
     Json,
-    extract::{Query, State},
+    extract::State,
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
 };

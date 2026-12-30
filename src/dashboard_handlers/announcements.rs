@@ -1,8 +1,8 @@
+use super::extract::{Json, Query};
 use super::session_helpers::{get_current_user, require_admin};
 use crate::{app::AppState, users::User};
 use axum::{
-    Json,
-    extract::{Path, Query, State},
+    extract::{Path, State},
     http::{HeaderMap, StatusCode, header},
     response::{
         IntoResponse, Response, Sse,
