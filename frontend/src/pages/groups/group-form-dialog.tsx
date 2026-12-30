@@ -10,6 +10,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Checkbox } from "@/components/ui/checkbox";
 import { FieldError } from "@/components/ui/field";
 import { SectionCard, SwitchField } from "@/components/ui/form-cards";
 import { Input } from "@/components/ui/input";
@@ -23,6 +24,8 @@ export interface GroupFormState {
   description: string;
   billing_ratio: string;
   user_selectable: boolean;
+  /** Only for a new group. The automatic list has its own editor. */
+  add_to_auto: boolean;
   authorized_user_ids: string[];
 }
 
@@ -94,8 +97,40 @@ function GroupBillingRatioField({
   );
 }
 
+function AddToAutoField({
+  id,
+  checked,
+  onChange,
+}: {
+  id: string;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <div className="flex items-start gap-3">
+      <Checkbox
+        id={id}
+        className="mt-0.5"
+        checked={checked}
+        aria-describedby={`${id}-help`}
+        onCheckedChange={(next) => onChange(next === true)}
+      />
+      <div className="grid gap-1.5">
+        <Label htmlFor={id} className="leading-5">
+          {t("groups.addToAuto")}
+        </Label>
+        <p id={`${id}-help`} className="text-xs text-muted-foreground">
+          {t("groups.addToAutoHelp")}
+        </p>
+      </div>
+    </div>
+  );
+}
+
 function GroupFormFields({
   formId,
+  creating,
   form,
   errors,
   users,
@@ -103,6 +138,7 @@ function GroupFormFields({
   onUpdateField,
 }: {
   formId: string;
+  creating: boolean;
   form: GroupFormState;
   errors: Partial<Record<GroupFormField, string>>;
   users: User[];
@@ -201,6 +237,13 @@ function GroupFormFields({
           />
         </SectionCard>
       ) : null}
+      {creating ? (
+        <AddToAutoField
+          id={`${formId}-add-to-auto`}
+          checked={form.add_to_auto}
+          onChange={(checked) => onUpdateField("add_to_auto", checked)}
+        />
+      ) : null}
     </div>
   );
 }
@@ -246,6 +289,7 @@ export function GroupFormDialog({
           </DialogHeader>
           <GroupFormFields
             formId={formId}
+            creating={editTarget === null}
             form={form}
             errors={errors}
             users={users}

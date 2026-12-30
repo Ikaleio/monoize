@@ -1,23 +1,19 @@
 import { useContext, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Link } from "react-router-dom";
 import { Virtuoso } from "react-virtuoso";
 import { Boxes, Plus, SearchX } from "lucide-react";
 import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
 import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
-import { Button, buttonVariants } from "@/components/ui/button";
-import { DataList, DataListHead, DataListHeader } from "@/components/ui/data-list";
+  DataList,
+  DataListHead,
+  DataListHeader,
+} from "@/components/ui/data-list";
 import { virtualDataListComponents } from "@/components/ui/data-list-virtual";
-import { DataTableShell, TableToolbarSearch } from "@/components/ui/data-table-shell";
+import {
+  DataTableShell,
+  TableToolbarSearch,
+} from "@/components/ui/data-table-shell";
 import { EmptyState } from "@/components/ui/empty-state";
 import { AnimatedButton, PageWrapper } from "@/components/ui/motion";
 import { PageHeader } from "@/components/ui/page-header";
@@ -37,6 +33,8 @@ import {
   useDashboardGroups,
   useUsers,
 } from "@/lib/swr";
+import { AutoGroups } from "./groups/auto-groups";
+import { DeleteGroupDialog } from "./groups/delete-group-dialog";
 import {
   GroupFormDialog,
   type GroupFormField,
@@ -49,6 +47,7 @@ const EMPTY_FORM: GroupFormState = {
   description: "",
   billing_ratio: "1",
   user_selectable: false,
+  add_to_auto: false,
   authorized_user_ids: [],
 };
 
@@ -64,7 +63,9 @@ export function GroupsPage() {
   const [editTarget, setEditTarget] = useState<Group | null>(null);
   const [form, setForm] = useState<GroupFormState>(EMPTY_FORM);
   const [initialForm, setInitialForm] = useState<GroupFormState>(EMPTY_FORM);
-  const [errors, setErrors] = useState<Partial<Record<GroupFormField, string>>>({});
+  const [errors, setErrors] = useState<Partial<Record<GroupFormField, string>>>(
+    {},
+  );
   const [deleteTarget, setDeleteTarget] = useState<Group | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -121,8 +122,11 @@ export function GroupsPage() {
           description: group.description,
           billing_ratio: group.billing_ratio,
           user_selectable: group.user_selectable,
+          add_to_auto: false,
           authorized_user_ids:
-            group.authorized_user_ids ?? authorizedIdsByGroup.get(group.id) ?? [],
+            group.authorized_user_ids ??
+            authorizedIdsByGroup.get(group.id) ??
+            [],
         }
       : EMPTY_FORM;
     setEditTarget(group);
@@ -197,7 +201,11 @@ export function GroupsPage() {
         );
         toast.success(t("groups.updateSuccess"));
       } else {
-        await createGroupOptimistic(payload, groups, handleServerError);
+        await createGroupOptimistic(
+          { ...payload, add_to_auto: form.add_to_auto },
+          groups,
+          handleServerError,
+        );
         toast.success(t("groups.createSuccess"));
       }
       setDialogOpen(false);
@@ -292,6 +300,8 @@ export function GroupsPage() {
           stale={data !== undefined}
         />
       ) : null}
+
+      {groups.length > 0 ? <AutoGroups groups={groups} /> : null}
 
       {data !== undefined ? (
         <DataTableShell
@@ -402,57 +412,13 @@ export function GroupsPage() {
         onSubmit={() => void handleSubmit()}
       />
 
-      <AlertDialog
-        open={deleteTarget !== null}
-        onOpenChange={(open) => {
-          if (!open && !deleting) setDeleteTarget(null);
-        }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t("groups.deleteTitle")}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t("groups.deleteDescription", { name: deleteTarget?.name })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          {blockingPlans.length > 0 ? (
-            <div
-              role="alert"
-              className="space-y-2 rounded-md border border-error-border bg-error-soft p-3 text-sm"
-            >
-              <p className="text-error-foreground">
-                {t("groups.deleteBlockedByPlans")}
-              </p>
-              <ul className="list-disc pl-5">
-                {blockingPlans.map((plan) => (
-                  <li key={plan.id}>{plan.name}</li>
-                ))}
-              </ul>
-              <Link
-                to="/dashboard/plans"
-                className="text-primary underline-offset-4 hover:underline"
-              >
-                {t("groups.goToPlans")}
-              </Link>
-            </div>
-          ) : null}
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={deleting}>
-              {t("common.cancel")}
-            </AlertDialogCancel>
-            <AlertDialogAction
-              className={buttonVariants({ variant: "destructive" })}
-              disabled={deleting || blockingPlans.length > 0}
-              onClick={(event) => {
-                event.preventDefault();
-                void handleDelete();
-              }}
-            >
-              {t("common.delete")}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <DeleteGroupDialog
+        target={deleteTarget}
+        blockingPlans={blockingPlans}
+        deleting={deleting}
+        onClose={() => setDeleteTarget(null)}
+        onConfirm={() => void handleDelete()}
+      />
     </PageWrapper>
   );
 }

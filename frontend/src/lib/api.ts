@@ -59,19 +59,6 @@ function notifyDashboardUnauthorized(): void {
   }
 }
 
-export interface Group {
-  id: string;
-  name: string;
-  description: string;
-  user_selectable: boolean;
-  sort_order: number;
-  billing_ratio: string;
-  /** User IDs explicitly authorized for this private group (admin views). */
-  authorized_user_ids?: string[];
-  created_at: string;
-  updated_at: string;
-}
-
 export interface Announcement {
   id: string;
   revision: number;
@@ -105,26 +92,11 @@ export interface AnnouncementRow {
   user_count?: number;
 }
 
-export interface CreateGroupInput {
-  name: string;
-  description?: string;
-  user_selectable?: boolean;
-  sort_order?: number;
-  billing_ratio?: string;
-  authorized_user_ids?: string[];
-}
-
-export interface UpdateGroupInput {
-  name?: string;
-  description?: string;
-  user_selectable?: boolean;
-  sort_order?: number;
-  billing_ratio?: string;
-  authorized_user_ids?: string[];
-}
-
 import type { User, UpdateUserInput, Passkey } from "./user-types";
 export type * from "./user-types";
+
+import type { CreateGroupInput, Group, UpdateGroupInput } from "./group-types";
+export type * from "./group-types";
 
 import type {
   BillingPlan,
@@ -1272,6 +1244,13 @@ class ApiClient {
   async reorderGroups(groupIds: string[]): Promise<{ success: boolean }> {
     return this.request("/groups/reorder", {
       method: "POST",
+      body: JSON.stringify({ group_ids: groupIds }),
+    });
+  }
+
+  async setAutoGroups(groupIds: string[]): Promise<{ success: boolean }> {
+    return this.request("/groups/auto", {
+      method: "PUT",
       body: JSON.stringify({ group_ids: groupIds }),
     });
   }

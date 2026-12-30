@@ -23,15 +23,13 @@ Admins and super admins can use every group. If you want to check whether someon
 Say you have two upstreams. One is cheap but sometimes unstable, and the other costs more and is reliable. Everyone may use the cheap one. Paying users should get the good one first and fall back to the cheap one when it has problems.
 
 1. Open **Groups** and click **New Group**. Name it `premium`, set **Billing multiplier** to `1.5`, leave **Public group** off, and save.
-2. New groups go to the bottom of the list. Drag this one above `default`.
+2. At the top of the page, edit **Automatic groups**. Add `premium` and drag it above `default`.
 3. Open **Providers**, edit the good route, and change **Serving groups** to `premium` only. Leave the cheap route in `default`.
 4. Open **Users**, edit a paying user, and select `premium` under **Private groups**.
 
 Requests from that user now try the good route first and cost 1.5 times the model price. When the good route is unavailable, they fall back to `default` and cost the normal price. Regular users see no change and stay on the cheap route.
 
 You can also do step 4 from **Groups**. Edit `premium` and tick several people at once under **Authorized users**.
-
-`premium` is now first in the list, so remember to set **Serving groups** whenever you add a Provider. If you don't, it lands in `premium` and regular users can't reach it.
 
 ## Add accounts and balance
 
@@ -47,7 +45,7 @@ To let users pay for themselves, see [Top-ups and refunds](./recharge.mdx).
 
 ## Order and multipliers
 
-By default, an API key tries groups in the order they appear on the **Groups** page, top to bottom, skipping any the user can't access. If a group has several Providers, they are tried in Provider order. [How a request picks its route](./routing.mdx) has the details. Users can choose a different order for each of their own keys, as described in [API keys](./api-keys.mdx#routing-groups).
+By default, an API key uses **Auto**: it tries the **Automatic groups** at the top of the **Groups** page, in that order, skipping any the user can't access. **Lowest cost** uses the same groups, cheapest multiplier first. A group outside this list is used only when someone selects it, so leave out expensive ones that nobody should reach by surprise. A new group is not in the list unless you tick **Also add to automatic groups** when you create it. If a group has several Providers, they are tried in Provider order. [How a request picks its route](./routing.mdx) has the details. Users can choose a different order for each of their own keys, as described in [API keys](./api-keys.mdx#routing-groups).
 
 The multiplier applies to the model price. A request is billed by the group it actually went through, so the price can change when the route does.
 

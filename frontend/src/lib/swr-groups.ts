@@ -33,6 +33,7 @@ export async function createGroupOptimistic(
         (max, group) => Math.max(max, group.sort_order),
         -1,
       ) + 1,
+    auto_position: input.add_to_auto ? Number.MAX_SAFE_INTEGER : null,
     billing_ratio: input.billing_ratio ?? "1",
     authorized_user_ids: input.authorized_user_ids ?? [],
     created_at: now,
@@ -125,6 +126,28 @@ export async function reorderGroupsOptimistic(
     }
     throw error;
   }
+}
+
+export async function setAutoGroupsOptimistic(
+  groupIds: string[],
+  currentGroups: Group[],
+) {
+  const positions = new Map(groupIds.map((id, position) => [id, position]));
+  await mutate(
+    SWR_KEYS.DASHBOARD_GROUPS,
+    async () => {
+      await api.setAutoGroups(groupIds);
+      return undefined;
+    },
+    {
+      optimisticData: currentGroups.map((group) => ({
+        ...group,
+        auto_position: positions.get(group.id) ?? null,
+      })),
+      populateCache: false,
+      rollbackOnError: true,
+    },
+  );
 }
 
 export async function deleteGroupOptimistic(

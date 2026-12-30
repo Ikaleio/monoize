@@ -12,6 +12,7 @@ pub struct Model {
     pub description: String,
     pub user_selectable: i32,
     pub sort_order: i32,
+    pub auto_position: Option<i32>,
     #[sea_orm(column_type = "Text")]
     pub billing_ratio: String,
     #[sea_orm(column_type = "Text")]

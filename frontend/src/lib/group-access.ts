@@ -13,8 +13,16 @@ function billingRatioValue(ratio: string): number {
   return Number.isFinite(parsed) ? parsed : Number.POSITIVE_INFINITY;
 }
 
+/** The list that automatic routing tries, in its order. */
+export function automaticGroups(groups: readonly Group[]): Group[] {
+  return groups
+    .filter((group) => group.auto_position !== null)
+    .sort((left, right) => left.auto_position! - right.auto_position!);
+}
+
 /**
- * Returns every group a user can route through in global `sort_order`.
+ * Returns every group a user can route through: those of the automatic list in
+ * its order, then the others in global `sort_order`.
  * Admins access all groups; standard users receive public groups (when enabled),
  * explicitly assigned private groups, and active subscription plan groups.
  */
@@ -23,12 +31,14 @@ export function resolveUserPermittedGroups(
   groups: readonly Group[],
 ): Group[] {
   if (!user) return [];
-  if (user.role === "admin" || user.role === "super_admin") {
-    return [...groups];
-  }
+  const ordered = [
+    ...automaticGroups(groups),
+    ...groups.filter((group) => group.auto_position === null),
+  ];
+  if (user.role === "admin" || user.role === "super_admin") return ordered;
   const assigned = new Set(user.group_ids ?? []);
   const planGroups = new Set(user.active_plan_group_ids ?? []);
-  return groups.filter(
+  return ordered.filter(
     (group) =>
       (user.include_public_groups && group.user_selectable) ||
       assigned.has(group.id) ||
@@ -36,19 +46,19 @@ export function resolveUserPermittedGroups(
   );
 }
 
-/** Order groups according to an API key's routing mode (`auto` vs `lowest_price`). */
+/** The groups that an automatic routing mode tries, in order. */
 export function sortGroupsForMode(
   groups: readonly Group[],
   mode: Exclude<ApiKeyGroupRoutingMode, "custom">,
 ): Group[] {
-  if (mode === "auto") return [...groups];
-  return [...groups].sort((left, right) => {
-    const diff =
+  const automatic = automaticGroups(groups);
+  if (mode === "auto") return automatic;
+  // A stable sort: equal multipliers keep the order of the automatic list.
+  return automatic.sort(
+    (left, right) =>
       billingRatioValue(left.billing_ratio) -
-      billingRatioValue(right.billing_ratio);
-    if (diff !== 0) return diff;
-    return left.sort_order - right.sort_order;
-  });
+      billingRatioValue(right.billing_ratio),
+  );
 }
 
 /**

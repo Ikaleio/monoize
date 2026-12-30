@@ -2,7 +2,8 @@ use super::extract::Json;
 use crate::app::AppState;
 use crate::dashboard_handlers::session_helpers::{get_current_user, require_admin};
 use crate::users::{
-    CreateGroupInput, Group, GroupStoreError, ReorderGroupsInput, UpdateGroupInput,
+    CreateGroupInput, Group, GroupStoreError, ReorderGroupsInput, SetAutoGroupsInput,
+    UpdateGroupInput,
 };
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -43,6 +44,10 @@ fn map_group_error(error: GroupStoreError) -> AppError {
         ),
         GroupStoreError::InvalidReorder(message) => {
             AppError::new(StatusCode::BAD_REQUEST, "invalid_request", message)
+        }
+        GroupStoreError::InvalidAutoGroups(message) => {
+            AppError::new(StatusCode::BAD_REQUEST, "invalid_request", message)
+                .with_param("group_ids")
         }
         GroupStoreError::PlanRequiresGroup => AppError::new(
             StatusCode::CONFLICT,
@@ -125,6 +130,17 @@ pub async fn reorder_groups(
         .await
         .map_err(map_group_error)?;
 
+    Ok(Json(json!({ "success": true })))
+}
+
+pub async fn set_auto_groups(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<SetAutoGroupsInput>,
+) -> AppResult<Json<Value>> {
+    require_admin(&headers, &state).await?;
+    let store = &state.full_db().user_store;
+    store.set_auto_groups(body).await.map_err(map_group_error)?;
     Ok(Json(json!({ "success": true })))
 }
 

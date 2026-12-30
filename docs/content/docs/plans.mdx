@@ -49,7 +49,7 @@ Two cases never use the plan's allowance. In the Playground, if the user hasn't 
 <Callout type="warn">
 A request that goes through a group outside the plan is charged to the balance, even if the plan's allowance is untouched. Once the balance runs out, requests skip those groups and use only the ones in the plan, as long as the plan has allowance left.
 
-By default, API keys try groups in the order of the **Groups** page. If a public group sits above the plan's group, requests go to the public group first while there's money in the balance. Drag the plan's groups to the top, or add the public groups your users normally have to the plan's **Eligible groups**.
+By default, API keys try only the **Automatic groups** on the **Groups** page, in that order. Make sure the plan's groups are in that list. If a public group sits above them, requests go to the public group first while there's money in the balance. Drag the plan's groups to the top of the list, or add the public groups your users normally have to the plan's **Eligible groups**.
 </Callout>
 
 Once it's set up, send a request from a regular account and check in **Wallet** whether **Plan usage** or the balance moved. That's easier than sorting out the accounts later.

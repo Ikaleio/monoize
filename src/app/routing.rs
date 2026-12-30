@@ -368,6 +368,10 @@ fn dashboard_routing_routes() -> Router<AppState> {
             post(crate::dashboard_handlers::reorder_groups),
         )
         .route(
+            "/dashboard/groups/auto",
+            put(crate::dashboard_handlers::set_auto_groups),
+        )
+        .route(
             "/dashboard/groups/{group_id}",
             put(crate::dashboard_handlers::update_group),
         )

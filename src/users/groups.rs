@@ -16,6 +16,8 @@ pub struct Group {
     pub description: String,
     pub user_selectable: bool,
     pub sort_order: i32,
+    /// Place in the list that automatic routing tries. `None`: not in the list.
+    pub auto_position: Option<i32>,
     pub billing_ratio: String,
     #[serde(default)]
     pub authorized_user_ids: Vec<String>,
@@ -31,6 +33,9 @@ pub struct CreateGroupInput {
     pub description: String,
     #[serde(default)]
     pub user_selectable: bool,
+    /// Append the group to the list that automatic routing tries.
+    #[serde(default)]
+    pub add_to_auto: bool,
     /// Omitted: append after the current last group.
     #[serde(default)]
     pub sort_order: Option<i32>,
@@ -65,14 +70,15 @@ pub enum GroupStoreError {
     InvalidDescription,
     InvalidBillingRatio,
     InvalidReorder(String),
+    InvalidAutoGroups(String),
     PlanRequiresGroup,
     Storage(String),
 }
 
 const GROUP_COLUMNS: &str = "id, name, description, user_selectable, sort_order, \
-     billing_ratio, created_at, updated_at";
+     auto_position, billing_ratio, created_at, updated_at";
 
-fn storage(error: impl std::fmt::Display) -> GroupStoreError {
+pub(super) fn storage(error: impl std::fmt::Display) -> GroupStoreError {
     GroupStoreError::Storage(error.to_string())
 }
 
@@ -131,6 +137,7 @@ fn row_to_group(
         description: row.try_get("", "description").map_err(storage)?,
         user_selectable: row.try_get::<i32>("", "user_selectable").map_err(storage)? != 0,
         sort_order: row.try_get("", "sort_order").map_err(storage)?,
+        auto_position: row.try_get("", "auto_position").map_err(storage)?,
         billing_ratio: row.try_get("", "billing_ratio").map_err(storage)?,
         authorized_user_ids,
         created_at: parse_time(row, "created_at")?,
@@ -321,20 +328,26 @@ impl UserStore {
         }
         let sort_order = match input.sort_order {
             Some(value) => value,
-            None => self.next_sort_order().await?,
+            None => self.next_position("sort_order").await?,
+        };
+        let auto_position = if input.add_to_auto {
+            Some(self.next_position("auto_position").await?)
+        } else {
+            None
         };
         let write = self.db.write().await;
         let tx = write.begin().await.map_err(storage)?;
         let result = tx
             .execute_raw(self.db.stmt(
-                "INSERT INTO monoize_groups (id, name, description, user_selectable, sort_order, billing_ratio, created_at, updated_at) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $7)",
+                "INSERT INTO monoize_groups (id, name, description, user_selectable, sort_order, auto_position, billing_ratio, created_at, updated_at) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8)",
                 vec![
                     id.clone().into(),
                     name.clone().into(),
                     description.clone().into(),
                     SeaValue::Int(Some(if input.user_selectable { 1 } else { 0 })),
                     SeaValue::Int(Some(sort_order)),
+                    auto_position.into(),
                     billing_ratio.clone().into(),
                     crate::timestamps::rfc3339(now).into(),
                 ],
@@ -361,6 +374,7 @@ impl UserStore {
             description,
             user_selectable: input.user_selectable,
             sort_order,
+            auto_position,
             billing_ratio,
             authorized_user_ids,
             created_at: now,
@@ -471,6 +485,7 @@ impl UserStore {
             description: description.unwrap_or(existing.description),
             user_selectable: input.user_selectable.unwrap_or(existing.user_selectable),
             sort_order: input.sort_order.unwrap_or(existing.sort_order),
+            auto_position: existing.auto_position,
             billing_ratio: billing_ratio.unwrap_or(existing.billing_ratio),
             authorized_user_ids: authorized_user_ids.unwrap_or(existing.authorized_user_ids),
             created_at: existing.created_at,
@@ -635,18 +650,18 @@ impl UserStore {
         Ok(count > 0)
     }
 
-    async fn next_sort_order(&self) -> Result<i32, GroupStoreError> {
+    async fn next_position(&self, column: &str) -> Result<i32, GroupStoreError> {
         let row = self
             .db
             .read()
             .query_one_raw(self.db.stmt(
-                "SELECT CAST(COALESCE(MAX(sort_order), -1) + 1 AS INTEGER) AS next_sort FROM monoize_groups",
+                &format!("SELECT CAST(COALESCE(MAX({column}), -1) + 1 AS INTEGER) AS next_position FROM monoize_groups"),
                 vec![],
             ))
             .await
             .map_err(storage)?
             .ok_or_else(|| GroupStoreError::Storage("max query returned no row".to_string()))?;
-        row.try_get("", "next_sort").map_err(storage)
+        row.try_get("", "next_position").map_err(storage)
     }
 
     async fn cascade_deleted_group_keys(

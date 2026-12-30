@@ -4,6 +4,7 @@ use monoize_core::monoize_routing::{
     groups::canonicalize_group_ids,
     redirects::{CompiledModelRedirectRule, ModelRedirectRule},
 };
+mod auto_groups;
 pub mod currency;
 mod groups;
 mod plans;
@@ -11,6 +12,7 @@ mod request_log_types;
 mod request_logs;
 pub(crate) mod store;
 
+pub use auto_groups::SetAutoGroupsInput;
 pub use groups::{CreateGroupInput, Group, GroupStoreError, ReorderGroupsInput, UpdateGroupInput};
 pub use plans::{
     BillingPlan, BillingPlanInput, BillingPlanPatch, BillingPlanPrice, BillingPlanPriceInput,
@@ -273,7 +275,8 @@ fn default_true() -> bool {
     true
 }
 
-/// Returns every group a user can route through in global `sort_order`.
+/// Returns every group a user can route through: those of the automatic list in its
+/// order, then the others in global `sort_order`.
 /// Admins access every group; standard users receive public groups (when
 /// `include_public_groups` is true), explicitly granted private groups, and
 /// groups included in an active subscription plan (auto-grant).
@@ -283,7 +286,9 @@ pub fn resolve_user_permitted_groups(
     plan_group_ids: Option<&[String]>,
 ) -> Vec<Group> {
     if user.role.can_manage_users() {
-        return all_groups.to_vec();
+        let mut groups = all_groups.to_vec();
+        auto_groups::sort_automatic_first(&mut groups);
+        return groups;
     }
     let assigned: std::collections::HashSet<&str> =
         user.group_ids.iter().map(String::as_str).collect();
@@ -292,7 +297,7 @@ pub fn resolve_user_permitted_groups(
         .iter()
         .map(String::as_str)
         .collect();
-    all_groups
+    let mut groups: Vec<Group> = all_groups
         .iter()
         .filter(|group| {
             (user.include_public_groups && group.user_selectable)
@@ -300,21 +305,9 @@ pub fn resolve_user_permitted_groups(
                 || plan.contains(group.id.as_str())
         })
         .cloned()
-        .collect()
-}
-
-/// Sort groups by lowest `billing_ratio` first (tie-breaking on global `sort_order`).
-pub fn sort_groups_lowest_price(groups: &[Group]) -> Vec<Group> {
-    let mut sorted = groups.to_vec();
-    sorted.sort_by(|left, right| {
-        let l = rust_decimal::Decimal::from_str_exact(&left.billing_ratio)
-            .unwrap_or(rust_decimal::Decimal::MAX);
-        let r = rust_decimal::Decimal::from_str_exact(&right.billing_ratio)
-            .unwrap_or(rust_decimal::Decimal::MAX);
-        l.cmp(&r)
-            .then_with(|| left.sort_order.cmp(&right.sort_order))
-    });
-    sorted
+        .collect();
+    auto_groups::sort_automatic_first(&mut groups);
+    groups
 }
 
 /// Resolve the effective ordered group-id list for an API key given its owner's
@@ -326,11 +319,10 @@ pub fn resolve_effective_groups(
     permitted_groups: &[Group],
 ) -> Vec<String> {
     match mode {
-        ApiKeyGroupRoutingMode::Auto => permitted_groups.iter().map(|g| g.id.clone()).collect(),
-        ApiKeyGroupRoutingMode::LowestPrice => sort_groups_lowest_price(permitted_groups)
-            .into_iter()
-            .map(|g| g.id)
-            .collect(),
+        ApiKeyGroupRoutingMode::Auto => auto_groups::automatic_group_ids(permitted_groups, false),
+        ApiKeyGroupRoutingMode::LowestPrice => {
+            auto_groups::automatic_group_ids(permitted_groups, true)
+        }
         ApiKeyGroupRoutingMode::Custom => {
             let allowed: std::collections::HashSet<&str> =
                 permitted_groups.iter().map(|g| g.id.as_str()).collect();

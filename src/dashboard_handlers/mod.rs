@@ -78,7 +78,7 @@ pub use custom_transforms::{
 };
 pub use groups::{
     DashboardGroupsResponse, create_group, delete_group, list_dashboard_groups, reorder_groups,
-    update_group,
+    set_auto_groups, update_group,
 };
 pub use model_prices::{
     apply_price_sync, delete_model_price, estimate_model_price, list_model_prices,

@@ -1,5 +1,7 @@
 use super::ServerHost;
-use crate::users::{UserStore, resolve_effective_groups, resolve_user_permitted_groups};
+use crate::users::{
+    ApiKeyGroupRoutingMode, UserStore, resolve_effective_groups, resolve_user_permitted_groups,
+};
 use axum::http::{HeaderMap, StatusCode};
 use monoize_core::auth::AuthResult;
 use monoize_core::error::{AppError, AppResult};
@@ -178,10 +180,15 @@ async fn authenticate_playground_session(
         AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", error)
     })?;
     let permitted = resolve_user_permitted_groups(&user, &groups, plan_group_ids.as_deref());
-    let effective_groups = playground_groups(headers, permitted)?;
+    let effective_groups = if pinned_channel_id.is_some() {
+        // The admin chose the Channel, so its group need not be in the automatic list.
+        permitted.into_iter().map(|group| group.id).collect()
+    } else {
+        playground_groups(headers, &permitted)?
+    };
     if effective_groups.is_empty() && pinned_channel_id.is_none() {
         return Err(playground_group_forbidden(
-            "playground routing group is unavailable",
+            "no automatic group is available to you; choose a group",
         ));
     }
 
@@ -216,7 +223,7 @@ async fn authenticate_playground_session(
 
 fn playground_groups(
     headers: &HeaderMap,
-    permitted: Vec<crate::users::Group>,
+    permitted: &[crate::users::Group],
 ) -> AppResult<Vec<String>> {
     let selected = headers
         .get("x-monoize-playground-group")
@@ -231,9 +238,9 @@ fn playground_groups(
         })?
         .map(str::trim)
         .filter(|value| !value.is_empty());
-    let groups = match selected {
-        None => permitted,
-        Some(PLAYGROUND_GROUP_LOWEST_PRICE) => crate::users::sort_groups_lowest_price(&permitted),
+    let mode = match selected {
+        None => ApiKeyGroupRoutingMode::Auto,
+        Some(PLAYGROUND_GROUP_LOWEST_PRICE) => ApiKeyGroupRoutingMode::LowestPrice,
         Some(id) if permitted.iter().any(|group| group.id == id) => return Ok(vec![id.to_owned()]),
         Some(_) => {
             return Err(playground_group_forbidden(
@@ -241,5 +248,5 @@ fn playground_groups(
             ));
         }
     };
-    Ok(groups.into_iter().map(|group| group.id).collect())
+    Ok(resolve_effective_groups(mode, &[], permitted))
 }

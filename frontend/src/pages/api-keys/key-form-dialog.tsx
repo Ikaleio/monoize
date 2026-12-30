@@ -1,6 +1,7 @@
 import { useMemo, useRef, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import * as features from "@/features";
+import { GroupOrder } from "@/components/groups/group-order";
 import { GroupMultiSelect } from "@/components/groups/GroupPicker";
 import { ModelMultiSelect } from "@/components/models/model-multi-select";
 import type { ValidityTracker } from "@/components/capabilities/capability-controls";
@@ -229,32 +230,7 @@ function KeyRoutingGroupSection({
     >
       {form.groupRoutingMode !== "custom" ? (
         autoPreview.length > 0 ? (
-          <div className="flex flex-wrap items-center gap-1.5 rounded-lg border bg-muted/30 p-2">
-            {autoPreview.slice(0, 6).map((group, idx) => (
-              <span
-                key={group.id}
-                className="inline-flex h-6 max-w-full items-center gap-1.5 rounded-md border bg-card px-2 text-xs leading-none"
-              >
-                <span className="text-box-trim shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
-                  {idx + 1}
-                </span>
-                <span
-                  className="text-box-trim max-w-[9rem] truncate py-1 font-medium"
-                  title={group.name}
-                >
-                  {group.name}
-                </span>
-                <span className="text-box-trim shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
-                  {group.billing_ratio}×
-                </span>
-              </span>
-            ))}
-            {autoPreview.length > 6 ? (
-              <span className="inline-flex h-6 items-center rounded-md border bg-card px-2 font-mono text-[11px] leading-none tabular-nums text-muted-foreground">
-                <span className="text-box-trim">+{autoPreview.length - 6}</span>
-              </span>
-            ) : null}
-          </div>
+          <GroupOrder groups={autoPreview} limit={6} />
         ) : (
           <p className="text-xs text-muted-foreground">
             {t("groupsBadge.noGroups")}
