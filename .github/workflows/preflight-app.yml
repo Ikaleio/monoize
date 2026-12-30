@@ -1,0 +1,262 @@
+name: Exercise signed desktop upgrades
+on:
+  push:
+    branches: [ci/packages]
+    paths: ['.github/workflows/preflight-app.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  exercise:
+    name: Upgrade ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: linux-x64
+            suffix: linux-x64.deb
+          - os: macos-15
+            platform: macos-arm64
+            suffix: macos-arm64.dmg
+          - os: windows-2025
+            platform: windows-x64
+            suffix: windows-x64-setup.exe
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 42
+    env:
+      SUFFIX: ${{ matrix.suffix }}
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      MONOIZE_DESKTOP_TRACE: '1'
+      WEBKIT_DISABLE_DMABUF_RENDERER: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev xvfb openbox xdotool imagemagick pkexec
+          sudo systemctl start "user@$(id -u).service"
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus" >> "$GITHUB_ENV"
+          echo "DISPLAY=:90" >> "$GITHUB_ENV"
+      - working-directory: frontend
+        shell: bash
+        run: bun install --frozen-lockfile && bun run build:desktop
+      - shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy --no-self-update
+          rustup default stable
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: check-upgrade-${{ matrix.platform }}
+          workspaces: |
+            .
+            crates/desktop
+          cache-on-failure: true
+      - name: Build prior version with a private test trust root
+        shell: bash
+        run: |
+          openssl genpkey -algorithm ED25519 -out key.pem
+          openssl pkey -in key.pem -pubout -outform DER | tail -c 32 | base64 > crates/update/public-key.b64
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout tls.pem -out crates/update/localhost.pem -days 1 -subj '//CN=localhost' -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' -addext 'basicConstraints=critical,CA:false' 2>/dev/null || \
+            openssl req -x509 -newkey rsa:2048 -nodes -keyout tls.pem -out crates/update/localhost.pem -days 1 -subj '/CN=localhost' -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' -addext 'basicConstraints=critical,CA:false'
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('Cargo.toml')
+          p.write_text(p.read_text().replace('version = "2.0.3"', 'version = "2.0.2"', 1))
+          p = Path('crates/update/src/lib.rs')
+          p.write_text(p.read_text().replace('https://monoize.dev/releases','https://127.0.0.1:18443/releases').replace('.https_only(true)', '.https_only(true).add_root_certificate(reqwest::Certificate::from_pem(include_bytes!("../localhost.pem")).unwrap())'))
+          PY
+          cargo build -p monoize-lite --bin monoize-lite
+          cd crates/desktop
+          cargo clippy --locked -- -D warnings
+          # The guest drives actual rendered controls; it never sets React state or invokes the installer directly.
+          cat > src/guest.js <<'JS'
+          const proof = message => window.ipc.postMessage('test-proof:' + message);
+          const pause = ms => new Promise(resolve => setTimeout(resolve,ms));
+          let phase = 0;
+          let running = false;
+          let last = '';
+          window.addEventListener('monoize', event => {
+            if (event.detail.type !== 'update') return;
+            const state = event.detail.state;
+            proof(JSON.stringify(state));
+            last = state.status;
+          });
+          const visible = (selector,word) => Array.from(document.querySelectorAll(selector)).find(e => e.getBoundingClientRect().width && e.textContent.includes(word));
+          setInterval(async () => {
+            if (running || !['available','failed'].includes(last)) return;
+            running = true;
+            try {
+              const item = '[role=menuitem]';
+              if (!document.querySelector(item) && !document.querySelector('#app_update')) {
+                const trigger = visible('button','127.0.0.1:40550') || visible('button','Running');
+                if (!trigger) return;
+                trigger.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,pointerType:'mouse'}));
+                await pause(400);
+              }
+              if (last === 'failed' && phase === 2 && visible(item,'System Settings')) {
+                visible(item,'System Settings').click();
+                await pause(900);
+              }
+              const action = document.querySelector('#app_update') || visible(item,last === 'failed' ? 'Check again' : 'Update to');
+              if (!action || action.disabled) return;
+              if (last === 'available') phase++;
+              proof('click '+action.textContent+' '+phase);
+              await pause(900);
+              action.click();
+              await pause(500);
+            } finally { running = false; }
+          },250);
+          JS
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('src/page.rs')
+          code=p.read_text().replace('WebViewBuilder::new()', 'WebViewBuilder::new().with_initialization_script(include_str!("guest.js"))')
+          code=code.replace('if trusted(&request.uri().to_string()) {', '''if let Some(text) = request.body().strip_prefix("test-proof:") {
+                              use std::io::Write;
+                              let path = std::env::var_os("PROOF_LOG").unwrap();
+                              let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
+                              writeln!(file, "{text}").unwrap();
+                          } else if trusted(&request.uri().to_string()) {''')
+          assert 'PROOF_LOG' in code
+          p.write_text(code)
+          PY
+          cargo build --locked
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          run-id: 52694608829
+          github-token: ${{ github.token }}
+          name: release-desktop-${{ matrix.platform }}
+          path: installers
+      - name: Stage the installed prior app
+        shell: bash
+        run: |
+          mkdir shots
+          if [[ $RUNNER_OS == Windows ]]; then
+            installer=$(echo installers/*.exe)
+            MSYS2_ARG_CONV_EXCL='*' "$installer" /S
+            dest="$LOCALAPPDATA/Programs/Monoize"
+            cp target/debug/monoize-lite.exe crates/desktop/target/debug/monoize-desktop.exe "$dest/"
+          elif [[ $RUNNER_OS == macOS ]]; then
+            mkdir -p "$HOME/Applications" target/release crates/desktop/target/release
+            cp target/debug/monoize-lite target/release/
+            cp crates/desktop/target/debug/monoize-desktop crates/desktop/target/release/
+            bun crates/desktop/scripts/bundle.ts --prebuilt
+            ditto crates/desktop/target/Monoize.app "$HOME/Applications/Monoize.app"
+          else
+            sudo apt-get install -y ./installers/*.deb
+            sudo cp target/debug/monoize-lite crates/desktop/target/debug/monoize-desktop /usr/bin/
+            sudo tee /etc/polkit-1/rules.d/00-monoize-fixture.rules >/dev/null <<EOF
+          polkit.addRule(function(action, subject) {
+            if (action.id === 'org.freedesktop.policykit.exec' && subject.user === '$(id -un)' &&
+                action.lookup('program') === '/usr/bin/dpkg' &&
+                action.lookup('command_line').indexOf('/usr/bin/dpkg --install /tmp/monoize-desktop-') === 0) return polkit.Result.YES;
+          });
+          EOF
+          fi
+      - name: Verify rejection, interrupted transfer and successful live upgrade
+        shell: bash
+        run: |
+          if [[ $RUNNER_OS == Linux ]]; then
+            Xvfb :90 -screen 0 1440x1000x24 -nolisten tcp &
+            sleep 1
+            openbox &
+            sleep 1
+          fi
+          python3 -u - <<'PY'
+          import http.server,ssl,sys,subprocess as sp,os,time,threading,json,hashlib,socket
+          from pathlib import Path
+          windows=sys.platform=='win32'
+          mac=sys.platform=='darwin'
+          home=Path.home()
+          folder=Path(os.environ['LOCALAPPDATA'])/'Programs/Monoize' if windows else home/'Applications/Monoize.app/Contents/MacOS' if mac else Path('/usr/bin')
+          app=folder/('monoize-desktop.exe' if windows else 'Monoize' if mac else 'monoize-desktop')
+          lite=folder/('monoize-lite.exe' if windows else 'monoize-lite')
+          proof=Path('proof.log').resolve()
+          proof.touch()
+          os.environ['PROOF_LOG']=str(proof)
+          target=os.environ['SUFFIX']
+          file=Path('installers')/('monoize-desktop-v2.0.3-'+target)
+          asset=dict(filename=file.name,size=file.stat().st_size,sha256=hashlib.sha256(file.read_bytes()).hexdigest())
+          assert (file.parent/(file.name+'.sha256')).read_text().split()[0]==asset['sha256']
+          manifest=dict(version='2.0.3',tag='v2.0.3',date='2026-12-30',notes_url='https://monoize.dev/',products={'monoize-desktop':{target:asset}})
+          Path('latest.json').write_text(json.dumps(manifest))
+          sp.check_call(['openssl','pkeyutl','-sign','-rawin','-inkey','key.pem','-in','latest.json','-out','latest.json.sig'])
+          tries=[]
+          class Handler(http.server.BaseHTTPRequestHandler):
+              def do_GET(self):
+                  name = self.path.split('/')[-1]
+                  if name in ['latest.json','latest.json.sig']:
+                      raw=Path(name).read_bytes()
+                      self.send_response(200); self.send_header('Content-Length',str(len(raw))); self.end_headers()
+                      self.wfile.write(raw); return
+                  if name!=file.name: self.send_error(404); return
+                  tries.append(name)
+                  n=len(tries)
+                  assert f'click Update to 2.0.3 and restart {n}' in proof.read_text()
+                  assert sp.check_output([lite,'--version']).strip()==b'2.0.2'
+                  self.send_response(200); self.send_header('Content-Length',str(asset['size'])); self.end_headers()
+                  with file.open('rb') as source:
+                      while chunk:=source.read(256*1024):
+                          if n==1 and source.tell()==len(chunk): chunk=b'!'+chunk[1:]
+                          self.wfile.write(chunk); time.sleep(.04)
+                          if n==2 and source.tell()>1024*1024:
+                              self.connection.shutdown(socket.SHUT_RDWR); self.connection.close(); return
+          server=http.server.ThreadingHTTPServer(('127.0.0.1',18443),Handler)
+          tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+          tls.load_cert_chain('crates/update/localhost.pem','tls.pem')
+          server.socket=tls.wrap_socket(server.socket,server_side=True)
+          threading.Thread(target=server.serve_forever,daemon=True).start()
+          config=home/'.config/monoize/lite.toml'
+          config.parent.mkdir(parents=True,exist_ok=True)
+          config.write_text('listen="127.0.0.1:40550"\n[[upstreams]]\nid="local"\nprotocol="chat"\napi_key="none"\nbase_url="http://127.0.0.1:40551"\nmodels=["local-chat"]\n')
+          sp.check_call([lite,'install'])
+          def shot(label):
+              dest=str(Path('shots',label+'.png').resolve())
+              if windows:
+                  sp.run(['powershell','-NoProfile','-Command',f"Add-Type -AssemblyName System.Windows.Forms; $b=[Drawing.Bitmap]::new(1024,768); $g=[Drawing.Graphics]::FromImage($b); $g.CopyFromScreen(0,0,0,0,$b.Size); $b.Save('{dest}',[Drawing.Imaging.ImageFormat]::Png)"])
+              else: sp.run(['screencapture','-x',dest] if mac else ['import','-window','root',dest])
+          app_log=open('page.log','wb')
+          process=sp.Popen([app],stderr=app_log,stdout=app_log)
+          try:
+              start=time.monotonic(); clicked=False; done=False
+              while time.monotonic()-start < 140:
+                  text=proof.read_text()
+                  if 'click Update' in text and not clicked:
+                      clicked=True; shot('offer')
+                  if len(tries)==3 and '"status":"installing"' in text:
+                      try:
+                          if sp.check_output([lite,'--version']).strip()==b'2.0.3':
+                              done=True; break
+                      except (OSError,sp.CalledProcessError): pass
+                  time.sleep(.2)
+              time.sleep(5)
+              shot('after')
+              events=proof.read_text()
+              assert '"reason":"verification"' in events and '"reason":"network"' in events
+              assert '"status":"downloading"' in events and len(tries)==3 and done
+              if windows:
+                  sp.check_call(['powershell','-NoProfile','-Command',"if (!(Get-Process monoize-desktop -ErrorAction SilentlyContinue)) {throw 'No restarted shell'}"])
+              else:
+                  assert process.poll() is None
+              sp.check_call([lite,'status'])
+              print('New desktop active, gateway',sp.check_output([lite,'--version']))
+          finally:
+              print(proof.read_text()); print(Path('page.log').read_text(errors='replace')[-1800:]); server.shutdown()
+              if process.poll() is None: process.terminate()
+              if lite.is_file(): sp.run([lite,'uninstall'])
+          PY
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: proof-${{ matrix.platform }}
+          path: |
+            shots/
+            proof.log
+          retention-days: 2
