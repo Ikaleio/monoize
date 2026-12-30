@@ -1,7 +1,7 @@
 #!/bin/sh
 # Execute only after the shell has parsed the complete group, even when piped into sh.
 {
-monoize_install() (
+monoize_install() {
     set -eu
     die() { printf '%s\n' "$*" >&2; exit 1; }
     fetch() {
@@ -89,6 +89,6 @@ monoize_install() (
         quoted=$(printf '%s' "$dest" | sed "s/'/'\\\\''/g")
         printf "If this copy starts at login, activate it with: '%s' install\n" "$quoted"
     fi
-)
+}
 monoize_install "$@"
 }

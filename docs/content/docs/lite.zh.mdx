@@ -17,7 +17,7 @@ curl -fsSL https://monoize.dev/install.sh | sh
 irm https://monoize.dev/install.ps1 | iex
 ```
 
-安装脚本通过 HTTPS 下载压缩包和对应的 SHA-256 文件，核对后先运行新程序的 `--version`，成功才替换旧文件。Linux 和 macOS 默认装在 `~/.local/bin`，Windows 装在 `%LOCALAPPDATA%\Monoize\bin`，按提示把目录加入 `PATH` 即可。不用 sudo，也不会改 shell 配置。想换位置，先把 `MONOIZE_INSTALL_DIR` 设为自己能写入的目录。
+安装脚本向同一个 HTTPS 站点请求压缩包和对应的 SHA-256 文件，核对后先运行新程序的 `--version`，成功才替换旧文件。脚本不验签，建议优先用 curl：部分 wget 无法限定重定向只走 HTTPS。Linux 和 macOS 默认装在 `~/.local/bin`，Windows 装在 `%LOCALAPPDATA%\Monoize\bin`，按提示把目录加入 `PATH` 即可。不用 sudo，也不会改 shell 配置。想换位置，先把 `MONOIZE_INSTALL_DIR` 设为自己能写入的目录。
 
 指定版本时加上产品名和标签：`curl -fsSL https://monoize.dev/install.sh | sh -s -- monoize-lite v2.0.3`，PowerShell 用 `& ([scriptblock]::Create((irm https://monoize.dev/install.ps1))) monoize-lite v2.0.3`。请选择发布了 Lite 压缩包的标签。已有版本更高时，脚本不会降级。
 
@@ -164,7 +164,7 @@ Lite 会立即启动，以后每次登录也会启动。macOS 的 LaunchAgent、
 
 独立版运行 `monoize-lite update`。它会验证稳定版清单的签名和下载文件的大小、SHA-256，等新程序启动并响应后才移除旧程序。如果登录服务也用这份程序，还会等新服务响应，启动失败则恢复旧版。由包管理器或桌面应用安装的版本不会被覆盖，请按命令输出的提示更新。
 
-`monoize-lite status` 和桌面应用共用检查记录，每天最多自动检查一次。检查时只向 `monoize.dev` 请求 `latest.json` 和 Ed25519 签名，按重定向从 GitHub 下载，设置了 `proxy_url` 就走该代理。不发送安装标识、密钥或配置，下载站和其他网络服务一样能看到连接方的 IP。要关闭自动检查，在 `lite.toml` 最上面写 `check_updates = false`。手动检查仍然可用。
+在终端运行的 `monoize-lite status` 和桌面应用共用检查记录，每天最多自动检查一次。检查时只向 `monoize.dev` 请求 `latest.json` 和 Ed25519 签名，按重定向从 GitHub 下载，设置了 `proxy_url` 就走该代理。不发送安装标识、密钥或配置，下载站和其他网络服务一样能看到连接方的 IP。要关闭自动检查，在 `lite.toml` 最上面写 `check_updates = false`。手动检查仍然可用。配置文件无法读取或解析时，需要先修正。把 `status` 输出重定向到文件或管道时不会联网检查。
 
 ## 启动编程客户端
 

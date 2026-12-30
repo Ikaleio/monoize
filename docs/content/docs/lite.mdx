@@ -17,7 +17,7 @@ curl -fsSL https://monoize.dev/install.sh | sh
 irm https://monoize.dev/install.ps1 | iex
 ```
 
-The installer checks the archive against its SHA-256 file over HTTPS, then runs the new program with `--version` before replacing anything. It installs to `~/.local/bin` on Linux and macOS or `%LOCALAPPDATA%\Monoize\bin` on Windows. Add that directory to `PATH` if prompted. It doesn't use sudo or change shell files. Set `MONOIZE_INSTALL_DIR` to another writable directory to choose a different location.
+The installer requests the archive and its SHA-256 file from the same HTTPS site, checks the hash and runs the new program with `--version` before replacing anything. This isn't a signature check. Prefer curl: some versions of wget cannot restrict redirects to HTTPS. The installer uses `~/.local/bin` on Linux and macOS or `%LOCALAPPDATA%\Monoize\bin` on Windows. Add that directory to `PATH` if prompted. It doesn't use sudo or change shell files. Set `MONOIZE_INSTALL_DIR` to another writable directory to choose a different location.
 
 To pin a version, pass the product and tag: `curl -fsSL https://monoize.dev/install.sh | sh -s -- monoize-lite v2.0.3` or `& ([scriptblock]::Create((irm https://monoize.dev/install.ps1))) monoize-lite v2.0.3`. Choose a tag with a Lite asset. The installer won't downgrade a newer program.
 
@@ -164,7 +164,7 @@ Updating the global package doesn't replace a running process. Run `monoize-lite
 
 Run `monoize-lite update` to upgrade a standalone install. It checks the signed stable release, verifies the download's size and SHA-256, and keeps the old program until the new one answers. When this copy runs the login service, Lite also waits for the new service and restores the previous version if startup fails. If a package manager or the desktop app owns the executable, follow the instructions it prints instead.
 
-`monoize-lite status` and the desktop app share one automatic check per day. The check requests `latest.json` and its Ed25519 signature from `monoize.dev`, following redirects to GitHub through `proxy_url` if configured. It sends no installation ID, API keys or configuration. As with any download, the host sees the connecting IP. Set `check_updates = false` at the top of `lite.toml` to skip automatic checks. You can still check manually.
+Interactive `monoize-lite status` and the desktop app share one automatic check per day. The check requests `latest.json` and its Ed25519 signature from `monoize.dev`, following redirects to GitHub through `proxy_url` if configured. It sends no installation ID, API keys or configuration. As with any download, the host sees the connecting IP. Set `check_updates = false` at the top of `lite.toml` to skip automatic checks. You can still check manually. If the file can't be read or parsed, fix it before checking. A piped `status` never checks online.
 
 ## Run a coding client
 
