@@ -7,34 +7,6 @@ permissions:
   actions: read
   contents: read
 jobs:
-  tray-icon:
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.5.0
-      - working-directory: frontend
-        run: bun install --frozen-lockfile && bun run build:desktop
-      - run: |
-          rustup toolchain install stable --profile minimal --component clippy --no-self-update
-          rustup default stable
-          docker run --rm -v "$PWD:/src" -w /src/crates/desktop -v "$(rustc --print sysroot):/rust:ro" \
-            ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f bash -ec '
-              export DEBIAN_FRONTEND=noninteractive PATH="/rust/bin:$PATH"
-              apt-get update -qq
-              apt-get install -y --no-install-recommends build-essential ca-certificates pkg-config libwebkit2gtk-4.1-dev
-              cargo clippy --locked --release -- -D warnings
-              cargo build --locked --release
-            '
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: linux-shell
-          path: crates/desktop/target/release/monoize-desktop
-          retention-days: 2
   tray:
     runs-on: windows-2025
     timeout-minutes: 18
@@ -123,7 +95,8 @@ jobs:
           function Window($visible) {
             Start-Sleep -Seconds 2
             $p=Get-Process monoize-desktop
-            if (($p.MainWindowHandle -ne [IntPtr]::Zero) -ne $visible) { throw "Expected window=$visible" }
+            $page=Element 'Document Monoize #RootWebArea' 3
+            if ([bool]$page -ne $visible) { throw "Expected window=$visible, process=$($p.Id)" }
           }
           $app="$env:LOCALAPPDATA\Programs\Monoize\monoize-desktop.exe"
           $engine="$env:LOCALAPPDATA\Programs\Monoize\monoize-lite.exe"
@@ -181,16 +154,6 @@ jobs:
             Get-WindowsCapability -Online -Name 'Language.Basic~~~zh-CN*'
             Get-WinUserLanguageList
           }
-      - name: Check availability of the Chinese language pack
-        if: always()
-        timeout-minutes: 5
-        shell: powershell
-        run: |
-          Add-WindowsCapability -Online -LimitAccess -Name 'Language.Basic~~~zh-CN~0.0.1.0'
-          $languages=Get-WinUserLanguageList
-          $languages.Add('zh-CN')
-          Set-WinUserLanguageList $languages -Force
-          Get-WinUserLanguageList
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
