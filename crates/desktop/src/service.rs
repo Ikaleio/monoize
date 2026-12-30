@@ -12,7 +12,7 @@ use std::{path::PathBuf, time::Duration};
 use wry::http::{Request, header};
 
 pub enum Update {
-    Status(Service),
+    Status(Box<Service>),
     Profiles(Vec<Profile>),
     Offline,
 }

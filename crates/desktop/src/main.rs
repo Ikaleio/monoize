@@ -168,7 +168,7 @@ impl Desktop {
                 if self.service.is_none() {
                     self.refresh_clients();
                 }
-                self.service = Some(service);
+                self.service = Some(*service);
                 self.status = "online";
             }
             Update::Profiles(profiles) => self.profiles = profiles,

@@ -1,0 +1,88 @@
+name: Build desktop installers
+
+on:
+  push:
+    branches: [ci/packages]
+    paths: ['crates/desktop/**', '.github/workflows/build-desktop.yml']
+  workflow_call:
+    inputs:
+      revision:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            platform: windows-x64
+          - runner: macos-15
+            platform: macos-arm64
+          - runner: ubuntu-24.04
+            platform: linux-x64
+          - runner: ubuntu-24.04-arm
+            platform: linux-arm64
+    name: Build ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.revision || github.sha }}
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+
+      - name: Build desktop frontend
+        working-directory: frontend
+        run: |
+          bun install --frozen-lockfile
+          bun run build:desktop
+
+      - name: Install stable Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy --no-self-update
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: desktop-${{ matrix.platform }}
+          workspaces: |
+            .
+            crates/desktop
+          cache-on-failure: true
+
+      - name: Lint and build desktop on Ubuntu 22.04 (glibc 2.35)
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src/crates/desktop \
+            -v "$(rustc --print sysroot):/rust:ro" -v "$HOME/.cargo:/root/.cargo" \
+            ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f \
+            bash -ec '
+              export DEBIAN_FRONTEND=noninteractive PATH="/rust/bin:$PATH"
+              apt-get update -qq
+              apt-get install -y --no-install-recommends build-essential ca-certificates pkg-config libwebkit2gtk-4.1-dev libxdo-dev
+              cargo clippy --locked --release -- -D warnings
+              cargo build --locked --release
+            '
+
+      - name: Restore Linux cache ownership
+        if: always() && runner.os == 'Linux'
+        run: |
+          for dir in "$HOME/.cargo" crates/desktop/target target; do
+            if [[ -d "$dir" ]]; then sudo chown -R "$(id -u):$(id -g)" "$dir"; fi
+          done
+
+      - name: Lint and build native desktop
+        if: runner.os != 'Linux'
+        working-directory: crates/desktop
+        run: |
+          cargo clippy --locked --release -- -D warnings
+          cargo build --locked --release
