@@ -40,6 +40,13 @@ interface ConfigField {
 
 /** RC-P5 config schemas, keyed by adapter `type_id`. */
 const CONFIG_FIELDS: Record<string, ConfigField[]> = {
+  alipay: [
+    { key: "environment", secret: false },
+    { key: "app_id", secret: false },
+    { key: "seller_id", secret: false },
+    { key: "merchant_private_key", secret: true },
+    { key: "platform_public_key", secret: false },
+  ],
   epay: [
     { key: "gateway_url", secret: false },
     { key: "merchant_id", secret: false },
@@ -338,7 +345,7 @@ function ChannelIdentity({
             <SelectContent>
               {PAYMENT_TYPE_IDS.map((typeId) => (
                 <SelectItem key={typeId} value={typeId}>
-                  {t(`payments.types.${typeId}`)}
+                  {typeId === "alipay" ? "支付宝 / Alipay" : t(`payments.types.${typeId}`)}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -443,6 +450,11 @@ function Credentials({
           {t(isEdit ? "payments.stripeEnable" : "payments.stripeDraft")}
         </p>
       )}
+      {form.type_id === "alipay" && (
+        <p className="text-sm text-muted-foreground">
+          environment = sandbox / production · merchant_private_key = 应用私钥 (App private key) · platform_public_key = 支付宝公钥 (Alipay public key)
+        </p>
+      )}
       {form.type_id === "epay_v2" && (
         <p className="text-sm text-muted-foreground">
           {t("payments.epayV2Help")}
@@ -464,7 +476,7 @@ function Credentials({
               value={form.config[field.key] ?? ""}
               onChange={(e) => setConfig(field.key, e.target.value)}
               onPaste={
-                field.key.endsWith("_key") && form.type_id === "epay_v2"
+                field.key.endsWith("_key") && ["epay_v2", "alipay"].includes(form.type_id)
                   ? (e) => {
                       e.preventDefault();
                       setConfig(
