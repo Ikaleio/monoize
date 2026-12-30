@@ -101,15 +101,16 @@ jobs:
           server.serve_forever()
           PY
           export HOME="$RUNNER_TEMP/fixture user"
+          export XDG_CONFIG_HOME="$HOME/.config"
           mkdir -p "$HOME/.config/monoize" "$HOME/bin"
           curl --retry-connrefused --retry 4 -fsS https://monoize.dev/releases/latest.json | jq -e '.version == "2.0.3"'
           cp target/debug/monoize-lite "$HOME/bin/monoize-lite"
           lite="$HOME/bin/monoize-lite"
           echo 'check_updates = false' > "$HOME/.config/monoize/lite.toml"
-          "$lite" update --desktop --daily | jq -e '.status == "disabled"'
+          "$lite" update --desktop --daily | tee /dev/stderr | jq -e '.status == "disabled"'
           echo 'check_updates = true' > "$HOME/.config/monoize/lite.toml"
-          "$lite" update --desktop --daily | jq -e '.status == "unavailable"'
-          "$lite" update --desktop --daily | jq -e '.status == "unavailable"'
+          "$lite" update --desktop --daily | tee /dev/stderr | jq -e '.status == "unavailable"'
+          "$lite" update --desktop --daily | tee /dev/stderr | jq -e '.status == "unavailable"'
           grep -F 'GET /releases/' "$RUNNER_TEMP/requests"
           test "$(grep -Fc 'GET /releases/latest.json.sig' "$RUNNER_TEMP/requests")" = 1
           test "$("$lite" --version)" = 2.0.2
