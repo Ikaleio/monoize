@@ -86,4 +86,6 @@ The defaults are right for most setups.
 
 API keys have a setting called **Responses over WebSocket** under **Routing & Behavior**. The default is **Auto**. With **Force named streams**, WebSocket requests from that key only go to Channels where **Named streams** is set to **Preserve**. If there is no such Channel, the request returns `named_streams_not_supported`. You need this only when the client itself uses `stream_id` to run several requests at once on one connection and the upstream has to see the original `stream_id`.
 
-Two Monoize instances talk to each other over a different kind of connection. See [Link two Monoize instances](./linking-gateways.mdx).
+If a Responses Channel leads to another Monoize that you trust, add the extra header `x-monoize-ttfb` with the value `v1` to the Channel. The far end then reports how long it held back the first output to check it, and the near end leaves that time out of the time to first byte in its log.
+
+Two Monoize instances normally talk to each other over a different kind of connection. See [Link two Monoize instances](./linking-gateways.mdx).

@@ -3,8 +3,8 @@
 </p>
 
 <p align="center">
-  A single-binary Rust AI API gateway for solo developers and small teams.<br />
-  Solid protocol translation, lean on bandwidth and latency, single-file deployment, and comfortable to operate day to day.
+  Use any model in Claude Code, Codex and your other AI tools, through one address and one key.<br />
+  An AI API gateway in a single Rust binary, for yourself, your team or your own site.
 </p>
 
 <p align="center">
@@ -15,100 +15,90 @@
   <tbody>
     <tr>
       <th align="center" width="50%">Dashboard</th>
-      <th align="center" width="50%">Request Logs</th>
+      <th align="center" width="50%">Request logs</th>
     </tr>
     <tr>
-      <td align="center"><a href="docs/public/images/en/dashboard.webp"><img src="docs/public/images/en/dashboard.webp" alt="Monoize dashboard" /></a></td>
-      <td align="center"><a href="docs/public/images/en/request-logs.webp"><img src="docs/public/images/en/request-logs.webp" alt="Monoize live request logs" /></a></td>
+      <td align="center"><a href="docs/public/images/en/dashboard.webp"><img src="docs/public/images/en/dashboard.webp" alt="Monoize Dashboard" /></a></td>
+      <td align="center"><a href="docs/public/images/en/request-logs.webp"><img src="docs/public/images/en/request-logs.webp" alt="Monoize Request logs" /></a></td>
     </tr>
     <tr>
       <th align="center">Providers</th>
-      <th align="center">API Keys</th>
+      <th align="center">API keys</th>
     </tr>
     <tr>
-      <td align="center"><a href="docs/public/images/en/providers.webp"><img src="docs/public/images/en/providers.webp" alt="Monoize providers and channels" /></a></td>
+      <td align="center"><a href="docs/public/images/en/providers.webp"><img src="docs/public/images/en/providers.webp" alt="Monoize Providers" /></a></td>
       <td align="center"><a href="docs/public/images/en/api-keys.webp"><img src="docs/public/images/en/api-keys.webp" alt="Monoize API keys" /></a></td>
-    </tr>
-    <tr>
-      <th align="center">Groups</th>
-      <th align="center">Users</th>
-    </tr>
-    <tr>
-      <td align="center"><a href="docs/public/images/en/groups.webp"><img src="docs/public/images/en/groups.webp" alt="Monoize groups" /></a></td>
-      <td align="center"><a href="docs/public/images/en/users.webp"><img src="docs/public/images/en/users.webp" alt="Monoize users" /></a></td>
     </tr>
   </tbody>
 </table>
 
-## Solid, Thorough Protocol Translation
+Claude Code wants an Anthropic address, Codex wants an OpenAI one, and each upstream gave you another key. Monoize sits in between. It holds the upstream keys, converts between the formats and moves on to the next upstream when one fails. Your tools only know Monoize.
 
-- Every text protocol goes through a shared intermediate representation (IR) before being rendered back out, backed by roughly **16,000 tests** across the translation layer.
-- Covers the protocols people use every day: OpenAI Responses (HTTP and WebSocket, including Codex WS), Chat Completions (including common OpenAI, DeepSeek, OpenRouter, and Vercel variants), Anthropic Messages, Google Gemini, Embeddings, several image generation and editing APIs (OpenAI Image, OpenRouter Image, Replicate), and decision-model APIs (System One, OpenAI Decisions).
-- Cross-protocol translation preserves thinking blocks, encrypted reasoning content, parallel tool calls, multi-part tool results, and streaming state.
-- Ships with built-in middleware rules for common cases, plus custom JavaScript scripts and configurable protocol parsing policies for clients or upstreams that stray from the spec. For example, if an image upstream returns base64 images embedded in Markdown, Monoize extracts them and returns them in the standard format expected by a downstream Responses API or OpenAI Image API client. Prompt cache breakpoints, reasoning format conversion, orphaned tool-call cleanup, and automatic large-image recompression (reading HEIC / AVIF / JXL / WebP / PNG / JPEG and converting down to smaller formats to lower time-to-first-token) can all be configured once and applied across protocols.
+## What it does
 
-## Incremental WebSocket Continuation & Dual-Node Multiplexing
+### Any client with any model
 
-- **Automatic incremental continuation (AutoAppend)**: When an upstream uses Responses API over WebSocket (Codex), Monoize trims the conversation history already sent and forwards only the new turn, cutting uplink bandwidth and lowering time-to-first-token. It also supports continuing from responses stored on the upstream; if the upstream loses context, Monoize automatically resends the full payload within the same request.
-- **Dual-node WebSocket multiplexing**: Almost no third-party providers implement standard Responses WS multiplexing yet, so here it is mainly meant for linking **two Monoize instances** (for example, a local or edge entry node talking to a remote upstream node). Multiple incremental requests share one multiplexed connection concurrently, cutting down on repeated handshakes and cross-region overhead.
-- Responses, Messages, Gemini, and Chat Completions preserve upstream response IDs across protocol conversions. Treat IDs as opaque values. A Chat client can receive a `resp_…` ID from a Responses upstream. Tool results reference the original call ID, which is distinct from the Responses function item ID.
-- For a trusted Monoize peer, set the channel’s static extra header `x-monoize-ttfb: v1`. Each WebSocket turn reports `upstream_ms` and `buffered_ms` on the existing `response.created` event after the first output check. The entry node subtracts only the buffering delay from logged TTFB. TTFT and failover remain unchanged. Missing or invalid reports use local timing.
-- Gemini channels forward `minimal`, `low`, `medium`, `high`, `xhigh` and `max` without rounding to a model-specific level. Monoize accepts `minimum` as an alias for `minimal`. The upstream decides which levels a model accepts.
+Run GPT in Claude Code, or Claude in Codex. Thinking, encrypted reasoning, parallel tool calls, tool results with images, and streaming survive the conversion. So do web search and Codex's compaction and patch tool.
 
-- On final dispatch, incompatible history item IDs get deterministic `mz` aliases derived from the original ID with XXH3. A channel explicitly configured with `x-monoize-ttfb: v1` defers this to its peer. Responses reasoning IDs are never hashed. If the ID conflicts with the reasoning envelope or has an incompatible prefix, Monoize omits the ID and retains the eligible ciphertext.
-## Single Binary, Straightforward Routing
+Every text protocol goes through one shared representation, backed by more than 11,000 [protocol test cases](e2e/protocol). When an upstream does things its own way, such as pictures hidden in Markdown or reasoning in `<think>` tags, [there is a switch for it](https://monoize.dev/en/docs/quirks). You can also [write a transform in JavaScript](https://monoize.dev/en/docs/custom-transforms).
 
-- **Light and easy to deploy**: Written in pure Rust with the frontend embedded directly in a single executable. Uses SQLite by default out of the box, switches to PostgreSQL when you need to scale, and does not require Redis. Streaming responses are processed incrementally chunk by chunk, keeping CPU and memory usage low.
-- **Dependable routing**: Supports priority-based fallback, weighted load balancing, automatic circuit breaking and recovery probing, session stickiness, and fine-grained retry controls. When an upstream fails, Monoize fails over to backup channels automatically without interrupting the caller.
+### See where every request went
 
-## Built for Day-to-Day Operations
+The log updates live and shows each upstream that a request tried, the time to the first token, the tokens and the cost. Search it by user, model, channel or conversation. If an answer still looks wrong, capture the request and compare what the client sent with what the upstream received.
 
-- **Separate providers from channels**: Keep priorities, groups, rewrite rules, and retry policies at the outer provider level, while each API key or backup channel manages only its own endpoint, credentials, weight, and per-model exceptions. Adding or removing keys, disabling a single route, or running a live health check right from the list never touches the outer rules.
-- **Groups and permissions in one place**: On the dedicated groups page, a single dialog lets you set multipliers, decide whether users can self-select a group, and assign members.
-- **Hardly ever add models by hand**: Model metadata and pricing sync and merge automatically on a schedule from [models.dev](https://models.dev) and [OpenRouter](https://openrouter.ai) (as well as compatible upstream catalog endpoints), with manual overrides and aliases when you need them. Inconsistent model names across providers are normalized automatically, so new models usually show up without editing a model table.
-- **Find failing requests fast**: Logs stream in live over SSE, so even a stuck request shows which route it hit right away instead of leaving you waiting for a timeout. Filter by any combination of user, model, channel, conversation session, time range, status, and token breakdown, and click an entry to inspect its full retry path. When you hit a tricky bug, turn on temporary payload capture to inspect the round-trip traffic.
+### Keep working when an upstream fails
 
-It also includes per-channel, per-model multiplier overrides, a high-precision billing ledger, team and sub-accounts, plan quotas, and Passkey as well as password + 2FA sign-in.
+Set priorities and weights. Monoize takes a failing channel out, tests it in the background and puts it back when it recovers. A conversation stays on the same channel, so prompt caches keep working.
 
-## Quick Start
+### Send less over slow networks
 
-For a local gateway without a database or dashboard, install [Lite](https://monoize.dev/en/docs/lite) with `curl -fsSL https://monoize.dev/install.sh | sh` on Linux or macOS, or run `monoize lite` if you already have Monoize.
+Codex sends the whole conversation again with every tool call. Over a [Responses WebSocket](https://monoize.dev/en/docs/websocket), Monoize sends the upstream only the new part. You can also [link two instances](https://monoize.dev/en/docs/linking-gateways), one near you and one near the upstream. Traffic between them is compressed, and an answer continues after a short connection loss.
 
-### Bun / npm
+### Try a new channel in the Playground
+
+Pick a group, an API key or one specific channel, then chat or draw. A channel can be tested before you enable it. Each answer shows its time and cost, and you can keep editing a picture in the same conversation.
+
+### Share it or run a site
+
+- **Groups:** Decide who can use which upstreams, at what multiplier, and which groups automatic routing may use.
+- **Billing:** Model prices stay up to date with [models.dev](https://models.dev). Give users a balance or a subscription plan, and take payments through Stripe, Alipay or EPay.
+- **Accounts:** Open registration, invite codes or closed. Redemption codes, email verification, password recovery, passkeys and two-factor sign-in are built in.
+- **Automation:** Manage users, balances, channels and codes from a script with an [access token](https://monoize.dev/en/docs/automation).
+
+## Choose an edition
+
+| | For | Settings |
+| --- | --- | --- |
+| **Server** | A team, a site, or anyone who wants a web dashboard with logs and billing | In the browser. SQLite by default, PostgreSQL if you want it, no Redis |
+| **[Desktop app](https://monoize.dev/en/docs/desktop)** | Coding tools on your own Windows, macOS or Linux computer | In the app. It also connects your tools for you |
+| **[Lite](https://monoize.dev/en/docs/lite)** | One person or a small machine | One TOML file, no database |
+
+## Quick start
+
+These steps start the server edition. Pick one:
 
 ```bash
+# With Bun or Node
 bunx monoize serve
-# or
 npx monoize serve
+
+# With Docker
+docker run -d --name monoize -p 8080:8080 -v monoize-data:/app/data ghcr.io/ikaleio/monoize:latest
+
+# As a standalone program on Linux or macOS
+curl -fsSL https://monoize.dev/install.sh | sh -s -- monoize
+monoize serve
 ```
 
-Or install it globally and run it directly:
+1. Open `http://localhost:8080` and sign up. The first account becomes the super admin. In **Users**, turn on **Unlimited** for it.
+2. In **Providers**, add an upstream with its key and pick the models you want.
+3. In **API Keys**, create a key.
+4. [Enter the address and the key in your client](https://monoize.dev/en/docs/clients).
 
-```bash
-bun add -g monoize && monoize serve
-```
+[Your first request](https://monoize.dev/en/docs/first-request) explains each step. For Windows, HTTPS and running as a service, see [Deploy to a server](https://monoize.dev/en/docs/deploy).
 
-Prebuilt packages cover Linux (x64 / arm64 musl), macOS (arm64), and Windows (x64). Nightly builds are published on [GitHub Releases](https://github.com/Ikaleio/monoize/releases).
-
-### Standalone server
-
-Run `curl -fsSL https://monoize.dev/install.sh | sh -s -- monoize`, then `monoize serve`. See [deployment](https://monoize.dev/en/docs/deploy) for Windows PowerShell and service setup.
-
-### Docker
-
-The image is `ghcr.io/ikaleio/monoize:latest` (`:nightly` for nightly builds), listening on port `8080` with data stored under `/app/data`.
-
-The container entrypoint runs as `999:999` and only adjusts directory ownership when `/app/data` is empty. If you mount an existing directory, set its owner to `999:999` beforehand.
-
-```bash
-docker run -d \
-  --name monoize \
-  -p 8080:8080 \
-  -v ./data:/app/data \
-  ghcr.io/ikaleio/monoize:latest
-```
-
-With Docker Compose:
+<details>
+<summary>Docker Compose</summary>
 
 ```yaml
 services:
@@ -118,111 +108,58 @@ services:
     ports:
       - "8080:8080"
     volumes:
-      - ./data:/app/data
+      - monoize-data:/app/data
     environment:
       MONOIZE_LISTEN: 0.0.0.0:8080
       MONOIZE_DATABASE_DSN: sqlite:///app/data/monoize.db
-      # Uncomment and replace the DSN to switch to PostgreSQL:
+      # To use PostgreSQL, uncomment this line and replace the one above:
       # MONOIZE_DATABASE_DSN: postgres://user:password@postgres:5432/monoize
     restart: unless-stopped
+
+volumes:
+  monoize-data:
 ```
 
-### Build from Source
+The container runs as `999:999`. If you mount an existing directory instead of a volume, make that user its owner first.
 
-Requires stable Rust and [Bun](https://bun.sh/):
+</details>
+
+<details>
+<summary>Build from source</summary>
+
+You need stable Rust and [Bun](https://bun.sh/). The build includes the frontend.
 
 ```bash
 cargo build --release
+./target/release/monoize serve
 ```
 
-The build automatically compiles the frontend and embeds it into `./target/release/monoize`.
+</details>
 
-### First Run
+Two environment variables matter at startup. Everything else is in **System Settings**.
 
-1. Open `http://localhost:8080` after startup. The first registered account automatically becomes `super_admin`.
-2. Add an upstream provider and API key.
-3. Adjust model mappings if needed (model metadata and pricing sync automatically).
-4. Create an API key for your clients.
-5. Point Codex, Claude Code, OpenCode, or any other SDK at your Monoize instance.
-
-### Startup Environment Variables
-
-| Variable | Default | Description |
+| Variable | Default | |
 | --- | --- | --- |
-| `MONOIZE_LISTEN` | `0.0.0.0:8080` | Listen address and port |
-| `MONOIZE_DATABASE_DSN` | `sqlite://./data/monoize.db` | Database connection string (SQLite or PostgreSQL; also accepts `DATABASE_URL`) |
+| `MONOIZE_LISTEN` | `0.0.0.0:8080` | Address and port |
+| `MONOIZE_DATABASE_DSN` | `sqlite://./data/monoize.db` | SQLite or PostgreSQL. `DATABASE_URL` works too |
 
-Other runtime settings can be changed in the dashboard, in the `Server` section of `System Settings`.
+## Supported protocols
 
-### Memory and workers
-
-Use **System Settings → Server → Memory, workers and caches** for each server node. Environment variables such as `MONOIZE_MEMORY_LIMIT_BYTES`, `MONOIZE_STORAGE`, `MONOIZE_WORKER_THREADS` and `MONOIZE_MAX_BLOCKING_THREADS` seed a new node. Saved settings take precedence. Lite uses the same resource manager and reads top-level TOML values.
-
-```toml
-storage = "auto"
-memory_limit = "2GiB"
-memory_target = "auto"
-memory_low = "auto"
-memory_recovery_secs = 3
-payload_memory_threshold = "1MiB"
-worker_threads = 0
-max_blocking_threads = 0
-image_transform_max_concurrency = 0
-image_transform_threads = 0
-image_transform_cache_ttl_seconds = 86400
-```
-
-- Without a limit, Monoize budgets 75% of detected memory, accounting for Linux cgroup limits. Fallbacks are a 512 MiB budget and 2 CPUs. Zero enables automatic thread counts and image concurrency. Changing Tokio threads drains and rebuilds the server runtime. Restart Lite to apply thread changes.
-- The default target is 75% of the estimated limit. The low watermark is 87.5% of the target. In `auto`, a large resource or memory pressure triggers temporary file storage. Resources sharing a spool can move together. Once usage stays below the low watermark for the recovery interval, new spools can use memory again. Existing files stay on disk.
-- Set `responses_ws_prefix_index_max_bytes` to `0` for automatic sizing. The WS prefix index can use 1/32 of the memory target, bounded to 64 MiB–2 GiB and never above the target. It draws from the shared cache on demand. On upgrade, existing standard profiles with the old 64 MiB default switch to automatic sizing once. Older profiles cannot distinguish a manual 64 MiB limit from the default. Other values stay fixed. To pin 64 MiB, set it again after upgrading.
-- With `image_transform_max_concurrency` set to `0`, the default is 80% of the available CPU count rounded down, further bounded by memory and blocking threads, with 1–16 active codecs. A request processes up to three cache misses per batch. Cache hits bypass the codec queue.
-- Both editions use a 24-hour image transform cache by default. Set `image_transform_cache_ttl_seconds` to 1–31,536,000 seconds. To keep Lite's previous one-hour lifetime, set it to `3600`. Entries may be evicted earlier to stay within the cache limits.
-- `memory` keeps payload spools and the image transform cache in memory and can fail when the budget runs out. `tempdir` uses files for payload spools. Database and durable log settings are independent. Actual memory usage can exceed the estimate due to codecs, network buffers and allocator overhead.
-- HTTP inference defaults to 1 GiB per request. WebSocket messages default to 128 MiB. Image compression skips inputs over 64 MiB encoded, 64 million pixels or 256 MiB decoded. Adjust `http_body_max_bytes`, `responses_ws_message_max_bytes`, `image_transform_max_encoded_bytes`, `image_transform_max_pixels` and `image_transform_max_decoded_bytes` as needed.
-
-## Supported Protocols
-
-### Downstream Endpoints
-
-All proxy endpoints also accept an `/api` prefix alias (for example, `/api/v1/responses`).
-
-| Method | Path | Description |
+| | Clients can use | Upstreams can use |
 | --- | --- | --- |
-| `GET` | `/v1/models`, `/v1/models/{*model}` | List models and fetch model details |
-| `POST` | `/v1/models/{*model}` | Gemini-format model invocation |
-| `GET` / `POST` | `/v1beta/models`, `/v1beta/models/{*model}` | Native Gemini model listing and invocation |
-| `GET` / `POST` | `/v1/urp` | [Native URP](https://monoize.dev/en/docs/urp) over HTTP JSON, SSE or multiplexed WebSocket |
-| `GET` / `POST` | `/v1/responses` | OpenAI Responses (HTTP and WebSocket) |
-| `GET` / `POST` | `/v1/codex/responses` | Codex Responses (HTTP and WebSocket) |
-| `POST` | `/v1/chat/completions` | OpenAI Chat Completions |
-| `POST` | `/v1/messages` | Anthropic Messages |
-| `POST` | `/v1/messages/count_tokens` | Anthropic token counting |
-| `POST` | `/v1/embeddings` | OpenAI Embeddings, including token IDs and the media and document inputs of OpenRouter |
-| `POST` | `/v1beta/models/{model}:embedContent`, `:batchEmbedContents` | Gemini Embeddings, converted to and from the OpenAI format |
-| `POST` | `/v1/images/generations` | Image generation |
-| `POST` | `/v1/images/edits` | Image editing |
-| `POST` | `/v1/systemone` | System One decision protocol |
-| `POST` | `/v1/decisions` | OpenAI Decisions and OpenRouter Decisions, told apart by the shape of `questions` |
-| `POST` | `/v1beta/decisions` | Gemini Decisions protocol |
+| **Chat** | Responses (HTTP and WebSocket), Chat Completions, Anthropic Messages, Gemini | The same, with the variants of Codex, OpenAI, DeepSeek, OpenRouter and Vercel |
+| **Images** | OpenAI Images, or any chat protocol | OpenAI Images, OpenRouter Images, Replicate, and chat models that draw |
+| **Embeddings** | OpenAI, Gemini | OpenAI, OpenRouter, Gemini |
+| **Decisions** | System One, OpenAI, OpenRouter, Gemini | The same |
+| **Between instances** | [URP](https://monoize.dev/en/docs/urp) | URP |
 
-### Upstream Protocols & Dialects
+All paths are in [API endpoints](https://monoize.dev/en/docs/endpoints).
 
-A single upstream channel can also override the protocol type, dialect, and capabilities per model wildcard.
+## Help
 
-| Upstream type | Notes and supported dialects |
-| --- | --- |
-| `urp` | Monoize and Lite relay with automatic WebSocket prefix reuse and HTTP fallback |
-| `responses` | OpenAI Responses: `standard` and `codex` dialects, HTTP SSE and WebSocket transports (with automatic incremental continuation, multiplexing, and connection warming) |
-| `chat_completion` | OpenAI Chat Completions: 5 built-in dialects (`openai`, `deepseek`, `openrouter`, `vercel`, `generic`) |
-| `messages` | Native Anthropic Messages API |
-| `gemini` | Native Google Gemini API, including its embeddings and decisions |
-| `openai_image` | OpenAI image generation and editing API |
-| `openrouter_image` | OpenRouter image generation API |
-| `replicate` | Replicate Predictions API |
-| `system_one` | System One decision-model API |
-| `openai_decisions` | OpenAI Decisions model API |
-| `openrouter_decisions` | OpenRouter Decisions API |
+- Something doesn't work: check [Common errors](https://monoize.dev/en/docs/errors), then [open an issue](https://github.com/Ikaleio/monoize/issues/new/choose). English and Chinese are both fine.
+- You found a vulnerability: [report it privately](SECURITY.md).
 
 ## License
 
-Released under the [MIT License](LICENSE).
+[MIT](LICENSE)

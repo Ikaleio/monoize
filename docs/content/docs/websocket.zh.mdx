@@ -86,4 +86,6 @@ Monoize 到上游走哪种，由 Channel 决定。编辑接口类型是 Response
 
 密钥的「路由与行为」里有「Responses WebSocket 模式」，默认「自动」。选「强制命名流」以后，这把密钥的 WebSocket 请求只会走「命名流」设成「保留」的 Channel，找不到就返回 `named_streams_not_supported`。只有客户端自己用 `stream_id` 在一条连接里同时跑多个请求，并且要求上游看到原来的 `stream_id` 时才需要它。
 
-两台 Monoize 之间用的是另一种连接方式，见[两台 Monoize 互联](./linking-gateways.mdx)。
+如果 Responses 类型的 Channel 连的是另一台你信任的 Monoize，可以给它加一个额外请求头 `x-monoize-ttfb`，值填 `v1`。远端会告诉近端，为了检查第一段输出扣留了多久，近端记首字节时间时就会把这段扣掉。
+
+两台 Monoize 之间通常用的是另一种连接方式，见[两台 Monoize 互联](./linking-gateways.mdx)。

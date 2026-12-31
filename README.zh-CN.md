@@ -3,12 +3,12 @@
 </p>
 
 <p align="center">
-  面向个人开发者和小团队的 Rust 单二进制 AI API 网关。<br />
-  目标是做一个更好用的 <code>new-api</code>：协议转换扎实、省带宽低延迟、单文件好部署，日常维护也顺手。
+  一个地址、一把密钥，让 Claude Code、Codex 和其他 AI 工具用上任何模型。<br />
+  Rust 写的单文件 AI API 网关，自己用、团队用、开站都行。目标是做一个更好用的 <code>new-api</code>。
 </p>
 
 <p align="center">
-  <a href="https://monoize.dev/zh/docs">文档</a> · <a href="#快速开始">快速开始</a> · <a href="#协议支持">协议支持</a> · <a href="https://github.com/Ikaleio/monoize/releases">Releases</a> · <a href="README.md">English</a>
+  <a href="https://monoize.dev/zh/docs">文档</a> · <a href="#快速开始">快速开始</a> · <a href="#支持的协议">支持的协议</a> · <a href="https://github.com/Ikaleio/monoize/releases">Releases</a> · <a href="README.md">English</a>
 </p>
 
 <table>
@@ -19,96 +19,86 @@
     </tr>
     <tr>
       <td align="center"><a href="docs/public/images/zh/dashboard.webp"><img src="docs/public/images/zh/dashboard.webp" alt="Monoize 仪表盘" /></a></td>
-      <td align="center"><a href="docs/public/images/zh/request-logs.webp"><img src="docs/public/images/zh/request-logs.webp" alt="Monoize 实时请求日志" /></a></td>
+      <td align="center"><a href="docs/public/images/zh/request-logs.webp"><img src="docs/public/images/zh/request-logs.webp" alt="Monoize 请求日志" /></a></td>
     </tr>
     <tr>
-      <th align="center">Provider 与 Channel</th>
+      <th align="center">Provider</th>
       <th align="center">API 密钥</th>
     </tr>
     <tr>
-      <td align="center"><a href="docs/public/images/zh/providers.webp"><img src="docs/public/images/zh/providers.webp" alt="Monoize Provider 与 Channel" /></a></td>
+      <td align="center"><a href="docs/public/images/zh/providers.webp"><img src="docs/public/images/zh/providers.webp" alt="Monoize Provider" /></a></td>
       <td align="center"><a href="docs/public/images/zh/api-keys.webp"><img src="docs/public/images/zh/api-keys.webp" alt="Monoize API 密钥" /></a></td>
-    </tr>
-    <tr>
-      <th align="center">分组</th>
-      <th align="center">用户管理</th>
-    </tr>
-    <tr>
-      <td align="center"><a href="docs/public/images/zh/groups.webp"><img src="docs/public/images/zh/groups.webp" alt="Monoize 分组管理" /></a></td>
-      <td align="center"><a href="docs/public/images/zh/users.webp"><img src="docs/public/images/zh/users.webp" alt="Monoize 用户管理" /></a></td>
     </tr>
   </tbody>
 </table>
 
-## 扎实、全覆盖的协议转换与兼容处理
+Claude Code 要填 Anthropic 的地址，Codex 要填 OpenAI 的，每家上游又各给了一把 Key。Monoize 放在它们中间：上游的 Key 由它保管，格式由它转换，一家挂了自动换下一家。你的工具只需要认识 Monoize。
 
-- 所有文本协议都先转成统一中间表示（IR）再输出，整套转换有约 **16,000 项测试**覆盖。
-- 覆盖日常常用的协议：OpenAI Responses（HTTP 与 WebSocket，含 Codex WS）、Chat Completions（含 OpenAI、DeepSeek、OpenRouter、Vercel 等常见变体）、Anthropic Messages、Google Gemini、Embeddings、多种图像生成与编辑接口（OpenAI Image、OpenRouter Image、Replicate），以及决策模型接口（System One、OpenAI Decisions）。
-- 跨协议转换完整保留思考过程、加密推理内容、并行工具调用、多段工具返回和流式输出状态。
-- 内置常用的中间件规则，也支持编写自定义 JS 脚本和调整协议解析策略，用来应对各种不按标准返回的客户端或上游。比如有些图片模型上游习惯用 Markdown 嵌入 base64 返回图片，Monoize 会把图片提取出来，按标准格式转给下游的 Responses API 或 OpenAI Image API。Prompt Cache 断点、推理格式转换、清理孤立工具调用、自动重压缩大图（支持读取 HEIC / AVIF / JXL / WebP / PNG / JPEG 并转成更小格式以降低首字延迟）也都配一次就能跨协议生效。
+## 能做什么
 
-## 增量 WebSocket 续接与双节点多路复用
+### 什么客户端都能用什么模型
 
-- **自动增量续接（AutoAppend）**：上游走 Responses API over WebSocket（Codex）时，Monoize 会自动裁掉前面已经发过的历史对话，每轮只传新增内容，减少上行带宽消耗并降低首字延迟。它同时支持基于上游已存响应做续接，遇到上游丢失上下文时会在同一次请求里自动补发完整内容。
-- **双节点 WebSocket 多路复用**：标准的 Responses WS 多路复用目前基本没有第三方服务商实现，在这里主要用于连接**两个 Monoize 实例**（例如本地或国内入口连接海外节点），通过一条复用连接并发跑多路增量请求，减少反复建连和跨境传输开销。
-- Responses、Messages、Gemini 和 Chat Completions 互转时保留上游响应 ID。请把 ID 当作完整字符串使用。例如，Chat 客户端连接 Responses 上游时可能收到 `resp_…`。返回工具结果时应引用原始调用 ID，它与 Responses 的函数调用条目 ID 是两个不同字段。
-- 连接可信的 Monoize 节点时，可在渠道的额外请求头里设置固定值 `x-monoize-ttfb: v1`。每轮 WS 请求通过首个输出检查后，出口在原有的 `response.created` 事件上回传上游首帧耗时 `upstream_ms` 和暂存时间 `buffered_ms`。入口记录 TTFB 时只扣掉暂存时间，TTFT 和故障转移规则不变。缺少计时信息或数值异常时沿用本地计时。
-- Gemini 渠道直接转发 `minimal`、`low`、`medium`、`high`、`xhigh` 和 `max`，不按模型调整档位。`minimum` 是 `minimal` 的兼容别名。具体模型是否接受由上游决定。
+在 Claude Code 里用 GPT，在 Codex 里用 Claude，都可以。思考过程、加密推理、并行工具调用、带图片的工具结果和流式输出，转换之后都还在。联网搜索、Codex 的上下文压缩和补丁工具也照常能用。
 
-- 最后一跳会按原始 ID 用 XXH3 为格式不兼容的历史项生成带 `mz` 标记的稳定 ID。固定配置了 `x-monoize-ttfb: v1` 的桥接渠道把这一步留给对端。Responses 推理 ID 不参与哈希。若 ID 与推理封装冲突或前缀不兼容，只省略 ID，保留符合回放条件的密文。
-## 轻量单文件，路由清晰省心
+所有文本协议都先转成同一种中间格式再输出，背后有 11,000 多条[协议测试用例](e2e/protocol)。有的上游喜欢自成一派，比如把图片塞进 Markdown，或者把思考写在 `<think>` 标签里，这些[都有开关能调](https://monoize.dev/zh/docs/quirks)。还不够的话，可以[用 JavaScript 自己写变换](https://monoize.dev/zh/docs/custom-transforms)。
 
-- **轻量好部署**：纯 Rust 编写，前端直接打进单个可执行文件。默认使用 SQLite 开箱即用，需要扩容再切换 PostgreSQL，不依赖 Redis。流式转发默认按块增量处理，CPU 和内存占用都很低。
-- **路由稳妥**：支持按优先级回退、按权重分流、故障自动熔断与探测恢复、会话粘性和精细的重试控制，出问题时自动无感切换到备用线路。
+### 每个请求去了哪，一眼看清
 
-## 顺手的日常运维后台
+日志实时刷新，写着这个请求依次试了哪些上游、首字等了多久、用了多少词元、花了多少钱。可以按用户、模型、渠道或某一次对话来搜。回答还是不对劲，就打开抓包，对比客户端发了什么、上游收到了什么。
 
-- **服务商与线路分开管**：把优先级、分组、改写规则和重试策略放在外层（服务商），每把 Key 或备用线路只管自己的地址、凭证、权重和个别模型的例外配置。在同一家上游增删 Key、停用单条线路，或在列表里直接测活，都不会动到外层规则。
-- **分组与权限一步配好**：在独立分组页面里，一个弹窗就能定好倍率、是否允许用户自选以及授权给哪些成员。
-- **几乎不用手动加模型**：模型信息与价格会定时从 [models.dev](https://models.dev)、[OpenRouter](https://openrouter.ai) 和 `new-api` 自动同步合并，也支持按需手动覆盖或设别名。常见模型在各家之间五花八门的命名会自动规整，新模型上线通常不用手填模型表。
-- **异常请求一搜就到**：日志通过 SSE 实时刷出，请求刚发出卡在路上也能立刻看到进了哪条线路，不用等超时报错。搜索框支持按用户、模型、渠道、单次对话（Session）、时间区间、状态和 Token 分布组合过滤，点开就能看完整重试路径；遇到疑难问题再临时开启抓包查看往返报文。
+### 上游挂了，活不用停
 
-另外也内置了单线路单模型倍率覆写、高精度账本、团队账号与子账号、套餐额度，以及 Passkey 和密码 + 2FA 登录。
+给上游排好优先级和权重。哪个渠道出故障，Monoize 会先把它摘掉，在后台试探，恢复了再放回来。同一段对话会尽量留在同一个渠道，提示词缓存不会白费。
+
+### 网络慢，就少传一点
+
+Codex 每调用一次工具，都要把整段对话重发一遍。走 [Responses WebSocket](https://monoize.dev/zh/docs/websocket) 时，Monoize 只把新增的部分发给上游。也可以[把两台 Monoize 连起来](https://monoize.dev/zh/docs/linking-gateways)，一台离你近，一台离上游近，中间的流量会压缩，短暂断线后回答能接着往下出。
+
+### 新渠道先在 Playground 里试
+
+选一个分组、一把密钥，或者直接指定某个渠道，然后聊天或画图。还没启用的渠道也能试。每条回答都标着用时和花费，画出来的图可以在同一段对话里接着改。
+
+### 分给别人用，或者开个站
+
+- **分组**：谁能用哪些上游、按多少倍率计费、自动路由可以用哪些分组，都由你定。
+- **计费**：模型价格跟着 [models.dev](https://models.dev) 自动更新，也能从 `new-api` 导入。用户可以用余额，也可以买套餐，收款支持 Stripe、支付宝和易支付。
+- **账号**：注册可以开放、仅限邀请或关闭。兑换码、邮箱验证、找回密码、通行密钥和两步验证都是现成的。
+- **自动化**：拿一个[访问令牌](https://monoize.dev/zh/docs/automation)，就能用脚本管用户、余额、渠道和兑换码。
+
+## 选哪个版本
+
+| | 适合 | 怎么配置 |
+| --- | --- | --- |
+| **标准版** | 团队、站长，或者想要网页后台、日志和计费的人 | 在浏览器里改。默认用 SQLite，也可以换 PostgreSQL，不需要 Redis |
+| **[桌面版](https://monoize.dev/zh/docs/desktop)** | 在自己的 Windows、macOS 或 Linux 电脑上用编程工具 | 在应用里改，还会帮你把工具接好 |
+| **[Lite](https://monoize.dev/zh/docs/lite)** | 一个人用，或者机器很小 | 一个 TOML 文件，没有数据库 |
 
 ## 快速开始
 
-只需要本地网关，不用数据库和网页后台？Linux 或 macOS 用 `curl -fsSL https://monoize.dev/install.sh | sh` 安装 [Lite](https://monoize.dev/zh/docs/lite)，已有标准版则直接运行 `monoize lite`。
-
-### Bun / npm
+下面启动的是标准版，任选一种：
 
 ```bash
+# 有 Bun 或 Node
 bunx monoize serve
-# 或者
 npx monoize serve
+
+# 有 Docker
+docker run -d --name monoize -p 8080:8080 -v monoize-data:/app/data ghcr.io/ikaleio/monoize:latest
+
+# Linux 或 macOS 上单独安装
+curl -fsSL https://monoize.dev/install.sh | sh -s -- monoize
+monoize serve
 ```
 
-也可以全局安装后直接启动：
+1. 打开 `http://localhost:8080` 注册。第一个账号是超级管理员，到「用户管理」里给它打开「无限」。
+2. 在「Provider」里添加上游，填好 Key，勾选要用的模型。
+3. 在「API 密钥」里创建一把密钥。
+4. [把地址和密钥填进客户端](https://monoize.dev/zh/docs/clients)。
 
-```bash
-bun add -g monoize && monoize serve
-```
+每一步的细节见[跑通第一个请求](https://monoize.dev/zh/docs/first-request)。Windows 安装、HTTPS 和开机自启见[正式部署](https://monoize.dev/zh/docs/deploy)。
 
-预编译包支持 Linux（x64 / arm64 musl）、macOS（arm64）和 Windows（x64），nightly 构建发布在 [GitHub Releases](https://github.com/Ikaleio/monoize/releases)。
-
-### 单独安装标准版
-
-运行 `curl -fsSL https://monoize.dev/install.sh | sh -s -- monoize`，再执行 `monoize serve`。Windows PowerShell 命令和服务配置见[正式部署](https://monoize.dev/zh/docs/deploy)。
-
-### Docker
-
-镜像为 `ghcr.io/ikaleio/monoize:latest`（nightly 为 `:nightly`），监听端口 `8080`，数据目录为 `/app/data`。
-
-容器入口以 `999:999` 运行，仅在 `/app/data` 为空时自动修正目录属主。如果挂载已有目录，请提前把属主设为 `999:999`。
-
-```bash
-docker run -d \
-  --name monoize \
-  -p 8080:8080 \
-  -v ./data:/app/data \
-  ghcr.io/ikaleio/monoize:latest
-```
-
-使用 Docker Compose：
+<details>
+<summary>Docker Compose</summary>
 
 ```yaml
 services:
@@ -118,111 +108,58 @@ services:
     ports:
       - "8080:8080"
     volumes:
-      - ./data:/app/data
+      - monoize-data:/app/data
     environment:
       MONOIZE_LISTEN: 0.0.0.0:8080
       MONOIZE_DATABASE_DSN: sqlite:///app/data/monoize.db
-      # 切换到 PostgreSQL 时取消注释并替换连接串：
+      # 要用 PostgreSQL，取消下一行的注释，替换掉上面那行：
       # MONOIZE_DATABASE_DSN: postgres://user:password@postgres:5432/monoize
     restart: unless-stopped
+
+volumes:
+  monoize-data:
 ```
 
-### 从源码构建
+容器以 `999:999` 运行。如果不用数据卷，而是挂载已有的目录，先把目录的属主改成它。
 
-需要 stable Rust 和 [Bun](https://bun.sh/)：
+</details>
+
+<details>
+<summary>从源码构建</summary>
+
+需要 stable Rust 和 [Bun](https://bun.sh/)，前端会一起编译进去。
 
 ```bash
 cargo build --release
+./target/release/monoize serve
 ```
 
-构建过程会自动构建前端并嵌入到 `./target/release/monoize`。
+</details>
 
-### 首次使用
+启动时常用的环境变量只有两个，其他设置都在「系统设置」里。
 
-1. 启动后打开 `http://localhost:8080`，第一个注册的账号自动成为 `super_admin`。
-2. 添加上游服务商和 API Key。
-3. 按需调整模型映射（模型信息与价格会自动同步）。
-4. 创建供客户端使用的 API Key。
-5. 将 Codex、Claude Code、OpenCode 或其他 SDK 的接口地址指向 Monoize。
-
-### 启动环境变量
-
-| 变量 | 默认值 | 说明 |
+| 变量 | 默认值 | |
 | --- | --- | --- |
-| `MONOIZE_LISTEN` | `0.0.0.0:8080` | 监听地址与端口 |
-| `MONOIZE_DATABASE_DSN` | `sqlite://./data/monoize.db` | 数据库连接串（支持 SQLite 和 PostgreSQL，也接受 `DATABASE_URL`） |
+| `MONOIZE_LISTEN` | `0.0.0.0:8080` | 监听的地址和端口 |
+| `MONOIZE_DATABASE_DSN` | `sqlite://./data/monoize.db` | SQLite 或 PostgreSQL，也可以写成 `DATABASE_URL` |
 
-其他运行时配置可在后台「系统设置」的「服务器」部分修改。
+## 支持的协议
 
-### 内存与线程
-
-标准版在 **系统设置 → 服务器 → 内存、线程与缓存** 中按节点设置。首次启动也可以用 `MONOIZE_MEMORY_LIMIT_BYTES`、`MONOIZE_STORAGE`、`MONOIZE_WORKER_THREADS`、`MONOIZE_MAX_BLOCKING_THREADS` 等环境变量初始化。已保存的节点配置优先。Lite 使用相同的资源管理器，在 TOML 顶层填写参数。
-
-```toml
-storage = "auto"
-memory_limit = "2GiB"
-memory_target = "auto"
-memory_low = "auto"
-memory_recovery_secs = 3
-payload_memory_threshold = "1MiB"
-worker_threads = 0
-max_blocking_threads = 0
-image_transform_max_concurrency = 0
-image_transform_threads = 0
-image_transform_cache_ttl_seconds = 86400
-```
-
-- 省略内存上限时，默认使用可探测内存的 75%，Linux 会考虑 cgroup 限额。读不到内存时回退到 512 MiB，CPU 探测失败按 2 核估算。线程数和图片并发填 0 自动计算。修改 Tokio 线程数时，标准版等待请求排空并重建线程池，Lite 需要重启。
-- 常态水位默认是估算上限的 75%，恢复水位默认是常态的 87.5%。`auto` 在单个外挂资源超过阈值或出现内存压力时转存至临时文件。共享存储中的其他资源可能一起转存。持续低于恢复水位后，新资源可以再次使用内存。旧文件不会主动回迁。
-- `responses_ws_prefix_index_max_bytes` 设为 `0` 时，WS 前缀索引上限自动取常态水位的 1/32，范围为 64 MiB 至 2 GiB，且不会超过常态水位。索引按需使用共享缓存额度。旧版标准版会把默认值一并写入数据库，升级时会将旧的 64 MiB 一次性迁为自动，保留其他固定值。旧配置无法区分手填的 64 MiB 和默认值，若要固定为 64 MiB，升级后再设一次。
-- `image_transform_max_concurrency` 填 `0` 时，自动按可用 CPU 数的 80% 向下取整，再按内存和阻塞线程数限制为 1 至 16 个并发。多图请求每批最多处理 3 张未命中的图片，缓存命中无需排编解码队。
-- 标准版和 Lite 的图片转换缓存默认都保留 24 小时。`image_transform_cache_ttl_seconds` 可设为 1 至 31,536,000 秒。要沿用 Lite 原先的 1 小时，填 `3600`。容量不足时仍会提前淘汰。
-- `memory` 只用内存存放临时正文和图片转换缓存。额度不足会失败。`tempdir` 直接使用临时文件。存储方式不改变数据库和持久化日志设置。内存上限是进程估算值，图片编解码、网络缓冲和分配器仍可能令实际峰值超过预算。
-- 推理 HTTP 请求默认最大 1 GiB，WebSocket 单条消息默认 128 MiB。单图转换默认最多 64 MiB 编码数据、6400 万像素和 256 MiB 解码输出。可调整 `http_body_max_bytes`、`responses_ws_message_max_bytes`、`image_transform_max_encoded_bytes`、`image_transform_max_pixels` 和 `image_transform_max_decoded_bytes`。超过图片转换限制会跳过压缩，其他协议和请求限制仍然生效。
-
-## 协议支持
-
-### 下游入口
-
-所有转发路径都接受 `/api` 前缀别名（例如 `/api/v1/responses`）。
-
-| 方法 | 路径 | 说明 |
+| | 客户端可以用 | 上游可以是 |
 | --- | --- | --- |
-| `GET` | `/v1/models`, `/v1/models/{*model}` | 模型列表与详情 |
-| `POST` | `/v1/models/{*model}` | Gemini 格式模型调用 |
-| `GET` / `POST` | `/v1beta/models`, `/v1beta/models/{*model}` | Gemini 原生模型列表与调用 |
-| `GET` / `POST` | `/v1/urp` | [原生 URP](https://monoize.dev/zh/docs/urp)，支持 HTTP JSON、SSE 和 WebSocket 多路复用 |
-| `GET` / `POST` | `/v1/responses` | OpenAI Responses（HTTP 与 WebSocket） |
-| `GET` / `POST` | `/v1/codex/responses` | Codex Responses（HTTP 与 WebSocket） |
-| `POST` | `/v1/chat/completions` | OpenAI Chat Completions |
-| `POST` | `/v1/messages` | Anthropic Messages |
-| `POST` | `/v1/messages/count_tokens` | Anthropic Token 计数 |
-| `POST` | `/v1/embeddings` | OpenAI Embeddings，也接受 token ID，以及 OpenRouter 的多模态与分段文档输入 |
-| `POST` | `/v1beta/models/{model}:embedContent`、`:batchEmbedContents` | Gemini Embeddings，可与 OpenAI 格式互转 |
-| `POST` | `/v1/images/generations` | 图像生成 |
-| `POST` | `/v1/images/edits` | 图像编辑 |
-| `POST` | `/v1/systemone` | System One 决策协议 |
-| `POST` | `/v1/decisions` | OpenAI Decisions 与 OpenRouter Decisions 决策协议，按 `questions` 的形状区分 |
-| `POST` | `/v1beta/decisions` | Gemini Decisions 决策协议 |
+| **聊天** | Responses（HTTP 和 WebSocket）、Chat Completions、Anthropic Messages、Gemini | 同左，并适配 Codex、OpenAI、DeepSeek、OpenRouter 和 Vercel 各自的写法 |
+| **画图** | OpenAI Images，或者任意聊天协议 | OpenAI Images、OpenRouter Images、Replicate，以及会画图的聊天模型 |
+| **向量** | OpenAI、Gemini | OpenAI、OpenRouter、Gemini |
+| **决策** | System One、OpenAI、OpenRouter、Gemini | 同左 |
+| **两台互联** | [URP](https://monoize.dev/zh/docs/urp) | URP |
 
-### 上游协议与方言
+完整路径见[接口列表](https://monoize.dev/zh/docs/endpoints)。
 
-同一条上游线路也支持按模型通配符单独覆写协议类型、方言与能力配置。
+## 遇到问题
 
-| 上游类型 | 说明与支持的方言 |
-| --- | --- |
-| `urp` | Monoize 与 Lite 之间的原生转发，支持 WebSocket 自动增量续接和 HTTP 回退 |
-| `responses` | OpenAI Responses：支持 `standard`、`codex` 方言，支持 HTTP SSE 与 WebSocket 传输（含自动增量续接、多路复用与连接预热） |
-| `chat_completion` | OpenAI Chat Completions：内置 `openai`、`deepseek`、`openrouter`、`vercel`、`generic` 5 种方言 |
-| `messages` | Anthropic Messages 原生接口 |
-| `gemini` | Google Gemini 原生接口，含 Embeddings 与决策 |
-| `openai_image` | OpenAI 图像生成与编辑接口 |
-| `openrouter_image` | OpenRouter 图像生成接口 |
-| `replicate` | Replicate Predictions 接口 |
-| `system_one` | System One 决策模型接口 |
-| `openai_decisions` | OpenAI Decisions 决策模型接口 |
-| `openrouter_decisions` | OpenRouter Decisions 决策接口 |
+- 用不了：先查[常见报错](https://monoize.dev/zh/docs/errors)，再[提 issue](https://github.com/Ikaleio/monoize/issues/new/choose)，中文英文都行。
+- 发现安全漏洞：[私下报告](SECURITY.md)。
 
 ## 许可证
 
-本项目基于 [MIT 许可证](LICENSE) 开源。
+[MIT](LICENSE)
