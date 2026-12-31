@@ -111,5 +111,4 @@ zstd.workspace = true
 winapi-util = "0.1.11"
 
 [profile.release]
-lto = "thin"
 strip = "symbols"
