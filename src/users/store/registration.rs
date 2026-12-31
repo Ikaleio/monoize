@@ -90,6 +90,15 @@ impl UserStore {
             .insert_user_tx(&tx, username, password_hash, role, true, Vec::new())
             .await?
             .ok_or(RegisterUserError::UsernameExists)?;
+        if first {
+            // The operator pays the upstreams, so a new site must not refuse its owner.
+            tx.execute_raw(self.db.stmt(
+                "UPDATE users SET balance_unlimited = 1 WHERE id = $1",
+                vec![user.id.clone().into()],
+            ))
+            .await?;
+            user.balance_unlimited = true;
+        }
         if let Some(proof) = proof {
             let address = proof.address;
             self.consume_code_tx(&tx, proof)
