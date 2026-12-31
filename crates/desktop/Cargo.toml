@@ -39,8 +39,7 @@ base64 = "0.22"
 shell-words = "1"
 
 [profile.release]
-lto = "fat"
-codegen-units = 1
+lto = "thin"
 strip = true
 opt-level = 3
 panic = "abort"
