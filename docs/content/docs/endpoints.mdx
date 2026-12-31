@@ -141,6 +141,8 @@ A replica answers paths it doesn't know with a 404 and `replica_dashboard_disabl
 
 The `x-request-id` response header is the request ID you see in **Request Logs**. If you send your own `x-request-id`, Monoize keeps it.
 
+Response IDs come from the upstream and keep its format, so a Chat Completions client can receive an ID that starts with `resp_`. Treat them as opaque strings. When you return a tool result, use the ID of the tool call. In Responses that is `call_id`, not the `id` of the item.
+
 The `x-max-multiplier` request header caps the multiplier for a single request. It can only be lower than the cap on the API key. See [API keys](./api-keys.mdx).
 
 When an SSE stream has been quiet for more than 15 seconds, Monoize sends a `: heartbeat` comment line, or a `ping` event for Messages, so that proxies along the way don't close the connection. Gemini streams don't get one because the Gemini SDKs can't handle it.

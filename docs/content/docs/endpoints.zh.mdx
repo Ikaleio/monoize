@@ -141,6 +141,8 @@ Lite 设了 `path_prefix` 以后，所有路径前面都要加上它，包括 `/
 
 响应头里的 `x-request-id` 就是「请求日志」里的请求 ID。请求时自己带上 `x-request-id`，Monoize 会沿用它。
 
+响应 ID 来自上游，格式也跟着上游，所以用 Chat Completions 的客户端可能收到 `resp_` 开头的 ID，当成普通字符串用就行。返回工具结果时要填工具调用的 ID，在 Responses 里是 `call_id`，不是条目自己的 `id`。
+
 请求头 `x-max-multiplier` 可以限制这一次能用的最高倍率，只能比密钥上设的更低，见 [API 密钥](./api-keys.mdx)。
 
 SSE 安静超过 15 秒时，会发一行 `: heartbeat` 注释，Messages 则发 `ping` 事件，避免中间的代理掐断连接。Gemini 的 SDK 处理不了这种内容，所以 Gemini 的流没有。
