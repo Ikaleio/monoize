@@ -1,0 +1,41 @@
+name: Bug / 出错了
+description: Something doesn't work. 有东西用不了，或者结果不对。
+labels: [bug]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened? / 发生了什么？
+      description: What did you do, what did you expect, and what did you get? 你做了什么，本来想要什么，实际得到了什么？
+    validations:
+      required: true
+  - type: dropdown
+    id: edition
+    attributes:
+      label: Edition / 版本类型
+      options:
+        - Server / 标准版
+        - Lite
+        - Desktop / 桌面版
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version / 版本号
+      description: Under the logo in the sidebar, or from `--version`. 在侧栏标志下面，或者用 `--version` 查看。
+      placeholder: 2.1.0
+    validations:
+      required: true
+  - type: input
+    id: route
+    attributes:
+      label: Client, model and API type of the upstream / 客户端、模型和上游的接口类型
+      description: Only for problems with model requests. 模型请求出问题时填写。
+      placeholder: Claude Code → gpt-6.3-astra → Responses
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error message or log / 报错或日志
+      description: Remove API keys and private content first. 请先删掉密钥和私人内容。
+      render: text

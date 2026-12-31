@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security vulnerability / 安全漏洞
+    url: https://github.com/Ikaleio/monoize/security/advisories/new
+    about: Report it privately. 请私下报告，不要公开提 issue。
+  - name: Common errors / 常见报错
+    url: https://monoize.dev/en/docs/errors
+    about: Look up an error message. 先查报错的含义和处理办法。
