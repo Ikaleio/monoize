@@ -5,7 +5,7 @@ description: Install, update or remove Monoize and its local gateway on Windows,
 
 The desktop app includes [Monoize Lite](./lite.mdx). You don't need another copy of Lite, a server or a database. If you already use Lite, the app connects to the same service.
 
-Download the installer for your computer and its matching `.sha256` file from [GitHub Releases](https://github.com/Ikaleio/monoize/releases). Nightly builds appear under **Pre-release**. The examples below use version `2.1.0`; substitute the version you downloaded.
+Download the installer for your computer and its matching `.sha256` file from [GitHub Releases](https://github.com/Ikaleio/monoize/releases). Nightly builds appear under **Pre-release**. The examples below use version `2.1.1`; substitute the version you downloaded.
 
 **Windows and macOS don't have a verified publisher for these builds.** Only open an installer if you trust its source. Check the file before opening it: run `Get-FileHash` in PowerShell, `shasum -a 256` on macOS or `sha256sum` on Linux, followed by the filename. Compare the result with the first part of the `.sha256` file.
 
@@ -17,7 +17,7 @@ Monoize downloads the installer only when you click. It checks the release signa
 
 ## Windows (x64)
 
-Run `monoize-desktop-v2.1.0-windows-x64-setup.exe`. If SmartScreen warns you about an unrecognized app, select **More info → Run anyway** if offered. If Setup asks for WebView2, install Microsoft's [Evergreen Bootstrapper](https://developer.microsoft.com/microsoft-edge/webview2/) and run Setup again.
+Run `monoize-desktop-v2.1.1-windows-x64-setup.exe`. If SmartScreen warns you about an unrecognized app, select **More info → Run anyway** if offered. If Setup asks for WebView2, install Microsoft's [Evergreen Bootstrapper](https://developer.microsoft.com/microsoft-edge/webview2/) and run Setup again.
 
 Open **Monoize** from Start. Setup installs it for your account in `%LOCALAPPDATA%\Programs\Monoize` without administrator rights.
 
@@ -27,7 +27,7 @@ Open **Monoize** from Start. Setup installs it for your account in `%LOCALAPPDAT
 
 ## macOS (Apple silicon)
 
-Open `monoize-desktop-v2.1.0-macos-arm64.dmg`, drag **Monoize** to **Applications**, then eject the disk image. Open Monoize from Applications. The service needs a permanent path to the app, so don't start it from the disk image.
+Open `monoize-desktop-v2.1.1-macos-arm64.dmg`, drag **Monoize** to **Applications**, then eject the disk image. Open Monoize from Applications. The service needs a permanent path to the app, so don't start it from the disk image.
 
 If macOS blocks the first launch because it can't verify the developer, go to **System Settings → Privacy & Security**, find the message about Monoize, click **Open Anyway** and confirm. The app is ad-hoc signed, not notarized by Apple.
 
@@ -48,11 +48,11 @@ launchctl kickstart -k "gui/$(id -u)/io.monoize.lite"
 Use the `.deb` on Debian or Ubuntu and the `.rpm` on Fedora. `uname -m` reports `x86_64` for `x64` and `aarch64` for `arm64`. Run the command for your distribution from the download folder. These examples are for x64:
 
 ```bash tab="Debian / Ubuntu"
-sudo apt install ./monoize-desktop-v2.1.0-linux-x64.deb
+sudo apt install ./monoize-desktop-v2.1.1-linux-x64.deb
 ```
 
 ```bash tab="Fedora"
-sudo dnf install ./monoize-desktop-v2.1.0-linux-x64.rpm
+sudo dnf install ./monoize-desktop-v2.1.1-linux-x64.rpm
 ```
 
 Open **Monoize** from the application menu in a desktop session with a systemd user manager. If your desktop hides tray icons, open Monoize again from the menu to bring back the window.
