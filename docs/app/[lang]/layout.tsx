@@ -32,6 +32,14 @@ export default async function Layout({
           rel="stylesheet"
           href="https://fontsapi.zeoseven.com/159/main/result.css"
         />
+        {/* Rybbit statistics. Previews and local builds stay out of them. */}
+        {process.env.VERCEL_ENV === "production" && (
+          <script
+            defer
+            src="https://a.ika.zip/kohakudama.js"
+            data-site-id="5deb7e40c4fc"
+          />
+        )}
       </head>
       <body className="flex min-h-screen flex-col">
         <Provider locale={lang}>{children}</Provider>
