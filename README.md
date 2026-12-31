@@ -90,7 +90,7 @@ curl -fsSL https://monoize.dev/install.sh | sh -s -- monoize
 monoize serve
 ```
 
-1. Open `http://localhost:8080` and sign up. The first account becomes the super admin. In **Users**, turn on **Unlimited** for it.
+1. Open `http://localhost:8080` and sign up. The first account becomes the super admin, with an unlimited balance.
 2. In **Providers**, add an upstream with its key and pick the models you want.
 3. In **API Keys**, create a key.
 4. [Enter the address and the key in your client](https://monoize.dev/en/docs/clients).

@@ -90,7 +90,7 @@ curl -fsSL https://monoize.dev/install.sh | sh -s -- monoize
 monoize serve
 ```
 
-1. 打开 `http://localhost:8080` 注册。第一个账号是超级管理员，到「用户管理」里给它打开「无限」。
+1. 打开 `http://localhost:8080` 注册。第一个账号是超级管理员，余额无限。
 2. 在「Provider」里添加上游，填好 Key，勾选要用的模型。
 3. 在「API 密钥」里创建一把密钥。
 4. [把地址和密钥填进客户端](https://monoize.dev/zh/docs/clients)。
