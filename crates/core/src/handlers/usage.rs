@@ -15,30 +15,43 @@ const MEDIA: [Medium; 6] = [
     ("file", |counts| &mut counts.document),
 ];
 
-/// Reads the usage of an embeddings, image or decision body. The names are those of Chat
-/// Completions, of Responses or of one of the APIs of Gemini, whichever the provider took.
+/// Reads the usage of an embeddings, rerank, image or decision body. The names are those of Chat
+/// Completions, of Responses, of Cohere rerank (`meta.tokens` / `meta.billed_units`), or of one
+/// of the APIs of Gemini, whichever the provider took.
 pub(crate) fn read_usage(body: &Value) -> Option<Usage> {
-    let usage = body.get("usage").or_else(|| body.get("usageMetadata"))?;
+    let usage = body
+        .get("usage")
+        .or_else(|| body.get("usageMetadata"))
+        .or_else(|| body.pointer("/meta/tokens"))
+        .or_else(|| body.pointer("/meta/billed_units"))?;
     let details = |names: [&str; 2]| names.iter().find_map(|name| usage.get(name));
     let input = details(["input_tokens_details", "prompt_tokens_details"]).unwrap_or(&Value::Null);
     let output =
         details(["output_tokens_details", "completion_tokens_details"]).unwrap_or(&Value::Null);
     let lifetimes = &input["cache_write_tokens_details"];
     let by_modality = details(["input_tokens_by_modality", "promptTokenDetails"]);
+    let output_tokens = count(
+        usage,
+        &["output_tokens", "completion_tokens", "total_output_tokens"],
+    );
+    let input_tokens = count(
+        usage,
+        &[
+            "input_tokens",
+            "prompt_tokens",
+            "total_input_tokens",
+            "promptTokenCount",
+        ],
+    )
+    .or_else(|| {
+        output_tokens
+            .is_none()
+            .then(|| count(usage, &["total_tokens"]))
+            .flatten()
+    });
     let counts = TokenCounts {
-        input: count(
-            usage,
-            &[
-                "input_tokens",
-                "prompt_tokens",
-                "total_input_tokens",
-                "promptTokenCount",
-            ],
-        ),
-        output: count(
-            usage,
-            &["output_tokens", "completion_tokens", "total_output_tokens"],
-        ),
+        input: input_tokens,
+        output: output_tokens,
         cache_read: count(input, &["cached_tokens", "cache_read_tokens"])
             .or_else(|| count(usage, &["total_cached_tokens"])),
         cache_write: count(input, &["cache_write_tokens", "cache_creation_tokens"]),

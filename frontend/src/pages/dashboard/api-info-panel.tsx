@@ -74,6 +74,12 @@ const PROTOCOLS: readonly ProtocolInfo[] = [
       },
       {
         method: "POST",
+        labelKey: "dashboard.api.rerank",
+        fallback: "Rerank",
+        path: "/v1/rerank",
+      },
+      {
+        method: "POST",
         labelKey: "dashboard.api.imagesGenerations",
         fallback: "Image Generations",
         path: "/v1/images/generations",
