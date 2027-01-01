@@ -13,32 +13,10 @@ import type {
   SaveModelPriceInput,
 } from "./price-sheet";
 import type { ResponsesOptions } from "./responses-policy";
+import { DashboardApiError } from "./dashboard-api-error";
 
 export const API_BASE = "/api/dashboard";
-
-/** Error carrying the backend `error.code` and `error.param`, for code-keyed localized feedback. */
-export class DashboardApiError extends Error {
-  readonly code: string;
-  /** Request field the backend rejected, when it names one. */
-  readonly param: string | null;
-  readonly retryAfterSeconds: number;
-  readonly reason?: string;
-
-  constructor(
-    code: string,
-    message: string,
-    param: string | null = null,
-    retryAfterSeconds = 0,
-    reason?: string,
-  ) {
-    super(message);
-    this.name = "DashboardApiError";
-    this.code = code;
-    this.param = param;
-    this.retryAfterSeconds = retryAfterSeconds;
-    this.reason = reason;
-  }
-}
+export { DashboardApiError };
 
 type UnauthorizedHandler = () => void;
 
@@ -803,19 +781,11 @@ class ApiClient {
     });
     if (response.ok) return response;
 
-    const data = await response.json();
-    if (response.status === 401 && data.error?.code === "unauthorized") {
+    const error = await DashboardApiError.fromResponse(response);
+    if (response.status === 401 && error.code === "unauthorized") {
       notifyDashboardUnauthorized();
     }
-    throw new DashboardApiError(
-      data.error?.code || "request_failed",
-      data.error?.message || data.error?.code || "Request failed",
-      typeof data.error?.param === "string" ? data.error.param : null,
-      Number(
-        data.error?.retry_after_seconds ?? response.headers.get("Retry-After"),
-      ) || 0,
-      data.error?.reason,
-    );
+    throw error;
   }
 
   async request<T>(path: string, options?: RequestInit): Promise<T> {

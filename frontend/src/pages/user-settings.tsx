@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { mutate } from "swr";
 import { EmailCodeField } from "@/components/email-code-field";
+import { SessionNotice } from "@/components/session-notice";
 import { StatusBadge } from "@/components/ui/status";
 import { useEmailCode } from "@/hooks/use-email-code";
 import { sendVerificationCode, verifyEmail } from "@/lib/api-mail";
@@ -38,6 +39,7 @@ import {
 import { PageHeader } from "@/components/ui/page-header";
 import type { User } from "@/lib/api";
 import { isValidEmail } from "@/lib/email";
+import { SessionConfirmationError } from "@/lib/login-session";
 import { apiErrorMessage, apiErrorParam, toastApiError } from "@/lib/api-error";
 import { updateMeOptimistic, usePublicSettings, SWR_KEYS } from "@/lib/swr";
 import { getGravatarUrl } from "@/lib/utils";
@@ -195,6 +197,12 @@ function usePasswordForm(
       setSaved(true);
       setTimeout(() => setSaved(false), SAVED_FEEDBACK_MS);
     } catch (error) {
+      if (error instanceof SessionConfirmationError) {
+        setCurrentPassword("");
+        setNewPassword("");
+        setConfirmPassword("");
+        return;
+      }
       const param = apiErrorParam(error);
       if (param === "current_password") {
         showPasswordErrors(
@@ -422,6 +430,19 @@ function ProfileCard({
   );
 }
 
+function PasswordSessionNotice() {
+  const { passwordSessionError } = useAuth();
+  if (!passwordSessionError?.transient) return null;
+  return (
+    <CardContent className="max-md:p-4 max-md:pt-0">
+      <SessionNotice
+        outcome="auth.passwordSaved"
+        failure={passwordSessionError}
+      />
+    </CardContent>
+  );
+}
+
 function PasswordForm({ form }: { form: PasswordFormState }) {
   const { t } = useTranslation();
   const formId = useId();
@@ -520,6 +541,7 @@ function PasswordForm({ form }: { form: PasswordFormState }) {
           </Field>
         </FieldGroup>
       </CardContent>
+      <PasswordSessionNotice />
       <CardFooter className="flex-wrap gap-3 max-md:p-4 max-md:pt-0">
         <Button type="submit" disabled={form.saving || !form.dirty}>
           <Save data-icon="inline-start" />

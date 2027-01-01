@@ -15,6 +15,7 @@ import * as features from "@/features";
 import { AuthProvider, useAuth } from "@/hooks/use-auth";
 import { ThemeProvider } from "@/hooks/use-theme";
 import { Toaster } from "@/components/ui/sonner";
+import { CopyProvider } from "@/components/ui/copy-provider";
 import { RouteErrorBoundary } from "@/components/ui/error-boundary";
 import { PageWrapper } from "@/components/ui/motion";
 import { ShellGate } from "@/components/service/shell-gate";
@@ -96,14 +97,16 @@ function AppRoot() {
         >
           <AuthProvider>
             <DocumentTitle />
-            {features.announcements && <AnnouncementPrompt />}
-            {features.shell ? (
-              <ShellGate>
+            <CopyProvider>
+              {features.announcements && <AnnouncementPrompt />}
+              {features.shell ? (
+                <ShellGate>
+                  <Outlet />
+                </ShellGate>
+              ) : (
                 <Outlet />
-              </ShellGate>
-            ) : (
-              <Outlet />
-            )}
+              )}
+            </CopyProvider>
           </AuthProvider>
         </SWRConfig>
         <Toaster />

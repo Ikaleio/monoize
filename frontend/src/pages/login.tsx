@@ -6,8 +6,8 @@ import { Eye, EyeOff, KeyRound } from "lucide-react";
 import { AuthCard, CaptchaField } from "@/components/auth-card";
 import { EmailCodeField } from "@/components/email-code-field";
 import { PasswordResetRequest } from "@/components/password-reset-request";
+import { SessionNotice } from "@/components/session-notice";
 import { Button } from "@/components/ui/button";
-import { Alert, AlertDescription } from "@/components/ui/alert";
 import { AnimatedButton } from "@/components/ui/motion";
 import { StatusAlert } from "@/components/ui/status";
 import { FieldDescription, FieldError } from "@/components/ui/field";
@@ -15,15 +15,25 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useLogin, type LoginState } from "@/hooks/use-login";
 import { isValidEmail } from "@/lib/email";
+import { loginTransport } from "@/lib/login-session";
 import { supportsPasskeys } from "@/lib/passkeys";
 
 export function LoginPage() {
+  const { t } = useTranslation();
   const { search } = useLocation();
+  const transport = loginTransport(window.location, window.isSecureContext);
+  if (transport === "https-required") {
+    return (
+      <AuthCard>
+        <StatusAlert variant="warning" description={t("auth.httpsRequired")} />
+      </AuthCard>
+    );
+  }
   const invite = new URLSearchParams(search).get("invite")?.trim() ?? "";
-  return <LoginScreen key={invite} invite={invite} />;
+  return <LoginScreen key={invite} invite={invite} lan={transport === "lan"} />;
 }
 
-function LoginScreen({ invite }: { invite: string }) {
+function LoginScreen({ invite, lan }: { invite: string; lan: boolean }) {
   const { t } = useTranslation();
   const state = useLogin(invite);
   const [forgot, setForgot] = useState(false);
@@ -36,6 +46,14 @@ function LoginScreen({ invite }: { invite: string }) {
   }
   return (
     <AuthCard description={challenge ? credentials.username : undefined}>
+      {lan && (
+        <StatusAlert
+          variant="warning"
+          role="status"
+          className="mb-4"
+          description={t("auth.lanHttpWarning")}
+        />
+      )}
       {forgot ? (
         <PasswordResetRequest onBack={toggleForgot} />
       ) : (
@@ -49,7 +67,15 @@ function LoginScreen({ invite }: { invite: string }) {
                 description={t("auth.errors.registrationDisabled")}
               />
             )}
-          <LoginForm state={state} />
+          {isLogin && state.passwordSessionError && (
+            <SessionNotice
+              className="mb-4"
+              outcome="auth.passwordChanged"
+              failure={state.passwordSessionError}
+              lan={lan}
+            />
+          )}
+          <LoginForm state={state} lan={lan} />
           {isLogin &&
             !challenge &&
             publicSettings &&
@@ -74,7 +100,7 @@ function LoginScreen({ invite }: { invite: string }) {
   );
 }
 
-function LoginForm({ state }: { state: LoginState }) {
+function LoginForm({ state, lan }: { state: LoginState; lan: boolean }) {
   const { t } = useTranslation();
   const formId = useId();
   const {
@@ -135,11 +161,16 @@ function LoginForm({ state }: { state: LoginState }) {
               exit={{ opacity: 0, y: -10, height: 0 }}
               transition={{ duration: 0.2 }}
             >
-              <Alert variant="destructive">
-                <AlertDescription>
-                  {t(error, { defaultValue: t("auth.errors.failed") })}
-                </AlertDescription>
-              </Alert>
+              {typeof error === "string" ? (
+                <StatusAlert
+                  variant="destructive"
+                  description={t(error, {
+                    defaultValue: t("auth.errors.failed"),
+                  })}
+                />
+              ) : (
+                <SessionNotice {...error} lan={lan} />
+              )}
             </motion.div>
           )}
         </AnimatePresence>

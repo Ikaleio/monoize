@@ -1,4 +1,5 @@
 use super::extract::Json;
+use super::session_cookie::SessionCookie;
 use crate::app::AppState;
 use crate::captcha::CapVerifyError;
 use crate::dashboard_handlers::session_helpers::{
@@ -207,6 +208,7 @@ pub(super) async fn finish_login(
     user: User,
     ttl: i64,
     protected: bool,
+    cookie: SessionCookie,
 ) -> AppResult<Response> {
     let session = store
         .insert_session(&*tx, &user.id, ttl)
@@ -216,7 +218,7 @@ pub(super) async fn finish_login(
         .await
         .map_err(|e| map_user_response_error(e.to_string()))?;
     store.update_last_login(&user.id).await.ok();
-    let cookie = build_session_cookie(&session.token, ttl);
+    let cookie = cookie.issue(&session.token, ttl);
     let mut user = UserResponse::from(user);
     user.legacy_bare_startup =
         user.role.can_manage_system() && crate::app::is_legacy_bare_startup();
@@ -283,6 +285,7 @@ pub(super) fn registration_error(error: RegisterUserError) -> AppError {
 
 pub async fn register(
     State(state): State<AppState>,
+    cookie: SessionCookie,
     Json(body): Json<RegisterRequest>,
 ) -> AppResult<impl IntoResponse> {
     if !is_valid_username(&body.username) {
@@ -337,7 +340,7 @@ pub async fn register(
         state.update_settings_changed.notify_one();
     }
     let session = registered.session;
-    let cookie = build_session_cookie(&session.token, session_ttl_days);
+    let cookie = cookie.issue(&session.token, session_ttl_days);
     let body = Json(AuthResponse {
         token: session.token,
         user,
@@ -347,6 +350,7 @@ pub async fn register(
 
 pub async fn login(
     State(state): State<AppState>,
+    cookie: SessionCookie,
     Json(body): Json<LoginRequest>,
 ) -> AppResult<impl IntoResponse> {
     verify_captcha(&state, &body.captcha_token).await?;
@@ -396,7 +400,7 @@ pub async fn login(
         ));
     }
 
-    super::two_factor::password_verified(&state, user).await
+    super::two_factor::password_verified(&state, user, cookie).await
 }
 
 async fn verify_login_password(
@@ -412,6 +416,7 @@ async fn verify_login_password(
 
 pub async fn logout(
     State(state): State<AppState>,
+    cookie: SessionCookie,
     headers: HeaderMap,
 ) -> AppResult<impl IntoResponse> {
     let token = crate::dashboard_handlers::session_helpers::extract_session_token(&headers)
@@ -430,7 +435,7 @@ pub async fn logout(
         .await
         .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
 
-    let clear_cookie = clear_session_cookie();
+    let clear_cookie = cookie.clear();
     Ok((
         [(axum::http::header::SET_COOKIE, clear_cookie)],
         Json(json!({ "success": true })),
@@ -448,7 +453,7 @@ pub async fn get_me(
     if response.role.can_manage_system() {
         response.available_update = state.available_update.borrow().clone();
     }
-    Ok(Json(response))
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(response)))
 }
 
 fn is_valid_email(email: &str) -> bool {
@@ -521,6 +526,7 @@ pub async fn update_me(
 
 pub async fn change_password(
     State(state): State<AppState>,
+    cookie: SessionCookie,
     headers: HeaderMap,
     Json(body): Json<ChangePasswordRequest>,
 ) -> AppResult<impl IntoResponse> {
@@ -575,7 +581,7 @@ pub async fn change_password(
             }
         })?;
 
-    let cookie = build_session_cookie(&session.token, session_ttl_days);
+    let cookie = cookie.issue(&session.token, session_ttl_days);
     let user = db
         .user_store
         .get_user_by_id(&user.id)
@@ -625,13 +631,4 @@ pub(super) async fn verify_captcha(state: &AppState, token: &str) -> AppResult<(
                 "CAPTCHA verification is temporarily unavailable",
             ),
         })
-}
-
-fn build_session_cookie(token: &str, ttl_days: i64) -> String {
-    let max_age = ttl_days.max(0) * 86400;
-    format!("monoize_session={token}; HttpOnly; SameSite=Strict; Secure; Path=/; Max-Age={max_age}")
-}
-
-fn clear_session_cookie() -> String {
-    "monoize_session=; HttpOnly; SameSite=Strict; Secure; Path=/; Max-Age=0".to_string()
 }

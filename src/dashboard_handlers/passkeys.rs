@@ -1,5 +1,6 @@
 use super::auth::{self, lock_account};
 use super::extract::Json;
+use super::session_cookie::{SessionCookie, request_origin};
 use super::session_helpers::{extract_session_token, get_current_user};
 use crate::app::AppState;
 use crate::users::UserStore;
@@ -57,22 +58,9 @@ struct Site {
 
 impl Site {
     fn from_request(headers: &HeaderMap, uri: &Uri) -> AppResult<Self> {
-        let authority = uri
-            .authority()
-            .map(|a| a.as_str())
-            .or_else(|| headers.get(header::HOST)?.to_str().ok())
-            .ok_or_else(unavailable)?;
-        let raw = headers
-            .get(header::ORIGIN)
-            .and_then(|v| v.to_str().ok())
-            .ok_or_else(unavailable)?;
-        let origin = Url::parse(raw).map_err(|_| unavailable())?;
+        let origin = request_origin(headers, uri).ok_or_else(unavailable)?;
         let rp_id = origin.domain().ok_or_else(unavailable)?;
-        // The browser's origin must match the public Host, not an arbitrary forwarded header.
-        if !raw.eq_ignore_ascii_case(&format!("{}://{authority}", origin.scheme()))
-            || origin.origin().ascii_serialization() != raw
-            || !(origin.scheme() == "https" || (origin.scheme() == "http" && rp_id == "localhost"))
-        {
+        if !(origin.scheme() == "https" || (origin.scheme() == "http" && rp_id == "localhost")) {
             return Err(unavailable());
         }
         let webauthn = WebauthnBuilder::new(rp_id, &origin)
@@ -332,6 +320,7 @@ pub(crate) async fn start_login(
 
 pub(crate) async fn finish_login(
     State(state): State<AppState>,
+    cookie: SessionCookie,
     headers: HeaderMap,
     uri: Uri,
     Json(body): Json<Finish<PublicKeyCredential>>,
@@ -389,7 +378,7 @@ pub(crate) async fn finish_login(
         .await
         .map_err(internal)?;
     }
-    auth::finish_login(store, tx, user, ttl, protected).await
+    auth::finish_login(store, tx, user, ttl, protected, cookie).await
 }
 
 pub(crate) async fn list(State(state): State<AppState>, headers: HeaderMap) -> AppResult<Response> {

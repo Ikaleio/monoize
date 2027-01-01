@@ -95,6 +95,8 @@ monoize serve
 3. In **API Keys**, create a key.
 4. [Enter the address and the key in your client](https://monoize.dev/en/docs/clients).
 
+On a trusted LAN, if you can reach port 8080 directly, open the server's private IPv4 address, for example `http://192.168.1.10:8080`. Password sign-in needs no extra cookie settings. HTTP sends passwords, session cookies and API keys in plain text. Use HTTPS with a reverse proxy, on shared networks and over the internet.
+
 [Your first request](https://monoize.dev/en/docs/first-request) explains each step. For Windows, HTTPS and running as a service, see [Deploy to a server](https://monoize.dev/en/docs/deploy).
 
 <details>

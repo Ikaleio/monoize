@@ -2,6 +2,7 @@ mod secret;
 
 use super::auth::{finish_login, lock_account};
 use super::extract::Json;
+use super::session_cookie::SessionCookie;
 use super::session_helpers::{extract_session_token, get_current_user};
 use crate::app::AppState;
 use crate::db::WriteTransaction;
@@ -300,7 +301,11 @@ async fn remove(store: &UserStore, tx: WriteTransaction, id: &str) -> AppResult<
     Ok(private(json!({"success":true})))
 }
 
-pub(super) async fn password_verified(state: &AppState, verified: User) -> AppResult<Response> {
+pub(super) async fn password_verified(
+    state: &AppState,
+    verified: User,
+    cookie: SessionCookie,
+) -> AppResult<Response> {
     let db = state.full_db();
     let store = &db.user_store;
     let ttl = db
@@ -333,7 +338,7 @@ pub(super) async fn password_verified(state: &AppState, verified: User) -> AppRe
             json!({"two_factor_required":true, "challenge":challenge}),
         ));
     }
-    finish_login(store, tx, user, ttl, false).await
+    finish_login(store, tx, user, ttl, false, cookie).await
 }
 
 #[derive(Deserialize)]
@@ -345,6 +350,7 @@ pub(crate) struct Login {
 
 pub(crate) async fn login(
     State(state): State<AppState>,
+    cookie: SessionCookie,
     Json(body): Json<Login>,
 ) -> AppResult<Response> {
     let (id, nonce) = body.challenge.split_once('.').ok_or_else(expired)?;
@@ -365,5 +371,5 @@ pub(crate) async fn login(
     factor.check_ticket(&user, &body.challenge)?;
     let tx = factor.verify(store, tx, &user, &body.code, true).await?;
     factor.save_verified(store, &tx, id).await?;
-    finish_login(store, tx, user, ttl, true).await
+    finish_login(store, tx, user, ttl, true, cookie).await
 }

@@ -20,6 +20,7 @@ mod performance;
 pub(crate) mod playground;
 pub(crate) mod providers;
 mod request_captures;
+mod session_cookie;
 pub(crate) mod session_helpers;
 mod settings;
 pub(crate) mod two_factor;

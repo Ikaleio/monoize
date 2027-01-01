@@ -3,7 +3,7 @@ title: Your first request
 description: Start Monoize on your own computer, add an upstream, and get a reply.
 ---
 
-You need one working upstream API key. OpenAI, Anthropic, Gemini, DeepSeek, or a reseller will all do. Everything below happens on your own machine.
+You need one working upstream API key. OpenAI, Anthropic, Gemini, DeepSeek, or a reseller will all do.
 
 ## Start it
 
@@ -24,6 +24,8 @@ docker run -d --name monoize -p 8080:8080 -v monoize-data:/app/data ghcr.io/ikal
 There is no prebuilt package for Intel Macs, so use the Docker command there.
 
 Then open [http://localhost:8080](http://localhost:8080). If you see the sign-in page, it's running.
+
+On a trusted LAN, you can connect directly to port 8080 on another machine. Replace `localhost` here and in the curl command below with that machine's private IPv4 address, for example `192.168.1.10`. The sign-in page warns that HTTP sends passwords and session cookies in plain text. The same applies to your API key. If you use a reverse proxy, a shared network or the internet, [set up HTTPS](./deploy.mdx) and use the HTTPS address in both places.
 
 With Bun or npm, data goes into the `data` folder of the current directory. Start it from the same directory next time. A different directory gives you a brand new, empty site.
 

@@ -1,33 +1,60 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
+import { writeClipboard } from "@/lib/clipboard";
 
 const COPIED_FEEDBACK_MS = 2000;
 
-/**
- * Clipboard write with the shared feedback contract (frontend-design-system.spec.md DS58):
- * `copied` stays true for 2 s after a successful write; a failed write shows one error toast.
- */
+/** Returns a dismissal callback so a page cannot leave its text behind on navigation. */
+export const ManualCopyContext = createContext<
+  ((text: string) => () => void) | null
+>(null);
+
+/** Show success for two seconds, or offer a manual copy when the browser blocks writing. */
 export function useCopyToClipboard() {
   const { t } = useTranslation();
+  const manual = useContext(ManualCopyContext);
   const [copied, setCopied] = useState(false);
   const timer = useRef<number | undefined>(undefined);
+  const dismiss = useRef<(() => void) | undefined>(undefined);
+  const attempt = useRef<number | null>(0);
 
-  useEffect(() => () => window.clearTimeout(timer.current), []);
+  useEffect(() => {
+    attempt.current = 0;
+    return () => {
+      attempt.current = null;
+      window.clearTimeout(timer.current);
+      dismiss.current?.();
+    };
+  }, []);
 
   const copy = useCallback(
     async (text: string) => {
-      try {
-        await navigator.clipboard.writeText(text);
-      } catch {
-        toast.error(t("common.copyFailed"));
+      // A capture download can finish after the user leaves the page.
+      if (attempt.current === null) return;
+      const current = ++attempt.current;
+      const success = await writeClipboard(text);
+      if (attempt.current !== current) return;
+      window.clearTimeout(timer.current);
+      setCopied(success);
+      if (!success) {
+        if (manual) dismiss.current = manual(text);
+        else toast.error(t("common.copyFailed"));
         return;
       }
-      setCopied(true);
-      window.clearTimeout(timer.current);
-      timer.current = window.setTimeout(() => setCopied(false), COPIED_FEEDBACK_MS);
+      timer.current = window.setTimeout(
+        () => setCopied(false),
+        COPIED_FEEDBACK_MS,
+      );
     },
-    [t],
+    [manual, t],
   );
 
   return { copied, copy };

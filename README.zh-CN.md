@@ -95,6 +95,8 @@ monoize serve
 3. 在「API 密钥」里创建一把密钥。
 4. [把地址和密钥填进客户端](https://monoize.dev/zh/docs/clients)。
 
+在可信局域网里，如果能直连服务器的 8080 端口，打开它的私有 IPv4 地址（如 `http://192.168.1.10:8080`）就能用密码登录，无需额外配置 Cookie。HTTP 会明文传输密码、会话 Cookie 和 API 密钥。通过反向代理、共享网络或公网访问时请用 HTTPS。
+
 每一步的细节见[跑通第一个请求](https://monoize.dev/zh/docs/first-request)。Windows 安装、HTTPS 和开机自启见[正式部署](https://monoize.dev/zh/docs/deploy)。
 
 <details>

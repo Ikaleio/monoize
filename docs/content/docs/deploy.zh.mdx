@@ -3,9 +3,32 @@ title: 正式部署
 description: 把 Monoize 装到服务器上长期运行，配好域名、HTTPS 和监控。
 ---
 
-需要一台内存 1 GB 以上的服务器，和一个已经解析到它的域名。
+按下文配置 HTTPS，需要一台内存 1 GB 以上的服务器和一个已经解析到它的域名。
 
-域名和 HTTPS 省不掉。登录状态存在只允许 HTTPS 使用的 Cookie 里，用 `http://服务器IP:8080` 打开后台，密码填对了也会马上回到登录页。只有在本机用 `localhost` 访问时例外。
+## 在局域网里登录
+
+按[跑通第一个请求](./first-request.mdx)里的方式启动后，在本机打开 `http://localhost:8080` 即可。在可信局域网里的其他设备上，用服务器的私有 IPv4 地址访问，例如 `http://192.168.1.10:8080`。两台设备都用私有 IPv4 地址直连时，密码登录无需额外配置 Cookie。[通行密钥](./security.mdx)需要 HTTPS 域名或本机 `localhost`。
+
+下文的反向代理部署示例没有向局域网开放 8080 端口。Compose 只发布 Caddy 的端口，systemd 和 Nginx 示例都把 8080 绑定在 `127.0.0.1`。按这些示例部署后，即使在局域网里也请打开反向代理的 HTTPS 地址。
+
+<Callout type="warn">
+只看私有地址无法判断谁能访问服务器。HTTP 会明文传输密码、会话 Cookie 和 API 密钥，同一 IP 其他端口上的服务也可能收到这个 Cookie。共享网络和公网请用 HTTPS。
+</Callout>
+
+后台会话 Cookie 始终保留 `HttpOnly` 和 `SameSite=Strict`。只有同时满足以下三个条件时，Monoize 才会省略 `Secure`。
+
+- 浏览器通过 HTTP 访问，`Origin` 和 `Host` 指向同一个私有 IPv4 地址和端口。
+- Monoize 看到的连接来源也是私有 IPv4 地址，且不在可信代理网段内。私有 IPv4 网段包括 `10.0.0.0/8`、`172.16.0.0/12` 和 `192.168.0.0/16`。
+- 请求里没有 `Forwarded`、`Via`、`X-Real-IP` 或任何以 `X-Forwarded-` 开头的请求头。
+
+用 `localhost` 等回环地址访问时，Cookie 仍带有 `Secure`。普通内网主机名（如 `monoize.local`）、Tailscale 的 `100.64.0.0/10` 地址、非回环 IPv6 和公网 IP 都不适用上述例外，请用 HTTPS。浏览器如果把某个 HTTP 来源视为安全来源，仍可能显示表单，Monoize 会在登录后确认会话。
+
+| 看到的情况 | 处理方法 |
+| --- | --- |
+| 登录表单上方有 HTTP 明文传输警告 | 只在网络和服务器都可信时继续 |
+| 页面提示使用 HTTPS，看不到登录表单 | 打开本站的 HTTPS 地址，或用私有 IPv4 地址直连 |
+| 提示没有有效会话，或旧版登录后又回到登录页 | 经过代理或 VPN 时改用 HTTPS。直连时检查上面三个条件，并允许本站使用 Cookie |
+| 网络出错后提示暂时无法确认会话 | 恢复连接后刷新页面。如果页面提示账号已创建或密码已修改，无需重复操作 |
 
 ## 单独安装标准版
 
@@ -164,6 +187,12 @@ server {
 
 `map` 那一段要放在 `server` 外面，它和 `Upgrade`、`Connection` 两行一起负责 WebSocket。
 
+这个示例设置了 `X-Forwarded-For`，所以 Monoize 会保留会话 Cookie 的 `Secure` 属性。`X-Forwarded-Proto` 的值不影响这项判断。
+
+HTTPS 用默认的 443 端口时，`$host` 就能传递校验通行密钥所需的主机名。启用 HTTP/3 后，如果浏览器只发了 `:authority`，`$http_host` 可能为空。
+
+如果浏览器用其他端口访问，`Host` 还要带上这个端口。例如网站地址是 `https://ai.example.com:8443`，就把对应行改成 `proxy_set_header Host $host:8443;`。如果 Nginx 收到的就是浏览器访问的主机名和端口，[Nginx 1.29.3 及以上版本](https://nginx.org/en/docs/http/ngx_http_core_module.html#var_request_port)也可以用 `proxy_set_header Host $host$is_request_port$request_port;` 自动保留端口。
+
 这份配置里有几行是照着 Nginx 的默认值改的，漏掉会遇到这些情况：
 
 | 漏掉的设置 | 会看到什么 |
@@ -172,9 +201,9 @@ server {
 | `proxy_buffering off` | 流式回复攒成一大块才出来 |
 | `proxy_read_timeout` | 60 秒没有数据就断开，慢的非流式请求返回 504，空闲的 WebSocket 掉线 |
 | `Upgrade` 和 `Connection` | WebSocket 连不上 |
-| `Host` | 通行密钥报「访问地址与通行密钥来源不符」 |
+| `Host` 中的对外主机名或非默认端口 | 通行密钥报「访问地址与通行密钥来源不符，请检查域名和反向代理设置。」 |
 
-Caddy 对这几件事的默认处理就是合适的，所以前面的 `Caddyfile` 很短。
+上面的 Compose 配置里，Caddy 默认会保留原始 `Host` 并设置 `X-Forwarded-For`。
 
 ## 让 Monoize 看到真实 IP
 
