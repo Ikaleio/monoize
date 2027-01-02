@@ -22,6 +22,7 @@ use serde_json::json;
 #[serde(deny_unknown_fields)]
 pub struct UpdateSettingsRequest {
     pub registration_mode: Option<crate::settings::RegistrationMode>,
+    pub oauth_only_registration: Option<bool>,
     pub captcha_enabled: Option<bool>,
     pub session_ttl_days: Option<i64>,
     pub api_key_max_per_user: Option<i64>,
@@ -295,6 +296,9 @@ fn apply_general_settings(
 ) -> AppResult<()> {
     if let Some(v) = body.registration_mode {
         settings.registration_mode = v;
+    }
+    if let Some(v) = body.oauth_only_registration {
+        settings.oauth_only_registration = v;
     }
     if let Some(v) = body.captcha_enabled {
         settings.captcha_enabled = v;

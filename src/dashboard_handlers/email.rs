@@ -171,6 +171,13 @@ async fn send_registration_code(
 ) -> AppResult<Response> {
     let config = settings(&state).await?;
     config.require_email()?;
+    if config.oauth_only_registration {
+        return Err(AppError::new(
+            StatusCode::FORBIDDEN,
+            "oauth_only_registration",
+            "registration is limited to OAuth 2 providers",
+        ));
+    }
     if !config.email_verification_required {
         return Err(AppError::new(
             StatusCode::BAD_REQUEST,

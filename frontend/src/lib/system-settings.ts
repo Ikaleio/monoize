@@ -36,6 +36,7 @@ export interface SmtpSettings {
 
 export interface SystemSettings extends SmtpSettings {
   registration_mode: "open" | "invite" | "closed";
+  oauth_only_registration: boolean;
   email_verification_required: boolean;
   captcha_enabled: boolean;
   session_ttl_days: number;
@@ -90,6 +91,7 @@ export interface SystemSettings extends SmtpSettings {
 
 export interface PublicSystemSettings {
   registration_mode: SystemSettings["registration_mode"];
+  oauth_only_registration: boolean;
   email_enabled: boolean;
   email_verification_required: boolean;
   captcha_enabled: boolean;

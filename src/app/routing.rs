@@ -57,6 +57,41 @@ pub fn build_app(state: AppState) -> Router {
         csp,
         content_security_policy_middleware,
     ))
+    .layer(axum::middleware::from_fn(
+        session_token_from_query_middleware,
+    ))
+}
+
+/// Reverse proxies that strip client Cookie/Authorization headers can still
+/// forward the dashboard session token via a query parameter.
+async fn session_token_from_query_middleware(
+    mut request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    // A reverse proxy may inject its own Authorization header; an explicit
+    // dashboard session token in the query must take precedence over it.
+    if let Some(token) = request
+            .uri()
+            .query()
+            .and_then(|query| {
+                query
+                    .split('&')
+                    .find_map(|pair| pair.strip_prefix("_session_token="))
+            })
+            .filter(|token| {
+                !token.is_empty()
+                    && token.len() <= 128
+                    && token
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            })
+        && let Ok(value) = axum::http::HeaderValue::from_str(&format!("Bearer {token}"))
+    {
+        request
+            .headers_mut()
+            .insert(axum::http::header::AUTHORIZATION, value);
+    }
+    next.run(request).await
 }
 
 #[derive(Clone)]
@@ -146,6 +181,27 @@ fn build_dashboard_api_router(state: &AppState) -> Router<AppState> {
         .route(
             "/dashboard/auth/login/2fa",
             post(crate::dashboard_handlers::two_factor::login),
+        )
+        .route(
+            "/dashboard/auth/oauth/providers",
+            get(crate::dashboard_handlers::oauth::public_providers),
+        )
+        .route(
+            "/dashboard/auth/oauth/{provider}/public",
+            get(crate::dashboard_handlers::oauth::public_config),
+        )
+        .route(
+            "/dashboard/auth/oauth/{provider}/config",
+            get(crate::dashboard_handlers::oauth::admin_config)
+                .put(crate::dashboard_handlers::oauth::update_admin_config),
+        )
+        .route(
+            "/dashboard/auth/oauth/{provider}/start",
+            get(crate::dashboard_handlers::oauth::start),
+        )
+        .route(
+            "/dashboard/auth/oauth/{provider}/callback",
+            get(crate::dashboard_handlers::oauth::callback),
         )
         .route("/dashboard/auth/passkeys", get(passkeys::list))
         .route(

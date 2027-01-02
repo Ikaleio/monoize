@@ -18,6 +18,7 @@ import { DashboardScrollParentContext } from "@/lib/dashboard-scroll";
 import { useProviders, useSettings, patchSettingsOptimistic, useTransformRegistry } from "@/lib/swr";
 import type { Provider, SystemSettings } from "@/lib/api";
 import { GlobalPolicies } from "@/components/settings/global-policies";
+import { OAuthSection } from "@/components/settings/oauth-section";
 import { revealTransformRule } from "@/components/transforms/transform-layer";
 import { findFirstInvalidTransformRule, formatTransformRuleError } from "@/components/transforms/transform-schema";
 import {
@@ -415,7 +416,10 @@ export function SettingsPage() {
         );
       case "access":
         return features.accounts && (
-          <AccessSection settings={currentSettings} onChange={handleChange} server={server.local} />
+          <>
+            <AccessSection settings={currentSettings} onChange={handleChange} server={server.local} />
+            <OAuthSection />
+          </>
         );
       case "mail":
         return features.accounts && (

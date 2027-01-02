@@ -193,7 +193,8 @@ function useLoginState(initialInvite: string) {
   const captcha = useCaptcha(setError);
   const publicSettings = captcha.settings.data;
   const mode = publicSettings?.registration_mode ?? "closed";
-  const isLogin = !signUp || mode === "closed";
+  const isLogin =
+    !signUp || mode === "closed" || !!publicSettings?.oauth_only_registration;
   const needsEmail = !isLogin && !!publicSettings?.email_verification_required;
   const emailCode = useEmailCode(credentials.email, SIGNUP_CODE_KEY);
   const [resending, setResending] = useState(false);

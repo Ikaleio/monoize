@@ -2,7 +2,7 @@
 import React, { createContext, useContext, useEffect, useState } from "react";
 import { mutate as globalMutate } from "swr";
 import * as features from "@/features";
-import { api, subscribeDashboardUnauthorized } from "@/lib/api";
+import { api, saveProxySessionToken, subscribeDashboardUnauthorized } from "@/lib/api";
 import type { Registration } from "@/lib/api-mail";
 import type { User } from "@/lib/api";
 import { LOCAL_USER } from "@/lib/local-user";
@@ -28,6 +28,7 @@ interface AuthContextType {
   ) => Promise<void>;
   logout: () => Promise<void>;
   refreshUser: () => Promise<void>;
+  adoptExternalSession: (token: string) => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | null>(null);
@@ -61,6 +62,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const refreshUser = async () => {
     await mutate();
+  };
+
+  const adoptExternalSession = async (token: string) => {
+    saveProxySessionToken(token);
+    const next = await api.me();
+    await adoptSession(next);
   };
 
   const login = async (
@@ -120,6 +127,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         changePassword,
         logout,
         refreshUser,
+        adoptExternalSession,
       }}
     >
       {children}

@@ -1,8 +1,8 @@
-import { useId, useState } from "react";
-import { useLocation } from "react-router-dom";
+import { useEffect, useId, useState } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { motion, AnimatePresence } from "framer-motion";
-import { Eye, EyeOff, KeyRound } from "lucide-react";
+import { Eye, EyeOff, Github, KeyRound, Send } from "lucide-react";
 import { AuthCard, CaptchaField } from "@/components/auth-card";
 import { EmailCodeField } from "@/components/email-code-field";
 import { PasswordResetRequest } from "@/components/password-reset-request";
@@ -13,21 +13,68 @@ import { StatusAlert } from "@/components/ui/status";
 import { FieldDescription, FieldError } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { useAuth } from "@/hooks/use-auth";
 import { useLogin, type LoginState } from "@/hooks/use-login";
 import { isValidEmail } from "@/lib/email";
+import {
+  consumeOAuthCallback,
+  getOAuthPublicProviders,
+  startOAuthLogin,
+  type OAuthProviderId,
+  type OAuthProviderPublicConfig,
+} from "@/lib/oauth";
 import { supportsPasskeys } from "@/lib/passkeys";
 
 export function LoginPage() {
   const { search } = useLocation();
+  const navigate = useNavigate();
+  const { adoptExternalSession } = useAuth();
+  const [oauthError, setOauthError] = useState("");
   const invite = new URLSearchParams(search).get("invite")?.trim() ?? "";
-  return <LoginScreen key={invite} invite={invite} />;
+
+  useEffect(() => {
+    const callback = consumeOAuthCallback();
+    if (!callback) return;
+    if (callback.kind === "error") {
+      setOauthError(`oauth.errors.${callback.code}`);
+      return;
+    }
+    void adoptExternalSession(callback.token)
+      .then(() => navigate("/dashboard", { replace: true }))
+      .catch(() => setOauthError("oauth.session_failed"));
+  }, [adoptExternalSession, navigate]);
+
+  return (
+    <LoginScreen
+      key={invite}
+      invite={invite}
+      oauthError={oauthError}
+      onOauthError={setOauthError}
+    />
+  );
 }
 
-function LoginScreen({ invite }: { invite: string }) {
+function LoginScreen({
+  invite,
+  oauthError,
+  onOauthError,
+}: {
+  invite: string;
+  oauthError: string;
+  onOauthError: (error: string) => void;
+}) {
   const { t } = useTranslation();
   const state = useLogin(invite);
   const [forgot, setForgot] = useState(false);
+  const [providers, setProviders] = useState<OAuthProviderPublicConfig[]>([]);
+  const [oauthLoading, setOauthLoading] = useState<OAuthProviderId | null>(null);
   const { publicSettings, challenge, credentials, isLogin, captcha } = state;
+  useEffect(() => {
+    void getOAuthPublicProviders()
+      .then(setProviders)
+      .catch(() => setProviders([]));
+  }, []);
+  const enabledProviders = providers.filter((entry) => entry.enabled);
   function toggleForgot() {
     captcha.resetCaptcha();
     captcha.setCaptchaHint("");
@@ -49,7 +96,59 @@ function LoginScreen({ invite }: { invite: string }) {
                 description={t("auth.errors.registrationDisabled")}
               />
             )}
+          {oauthError && (
+            <StatusAlert
+              variant="destructive"
+              className="mb-4"
+              description={t(oauthError, {
+                defaultValue: t("oauth.sign_in_failed"),
+              })}
+            />
+          )}
           <LoginForm state={state} />
+          {enabledProviders.length > 0 && isLogin && !challenge && (
+            <div className="mt-4 space-y-3">
+              <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                <span className="h-px flex-1 bg-border" />
+                <span>{t("oauth.or")}</span>
+                <span className="h-px flex-1 bg-border" />
+              </div>
+              {enabledProviders.map((entry) => {
+                const providerName = t(`oauth.providers.${entry.provider}`);
+                const Icon =
+                  entry.provider === "github"
+                    ? Github
+                    : entry.provider === "telegram"
+                      ? Send
+                      : null;
+                return (
+                  <Button
+                    key={entry.provider}
+                    type="button"
+                    variant="outline"
+                    className="w-full gap-2"
+                    disabled={state.loading || oauthLoading !== null}
+                    onClick={() => {
+                      setOauthLoading(entry.provider);
+                      void startOAuthLogin(
+                        entry.provider,
+                        new URLSearchParams(window.location.search).get("sharecode") ??
+                          "",
+                      )
+                        .then((url) => window.location.assign(url))
+                        .catch(() => {
+                          setOauthLoading(null);
+                          onOauthError("oauth.start_failed");
+                        });
+                    }}
+                  >
+                    {Icon && <Icon className="h-4 w-4" />}
+                    {t("oauth.signIn", { provider: providerName })}
+                  </Button>
+                );
+              })}
+            </div>
+          )}
           {isLogin &&
             !challenge &&
             publicSettings &&

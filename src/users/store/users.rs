@@ -89,7 +89,7 @@ impl UserStore {
         Ok(user)
     }
 
-    pub(super) async fn insert_user_tx(
+    pub(crate) async fn insert_user_tx(
         &self,
         tx: &DatabaseTransaction,
         username: &str,

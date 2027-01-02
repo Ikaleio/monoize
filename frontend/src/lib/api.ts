@@ -16,6 +16,42 @@ import type { ResponsesOptions } from "./responses-policy";
 
 export const API_BASE = "/api/dashboard";
 
+// Some reverse proxies strip client Cookie/Authorization headers. Carry the
+// dashboard session token in the query string as a fallback channel.
+const PROXY_SESSION_KEY = "monoize:proxy_session_token";
+
+export function getProxySessionToken(): string {
+  try {
+    return window.localStorage.getItem(PROXY_SESSION_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+export function saveProxySessionToken(token: string) {
+  try {
+    window.localStorage.setItem(PROXY_SESSION_KEY, token);
+  } catch {
+    // Ignore storage errors in restricted contexts.
+  }
+}
+
+function clearProxySessionToken() {
+  try {
+    window.localStorage.removeItem(PROXY_SESSION_KEY);
+  } catch {
+    // Ignore storage errors in restricted contexts.
+  }
+}
+
+export function appendProxySessionToken(path: string): string {
+  const token = getProxySessionToken();
+  if (!token) return path;
+  const url = new URL(path, window.location.origin);
+  url.searchParams.set("_session_token", token);
+  return `${url.pathname}${url.search}`;
+}
+
 /** Error carrying the backend `error.code` and `error.param`, for code-keyed localized feedback. */
 export class DashboardApiError extends Error {
   readonly code: string;
@@ -796,7 +832,7 @@ class ApiClient {
       ...(options.headers as Record<string, string>),
     };
 
-    const response = await fetch(`${API_BASE}${path}`, {
+    const response = await fetch(appendProxySessionToken(`${API_BASE}${path}`), {
       ...options,
       headers,
       credentials: "include",
@@ -805,6 +841,7 @@ class ApiClient {
 
     const data = await response.json();
     if (response.status === 401 && data.error?.code === "unauthorized") {
+      clearProxySessionToken();
       notifyDashboardUnauthorized();
     }
     throw new DashboardApiError(
@@ -820,7 +857,17 @@ class ApiClient {
 
   async request<T>(path: string, options?: RequestInit): Promise<T> {
     const response = await this.send(path, options);
-    return response.json();
+    const data = await response.json();
+    if (
+      data &&
+      typeof data === "object" &&
+      "token" in data &&
+      typeof (data as { token?: unknown }).token === "string" &&
+      (data as { token: string }).token.startsWith("urp_session_")
+    ) {
+      saveProxySessionToken((data as { token: string }).token);
+    }
+    return data;
   }
 
   async pendingAnnouncement() {
@@ -832,7 +879,9 @@ class ApiClient {
   }
 
   announcementEvents() {
-    return new EventSource(`${API_BASE}/announcements/stream`);
+    return new EventSource(
+      appendProxySessionToken(`${API_BASE}/announcements/stream`),
+    );
   }
 
   async listAnnouncements(
@@ -976,6 +1025,7 @@ class ApiClient {
 
   async logout(): Promise<void> {
     await this.request("/auth/logout", { method: "POST" });
+    clearProxySessionToken();
   }
 
   async me(): Promise<User> {
@@ -1529,7 +1579,8 @@ class ApiClient {
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
     };
-    const response = await fetch(`${API_BASE}/probe-channel-websocket`, {
+    const response = await fetch(
+      appendProxySessionToken(`${API_BASE}/probe-channel-websocket`), {
       method: "POST",
       headers,
       credentials: "include",

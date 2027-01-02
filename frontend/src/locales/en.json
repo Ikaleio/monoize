@@ -450,7 +450,8 @@
 		"refund_failed": "The refund failed.",
 		"manual_refund_required": "This order must be refunded manually.",
 		"recharge_origin_unset": "Recharge is not configured yet. Contact your administrator.",
-		"payment_init_failed": "Could not start the payment. Try again."
+		"payment_init_failed": "Could not start the payment. Try again.",
+		"oauth_only_registration": "Registration is limited to OAuth 2 providers. Sign in with an enabled provider to create an account."
 	},
 	"guards": {
 		"forbiddenTitle": "Administrator access required",
@@ -1063,6 +1064,8 @@
 		"registration": "Registration",
 		"registrationMode": "Who can sign up",
 		"registrationModeHelp": "Open allows sign-up with or without an invite. Closed blocks all sign-ups, even with an invite.",
+		"oauthOnlyRegistration": "Only allow OAuth 2 registration",
+		"oauthOnlyRegistrationDescription": "Disables password and email sign-up; new accounts can only be created by signing in with an enabled OAuth 2 provider. Existing password sign-ins remain available.",
 		"registrationModes": {
 			"open": "Open",
 			"invite": "Invite only",
@@ -3257,6 +3260,55 @@
 		"capabilities": {
 			"title": "Upstream compatibility",
 			"description": "Override model capabilities for matching requests. Rules apply in order."
+		}
+	},
+	"oauth": {
+		"title": "OAuth 2 Sign-In",
+		"description": "Configure third-party authorization-code sign-in. Each provider is configured independently.",
+		"or": "or",
+		"providers": {
+			"linuxdo": "Linux DO",
+			"github": "GitHub",
+			"google": "Google",
+			"telegram": "Telegram"
+		},
+		"signIn": "Continue with {{provider}}",
+		"enable": "Enable {{provider}} sign-in",
+		"clientId": "Client ID",
+		"clientSecret": "Client Secret",
+		"minTrustLevel": "Minimum trust level (0-4)",
+		"callbackUrl": "Authorization callback URL",
+		"redirectUri": "Explicit redirect URI (optional)",
+		"redirectUriPlaceholder": "Leave empty to derive from the request host",
+		"setupHint": "Register this callback URL in your OAuth application.",
+		"hints": {
+			"linuxdo": "Create an OAuth application at connect.linux.do and register this callback URL.",
+			"github": "Create an OAuth App at github.com/settings/developers with this callback URL.",
+			"google": "Create an OAuth 2.0 client in Google Cloud Console with this authorized redirect URI.",
+			"telegram": "Register this callback URL in your Telegram OAuth application (PKCE S256)."
+		},
+		"copy": "Copy",
+		"configured": "configured",
+		"saved": "OAuth settings saved",
+		"save_failed": "Failed to save OAuth settings",
+		"load_failed": "Failed to load OAuth settings",
+		"sign_in_failed": "OAuth sign-in failed",
+		"start_failed": "Failed to start OAuth authorization",
+		"session_failed": "Failed to adopt OAuth session",
+		"errors": {
+			"authorization_denied": "Authorization was denied",
+			"not_configured": "This provider is not configured",
+			"missing_code": "Missing authorization code",
+			"token_exchange_failed": "Failed to exchange the authorization code",
+			"token_empty": "The provider did not return an access token",
+			"userinfo_failed": "Failed to fetch the user profile",
+			"invalid_user": "Invalid external user identity",
+			"trust_level_too_low": "Your Linux DO trust level is below the required minimum",
+			"registration_disabled": "Registration is disabled on this site",
+			"invite_required": "An invite code is required to create an account",
+			"username_conflict": "Could not allocate a unique username",
+			"account_disabled": "Your account is disabled",
+			"unknown": "Unknown OAuth error"
 		}
 	}
 }

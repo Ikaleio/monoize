@@ -13,6 +13,7 @@ pub(crate) mod email;
 pub(crate) mod extract;
 mod groups;
 pub(crate) mod home;
+pub(crate) mod oauth;
 mod model_prices;
 mod model_registry;
 pub(crate) mod passkeys;

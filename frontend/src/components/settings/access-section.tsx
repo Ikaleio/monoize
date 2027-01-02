@@ -42,6 +42,13 @@ export function AccessSection({ settings, onChange, server }: AccessSectionProps
             className="max-sm:w-full max-sm:[&>button]:flex-1 max-sm:[&>button]:px-2"
           />
         </SettingBlock>
+        <SwitchRow
+          id="oauth_only_registration"
+          checked={settings.oauth_only_registration}
+          onCheckedChange={(oauth_only_registration) =>
+            onChange({ oauth_only_registration })
+          }
+        />
       </SettingsGroup>
 
       <SettingsGroup id="access.session">

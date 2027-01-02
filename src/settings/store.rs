@@ -35,6 +35,13 @@ impl SettingsStore {
         Ok(row.map(|r| r.value))
     }
 
+    pub async fn get_oauth_only_registration(&self) -> Result<bool, String> {
+        Ok(self
+            .get("oauth_only_registration")
+            .await?
+            .is_some_and(|value| value == "true" || value == "1"))
+    }
+
     pub async fn get_session_ttl_days(&self) -> Result<i64, String> {
         Ok(self
             .get("session_ttl_days")
@@ -60,6 +67,7 @@ impl SettingsStore {
             "recharge_public_origin",
             "email_verification_required",
             "registration_mode",
+            "oauth_only_registration",
             "captcha_enabled",
             "site_name",
             "site_description",
@@ -78,6 +86,7 @@ impl SettingsStore {
             email_enabled: false,
             email_verification_required: false,
             registration_mode: defaults.registration_mode,
+            oauth_only_registration: defaults.oauth_only_registration,
             captcha_enabled: defaults.captcha_enabled,
             site_name: defaults.site_name,
             site_description: defaults.site_description,
@@ -88,6 +97,9 @@ impl SettingsStore {
             match row.key.as_str() {
                 "registration_mode" => {
                     public.registration_mode = RegistrationMode::decode(&row.value)?;
+                }
+                "oauth_only_registration" => {
+                    public.oauth_only_registration = row.value == "true" || row.value == "1";
                 }
                 "captcha_enabled" => {
                     public.captcha_enabled = decode_captcha_enabled(&row.value)?;
@@ -157,6 +169,7 @@ impl SettingsStore {
                         "recharge_public_origin",
                         "email_verification_required",
                         "registration_mode",
+                        "oauth_only_registration",
                     ])),
             )
             .all(self.db.read())
@@ -177,6 +190,9 @@ impl SettingsStore {
             match row.key.as_str() {
                 "registration_mode" => {
                     settings.registration_mode = RegistrationMode::decode(&row.value)?;
+                }
+                "oauth_only_registration" => {
+                    settings.oauth_only_registration = row.value == "true" || row.value == "1";
                 }
                 "captcha_enabled" => {
                     settings.captcha_enabled = decode_captcha_enabled(&row.value)?;
@@ -485,6 +501,10 @@ fn settings_values(settings: &SystemSettings) -> Result<Vec<(&'static str, Strin
         (
             "registration_mode",
             settings.registration_mode.as_str().into(),
+        ),
+        (
+            "oauth_only_registration",
+            settings.oauth_only_registration.to_string(),
         ),
         ("captcha_enabled", settings.captcha_enabled.to_string()),
         ("session_ttl_days", settings.session_ttl_days.to_string()),

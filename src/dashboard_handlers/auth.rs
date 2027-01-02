@@ -285,6 +285,19 @@ pub async fn register(
     State(state): State<AppState>,
     Json(body): Json<RegisterRequest>,
 ) -> AppResult<impl IntoResponse> {
+    if state
+        .full_db()
+        .settings_store
+        .get_oauth_only_registration()
+        .await
+        .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?
+    {
+        return Err(AppError::new(
+            StatusCode::FORBIDDEN,
+            "oauth_only_registration",
+            "registration is limited to OAuth 2 providers",
+        ));
+    }
     if !is_valid_username(&body.username) {
         return Err(AppError::new(
             StatusCode::BAD_REQUEST,
@@ -627,7 +640,7 @@ pub(super) async fn verify_captcha(state: &AppState, token: &str) -> AppResult<(
         })
 }
 
-fn build_session_cookie(token: &str, ttl_days: i64) -> String {
+pub(super) fn build_session_cookie(token: &str, ttl_days: i64) -> String {
     let max_age = ttl_days.max(0) * 86400;
     format!("monoize_session={token}; HttpOnly; SameSite=Strict; Secure; Path=/; Max-Age={max_age}")
 }

@@ -366,6 +366,14 @@ const SITE_ENTRIES = [
     fields: ["registration_mode"],
   },
   {
+    id: "oauth_only_registration",
+    group: "access.registration",
+    labelKey: "settings.oauthOnlyRegistration",
+    descriptionKey: "settings.oauthOnlyRegistrationDescription",
+    keywordsKey: "settings.keywordsRegistration",
+    fields: ["oauth_only_registration"],
+  },
+  {
     id: "captcha_enabled",
     group: "access.session",
     labelKey: "settings.captchaEnabled",

@@ -53,6 +53,7 @@ pub struct PublicSettings {
     pub email_enabled: bool,
     pub email_verification_required: bool,
     pub registration_mode: RegistrationMode,
+    pub oauth_only_registration: bool,
     pub captcha_enabled: bool,
     pub site_name: String,
     pub site_description: String,
@@ -66,6 +67,7 @@ pub struct SystemSettings {
     pub smtp: smtp::SmtpSettings,
     pub email_verification_required: bool,
     pub registration_mode: RegistrationMode,
+    pub oauth_only_registration: bool,
     pub captcha_enabled: bool,
     pub session_ttl_days: i64,
     pub api_key_max_per_user: i64,
@@ -421,6 +423,7 @@ impl Default for SystemSettings {
     fn default() -> Self {
         Self {
             registration_mode: RegistrationMode::Open,
+            oauth_only_registration: false,
             captcha_enabled: true,
             session_ttl_days: 7,
             api_key_max_per_user: 1000,

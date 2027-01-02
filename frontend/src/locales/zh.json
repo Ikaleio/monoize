@@ -450,7 +450,8 @@
 		"refund_failed": "退款失败。",
 		"manual_refund_required": "该订单需要手动退款。",
 		"recharge_origin_unset": "充值尚未配置，请联系管理员。",
-		"payment_init_failed": "无法发起支付，请重试。"
+		"payment_init_failed": "无法发起支付，请重试。",
+		"oauth_only_registration": "本站仅开放 OAuth 2 注册，请通过已启用的第三方授权登录创建账号。"
 	},
 	"guards": {
 		"forbiddenTitle": "需要管理员权限",
@@ -1058,6 +1059,8 @@
 		"registration": "注册设置",
 		"registrationMode": "注册方式",
 		"registrationModeHelp": "开放时可选填邀请码；关闭后即使有邀请码也无法注册。",
+		"oauthOnlyRegistration": "仅允许 OAuth 2 注册",
+		"oauthOnlyRegistrationDescription": "关闭密码与邮箱注册通道，新账号只能通过已启用的 OAuth 2 授权登录创建；已有账号的密码登录不受影响。",
 		"registrationModes": {
 			"open": "开放",
 			"invite": "仅限邀请",
@@ -3207,6 +3210,55 @@
 		"capabilities": {
 			"title": "上游兼容性",
 			"description": "为匹配的请求覆盖模型能力设置。规则按顺序生效。"
+		}
+	},
+	"oauth": {
+		"title": "OAuth 2 授权登录",
+		"description": "配置第三方授权码登录，各服务商独立配置。",
+		"or": "or",
+		"providers": {
+			"linuxdo": "Linux DO",
+			"github": "GitHub",
+			"google": "Google",
+			"telegram": "Telegram"
+		},
+		"signIn": "使用 {{provider}} 登录",
+		"enable": "启用 {{provider}} 登录",
+		"clientId": "Client ID",
+		"clientSecret": "Client Secret",
+		"minTrustLevel": "Minimum trust level (0-4)",
+		"callbackUrl": "Authorization callback URL",
+		"redirectUri": "Explicit redirect URI (optional)",
+		"redirectUriPlaceholder": "Leave empty to derive from the request host",
+		"setupHint": "请在第三方 OAuth 应用中填写上述回调地址。",
+		"hints": {
+			"linuxdo": "请先在 connect.linux.do 创建 OAuth 应用并填写上述回调地址。",
+			"github": "请在 github.com/settings/developers 创建 OAuth App 并填写上述回调地址。",
+			"google": "请在 Google Cloud Console 创建 OAuth 2.0 客户端并添加上述授权重定向 URI。",
+			"telegram": "请在 Telegram OAuth 应用配置中填写上述回调地址（PKCE S256）。"
+		},
+		"copy": "Copy",
+		"configured": "configured",
+		"saved": "OAuth 设置已保存",
+		"save_failed": "保存 OAuth 设置失败",
+		"load_failed": "加载 OAuth 设置失败",
+		"sign_in_failed": "OAuth 登录失败",
+		"start_failed": "无法发起 OAuth 授权",
+		"session_failed": "无法建立 OAuth 登录会话",
+		"errors": {
+			"authorization_denied": "已取消授权",
+			"not_configured": "该服务商尚未配置",
+			"missing_code": "缺少授权码",
+			"token_exchange_failed": "授权码换取访问令牌失败",
+			"token_empty": "服务商未返回访问令牌",
+			"userinfo_failed": "获取用户信息失败",
+			"invalid_user": "第三方用户身份无效",
+			"trust_level_too_low": "你的 Linux.do 信任等级低于本站要求",
+			"registration_disabled": "本站已关闭注册",
+			"invite_required": "创建账号需要邀请码",
+			"username_conflict": "无法分配唯一用户名",
+			"account_disabled": "账号已被禁用",
+			"unknown": "未知 OAuth 错误"
 		}
 	}
 }

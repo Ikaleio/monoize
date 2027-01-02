@@ -36,7 +36,10 @@ pub(crate) fn access_token(headers: &HeaderMap) -> Option<&str> {
 }
 
 pub(super) fn extract_session_token(headers: &HeaderMap) -> Option<String> {
+    // Ignore foreign bearer tokens injected by a reverse proxy so the
+    // dashboard session cookie still authenticates the request.
     bearer_token(headers)
+        .filter(|token| token.starts_with("mat_") || token.starts_with("urp_session_"))
         .map(str::to_owned)
         .or_else(|| extract_session_from_cookie(headers))
 }
