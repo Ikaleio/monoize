@@ -453,7 +453,7 @@ pub async fn get_me(
     if response.role.can_manage_system() {
         response.available_update = state.available_update.borrow().clone();
     }
-    Ok(Json(response))
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(response)))
 }
 
 fn is_valid_email(email: &str) -> bool {

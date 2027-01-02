@@ -54,6 +54,7 @@ pub struct PublicSettings {
     pub email_verification_required: bool,
     pub registration_mode: RegistrationMode,
     pub captcha_enabled: bool,
+    pub cookie_secure: bool,
     pub site_name: String,
     pub site_description: String,
     pub api_base_url: String,

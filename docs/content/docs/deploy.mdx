@@ -3,9 +3,26 @@ title: Deploy to a server
 description: Run Monoize on a server for the long term, with a domain, HTTPS, and monitoring.
 ---
 
-You need a server with at least 1 GB of memory and a domain that already points to it.
+For the HTTPS setup below, you need a server with at least 1 GB of memory and a domain that already points to it.
 
-The dashboard accepts sign-ins over HTTP by default. HTTP sends passwords and session cookies in plain text, so use it only for temporary access on a trusted network. In production, use HTTPS and enable **Send session cookies over HTTPS only** under **System Settings → Site**.
+## Sign in on a local network
+
+If you started Monoize as shown in [Your first request](./first-request.mdx), open `http://localhost:8080` on the same machine. On a trusted LAN, use the server's private IPv4 address, for example `http://192.168.1.10:8080`. By default you can sign in with a password over HTTP using an IP address or a hostname. [Passkeys](./security.mdx) require an HTTPS domain or `localhost`.
+
+The reverse proxy setups below keep port 8080 off the LAN. Compose publishes only Caddy's ports, and the systemd and Nginx examples bind 8080 to `127.0.0.1`. Use the proxy's HTTPS address, even on a LAN.
+
+<Callout type="warn">
+A private address alone can't tell you who can reach the server. HTTP sends passwords, session cookies and API keys in plain text. Other services on the same IP can receive the cookie on different ports. Use HTTPS on shared networks and the internet.
+</Callout>
+
+The dashboard session cookie always has `HttpOnly` and `SameSite=Strict`. In production, use HTTPS and enable **Send session cookies over HTTPS only** in **System Settings → Site**. This switch (`cookie_secure`, off by default) controls the `Secure` attribute, independent of IP addresses or proxy headers. Sign in again after enabling it to receive a new cookie. Monoize checks that the browser can use the session before opening the dashboard.
+
+| What you see | What to do |
+| --- | --- |
+| An HTTP warning above the form | Continue only if you trust the network and the server. |
+| An HTTPS notice in place of the form | Use the site's HTTPS address. |
+| No valid session, or a return to the sign-in page on older versions | Allow cookies for this site and check that your proxy forwards them. |
+| A network error prevented session confirmation | Reconnect and reload the page. If Monoize confirmed your registration or password change, you don't need to repeat it. |
 
 ## Install the standalone server
 
@@ -164,6 +181,10 @@ server {
 
 The `map` block goes outside `server`. Together with the `Upgrade` and `Connection` lines, it makes WebSocket work.
 
+On the standard HTTPS port (443), `$host` gives Monoize the hostname it needs to verify passkeys. With HTTP/3, `$http_host` can be empty when the browser sends only `:authority`.
+
+If the browser uses another port, include it in `Host`. For `https://ai.example.com:8443`, use `proxy_set_header Host $host:8443;`. If Nginx receives the original host and port, [Nginx 1.29.3 and later](https://nginx.org/en/docs/http/ngx_http_core_module.html#var_request_port) can forward them with `proxy_set_header Host $host$is_request_port$request_port;`.
+
 Several of these lines override Nginx defaults. Here's what happens if you leave one out:
 
 | Missing setting | What you see |
@@ -172,9 +193,9 @@ Several of these lines override Nginx defaults. Here's what happens if you leave
 | `proxy_buffering off` | Streamed replies arrive in one big chunk |
 | `proxy_read_timeout` | Connections close after 60 seconds without data: slow non-streaming requests return 504, and idle WebSockets drop |
 | `Upgrade` and `Connection` | WebSocket can't connect |
-| `Host` | Passkeys fail with **The site address does not match the passkey origin** |
+| Public hostname or nonstandard port in `Host` | Passkeys fail with **The site address does not match the passkey origin. Check the domain and proxy settings.** |
 
-Caddy's defaults already suit all of these, which is why the `Caddyfile` above is so short.
+In the Compose example, Caddy already passes the original `Host` and sets `X-Forwarded-For`.
 
 ## Let Monoize see real client IPs
 

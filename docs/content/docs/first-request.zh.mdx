@@ -3,7 +3,7 @@ title: 跑通第一个请求
 description: 在自己电脑上启动 Monoize，接一家上游，拿到第一条回复。
 ---
 
-开始之前，手边要有一把能用的上游 API Key，OpenAI、Anthropic、Gemini、DeepSeek 或者中转站的都行。整个过程都在本机完成。
+开始之前，手边要有一把能用的上游 API Key，OpenAI、Anthropic、Gemini、DeepSeek 或者中转站的都行。
 
 ## 启动
 
@@ -24,6 +24,8 @@ docker run -d --name monoize -p 8080:8080 -v monoize-data:/app/data ghcr.io/ikal
 Intel 芯片的 Mac 没有现成的程序包，用 Docker 那条。
 
 启动后打开 [http://localhost:8080](http://localhost:8080)，能看到登录页就好了。
+
+如果能在可信局域网里直连另一台机器的 8080 端口，把这里和下方 curl 命令里的 `localhost` 换成那台机器的私有 IPv4 地址，例如 `192.168.1.10`。登录页会提醒你，HTTP 会明文传输密码和会话 Cookie。API 密钥也一样。通过反向代理、共享网络或公网访问时，请先[配置 HTTPS](./deploy.mdx)，两处都用 HTTPS 地址。
 
 用 Bun 或 npm 启动时，数据存在当前目录的 `data` 文件夹里。下次记得回到同一个目录再启动，换个目录会得到一个全新的空站。
 

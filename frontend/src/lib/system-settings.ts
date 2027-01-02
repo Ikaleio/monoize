@@ -94,6 +94,7 @@ export interface PublicSystemSettings {
   email_enabled: boolean;
   email_verification_required: boolean;
   captcha_enabled: boolean;
+  cookie_secure: boolean;
   site_name: string;
   site_description: string;
   api_base_url: string;

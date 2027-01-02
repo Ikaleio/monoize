@@ -6,9 +6,10 @@ import { Eye, EyeOff, KeyRound } from "lucide-react";
 import { AuthCard, CaptchaField } from "@/components/auth-card";
 import { EmailCodeField } from "@/components/email-code-field";
 import { PasswordResetRequest } from "@/components/password-reset-request";
+import { SessionNotice } from "@/components/session-notice";
 import { Button } from "@/components/ui/button";
-import { Alert, AlertDescription } from "@/components/ui/alert";
 import { AnimatedButton } from "@/components/ui/motion";
+import { Skeleton } from "@/components/ui/skeleton";
 import { StatusAlert } from "@/components/ui/status";
 import { FieldDescription, FieldError } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -28,6 +29,25 @@ function LoginScreen({ invite }: { invite: string }) {
   const state = useLogin(invite);
   const [forgot, setForgot] = useState(false);
   const { publicSettings, challenge, credentials, isLogin, captcha } = state;
+  const plainHttp =
+    window.location.protocol === "http:" && !window.isSecureContext;
+  if (
+    plainHttp &&
+    (captcha.settings.isLoading || publicSettings?.cookie_secure)
+  ) {
+    return (
+      <AuthCard>
+        {publicSettings?.cookie_secure ? (
+          <StatusAlert
+            variant="warning"
+            description={t("auth.httpsRequired")}
+          />
+        ) : (
+          <Skeleton className="h-24 w-full" />
+        )}
+      </AuthCard>
+    );
+  }
   function toggleForgot() {
     captcha.resetCaptcha();
     captcha.setCaptchaHint("");
@@ -36,6 +56,14 @@ function LoginScreen({ invite }: { invite: string }) {
   }
   return (
     <AuthCard description={challenge ? credentials.username : undefined}>
+      {plainHttp && (
+        <StatusAlert
+          variant="warning"
+          role="status"
+          className="mb-4"
+          description={t("auth.httpWarning")}
+        />
+      )}
       {forgot ? (
         <PasswordResetRequest onBack={toggleForgot} />
       ) : (
@@ -49,6 +77,13 @@ function LoginScreen({ invite }: { invite: string }) {
                 description={t("auth.errors.registrationDisabled")}
               />
             )}
+          {isLogin && state.passwordSessionError && (
+            <SessionNotice
+              className="mb-4"
+              outcome="auth.passwordChanged"
+              failure={state.passwordSessionError}
+            />
+          )}
           <LoginForm state={state} />
           {isLogin &&
             !challenge &&
@@ -135,11 +170,16 @@ function LoginForm({ state }: { state: LoginState }) {
               exit={{ opacity: 0, y: -10, height: 0 }}
               transition={{ duration: 0.2 }}
             >
-              <Alert variant="destructive">
-                <AlertDescription>
-                  {t(error, { defaultValue: t("auth.errors.failed") })}
-                </AlertDescription>
-              </Alert>
+              {typeof error === "string" ? (
+                <StatusAlert
+                  variant="destructive"
+                  description={t(error, {
+                    defaultValue: t("auth.errors.failed"),
+                  })}
+                />
+              ) : (
+                <SessionNotice {...error} />
+              )}
             </motion.div>
           )}
         </AnimatePresence>

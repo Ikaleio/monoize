@@ -72,6 +72,7 @@ impl SettingsStore {
             "email_verification_required",
             "registration_mode",
             "captcha_enabled",
+            "cookie_secure",
             "site_name",
             "site_description",
             "api_base_url",
@@ -90,6 +91,7 @@ impl SettingsStore {
             email_verification_required: false,
             registration_mode: defaults.registration_mode,
             captcha_enabled: defaults.captcha_enabled,
+            cookie_secure: defaults.cookie_secure,
             site_name: defaults.site_name,
             site_description: defaults.site_description,
             api_base_url: defaults.api_base_url,
@@ -103,6 +105,7 @@ impl SettingsStore {
                 "captcha_enabled" => {
                     public.captcha_enabled = decode_captcha_enabled(&row.value)?;
                 }
+                "cookie_secure" => public.cookie_secure = row.value == "true",
                 "smtp_host" => has_host = !row.value.trim().is_empty(),
                 "smtp_from" => has_from = !row.value.trim().is_empty(),
                 "site_public_origin" => has_origin = !row.value.trim().is_empty(),

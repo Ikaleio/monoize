@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { DashboardApiError } from "@/lib/api";
 import { sendSignupCode } from "@/lib/api-mail";
 import { isValidEmail } from "@/lib/email";
+import { SessionConfirmationError } from "@/lib/login-session";
 import { useAuth } from "./use-auth";
 import { useCaptcha } from "./use-captcha";
 import { useEmailCode } from "./use-email-code";
@@ -186,7 +187,9 @@ function useLoginState(initialInvite: string) {
   const credentials = useCredentials(initialInvite, restored);
   const [signUp, setSignUp] = useState(Boolean(initialInvite || restored));
   const [showPassword, setShowPassword] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<
+    string | { outcome: string; failure: SessionConfirmationError }
+  >("");
   const [loading, setLoading] = useState(false);
   const [usingPasskey, setUsingPasskey] = useState(false);
   const [sendingCode, setSendingCode] = useState(false);
@@ -261,6 +264,27 @@ function handleLoginError(
     setChallenge,
     setError,
   } = state;
+  if (err instanceof SessionConfirmationError) {
+    // Registration, invite redemption, and any one-time challenges have already committed.
+    if (!isLogin) state.switchMode();
+    else {
+      captcha.resetCaptcha();
+      captcha.setCaptchaHint("");
+    }
+    state.credentials.setPassword("");
+    state.setShowPassword(false);
+    setCode("");
+    setChallenge("");
+    setError({
+      outcome: !isLogin
+        ? "auth.accountCreated"
+        : challenge
+          ? "auth.twoFactorAccepted"
+          : "auth.signInAccepted",
+      failure: err,
+    });
+    return;
+  }
   const code = err instanceof DashboardApiError ? err.code : "";
   const key = Object.hasOwn(authErrorKeys, code)
     ? authErrorKeys[code]
@@ -319,7 +343,15 @@ export function useLogin(initialInvite: string) {
     emailCode,
   } = state;
   const { username, password, invite, email } = credentials;
-  const { login, verifyLogin, loginWithPasskey, register, user } = useAuth();
+  const {
+    login,
+    verifyLogin,
+    loginWithPasskey,
+    register,
+    user,
+    passwordSessionError,
+    clearPasswordSessionError,
+  } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const returnPath = returnPathFromState(location.state);
@@ -354,6 +386,7 @@ export function useLogin(initialInvite: string) {
       if (useChallenge && !captcha.ready()) return;
     }
     const inviteCode = invite.trim() || undefined;
+    clearPasswordSessionError();
     state.setLoading(true);
     state.setUsingPasskey(passkey);
     state.setSendingCode(send);
@@ -406,7 +439,7 @@ export function useLogin(initialInvite: string) {
       state.setSendingCode(false);
     }
   }
-  return { ...state, submit };
+  return { ...state, submit, passwordSessionError };
 }
 
 export type LoginState = ReturnType<typeof useLogin>;

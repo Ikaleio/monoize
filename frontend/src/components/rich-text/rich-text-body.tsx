@@ -1,20 +1,55 @@
-import { useMemo } from "react";
+import {
+  isValidElement,
+  useContext,
+  useMemo,
+  type ComponentProps,
+} from "react";
 import useSWRImmutable from "swr/immutable";
 import {
+  CodeBlock,
+  defaultComponents,
   defaultRehypePlugins,
   defaultRemarkPlugins,
   Streamdown,
+  StreamdownContext,
+  useIsCodeFenceIncomplete,
   type Components,
 } from "streamdown/core";
 import { cjk } from "@streamdown/cjk";
+import { CopyButton } from "@/components/ui/copy-button";
 import { htmlAsText } from "./html-as-text";
 import { markFormulas } from "./markdown";
 import type { RichTextProps } from ".";
 import { RemoteImage, SafeImage, SafeLink } from "./safe-media";
 import "./rich-text.css";
 
-const COMPONENTS: Components = { a: SafeLink, img: SafeImage };
-const TRUSTED: Components = { a: SafeLink, img: RemoteImage };
+// Streamdown's own copy action only supports the secure-context Clipboard API.
+function CodeFence(props: ComponentProps<typeof defaultComponents.pre>) {
+  const incomplete = useIsCodeFenceIncomplete();
+  const { isAnimating } = useContext(StreamdownContext);
+  const child = props.children;
+  if (
+    !isValidElement<ComponentProps<"code">>(child) ||
+    typeof child.props.children !== "string"
+  ) {
+    return <defaultComponents.pre {...props} />;
+  }
+  const code = child.props.children;
+  const language = child.props.className?.match(/\blanguage-(\S+)/)?.[1] ?? "";
+  return (
+    <CodeBlock
+      code={code}
+      language={language}
+      lineNumbers={false}
+      isIncomplete={incomplete}
+    >
+      <CopyButton value={code} disabled={isAnimating} />
+    </CodeBlock>
+  );
+}
+
+const COMPONENTS: Components = { a: SafeLink, img: SafeImage, pre: CodeFence };
+const TRUSTED: Components = { ...COMPONENTS, img: RemoteImage };
 const REMARK = [...Object.values(defaultRemarkPlugins), htmlAsText];
 const REHYPE = [defaultRehypePlugins.sanitize];
 
@@ -51,7 +86,7 @@ export default function RichTextBody({
       remarkPlugins={REMARK}
       rehypePlugins={REHYPE}
       plugins={plugins}
-      controls={{ code: { download: false }, table: false }}
+      controls={{ code: false, table: false }}
       lineNumbers={false}
     >
       {markdown}
