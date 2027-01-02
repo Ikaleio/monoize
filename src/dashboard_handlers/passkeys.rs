@@ -2,7 +2,6 @@ use super::auth::{self, lock_account};
 use super::extract::Json;
 use super::session_helpers::{extract_session_token, get_current_user};
 use crate::app::AppState;
-use crate::users::UserStore;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
@@ -190,10 +189,7 @@ pub(crate) async fn start_registration(
     let site = Site::from_request(&headers, &uri)?;
     let user = get_current_user(&headers, &state).await?;
     let name = name(&body.name)?;
-    if !UserStore::verify_password_async(&body.password, &user.password_hash)
-        .await
-        .map_err(internal)?
-    {
+    if !super::oauth::password_or_verified(&state, &headers, &user, &body.password).await? {
         return Err(AppError::new(
             StatusCode::BAD_REQUEST,
             "invalid_current_password",
@@ -449,7 +445,8 @@ pub(crate) async fn delete(
 ) -> AppResult<Response> {
     let user = get_current_user(&headers, &state).await?;
     let db = state.full_db();
-    let (tx, _) = lock_account(&db.user_store, &user.id).await?;
+    let methods = db.settings_store.oauth_settings().await.map_err(internal)?;
+    let (tx, current) = lock_account(&db.user_store, &user.id).await?;
     let result = tx
         .execute_raw(db.user_store.db.stmt(
             "DELETE FROM user_passkeys WHERE id = $1 AND user_id = $2",
@@ -457,6 +454,7 @@ pub(crate) async fn delete(
         ))
         .await
         .map_err(internal)?;
+    super::oauth::ensure_login_method(&db.user_store, &*tx, &current, &methods).await?;
     tx.commit().await.map_err(internal)?;
     modified(result.rows_affected())
 }

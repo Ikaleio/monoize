@@ -302,6 +302,7 @@ mod balances;
 pub(crate) mod charges;
 pub(crate) mod codes;
 pub(crate) mod email;
+pub(crate) mod identities;
 mod lifecycle;
 mod listing;
 mod migration;

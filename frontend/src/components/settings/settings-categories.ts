@@ -183,6 +183,11 @@ export const SETTINGS_GROUPS = {
     category: "access",
     titleKey: "settings.registration",
   },
+  "access.oauth": {
+    category: "access",
+    titleKey: "oauth.title",
+    descriptionKey: "oauth.description",
+  },
   "access.session": {
     category: "access",
     titleKey: "settings.sessionSecurity",
@@ -323,6 +328,13 @@ const SITE_ENTRIES = [
     descriptionKey: "settings.registrationModeHelp",
     keywordsKey: "settings.keywordsRegistration",
     fields: ["registration_mode"],
+  },
+  {
+    id: "oauth",
+    group: "access.oauth",
+    labelKey: "oauth.title",
+    keywordsKey: "oauth.keywords",
+    fields: ["oauth"],
   },
   {
     id: "captcha_enabled",

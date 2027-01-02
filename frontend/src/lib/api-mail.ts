@@ -2,6 +2,7 @@ import { getCurrentLanguage } from "@/i18n";
 import { api, type SystemSettings, type User } from "@/lib/api";
 
 export interface Registration {
+  oauth?: boolean;
   username: string;
   password: string;
   invite_code?: string;

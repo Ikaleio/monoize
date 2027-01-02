@@ -1,5 +1,5 @@
 import { useId, useState } from "react";
-import { useLocation } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { motion, AnimatePresence } from "framer-motion";
 import { Eye, EyeOff, KeyRound } from "lucide-react";
@@ -14,19 +14,65 @@ import { StatusAlert } from "@/components/ui/status";
 import { FieldDescription, FieldError } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { useLogin, type LoginState } from "@/hooks/use-login";
+import {
+  FinishOAuth,
+  LoginProviders,
+  OAuthJoin,
+} from "@/components/oauth-login";
+import { oauthError } from "@/lib/oauth";
+import {
+  useLogin,
+  type LoginState,
+  type LoginOptions,
+} from "@/hooks/use-login";
 import { isValidEmail } from "@/lib/email";
 import { supportsPasskeys } from "@/lib/passkeys";
 
 export function LoginPage() {
   const { search } = useLocation();
-  const invite = new URLSearchParams(search).get("invite")?.trim() ?? "";
-  return <LoginScreen key={invite} invite={invite} />;
+  const params = new URLSearchParams(search);
+  const invite = params.get("invite")?.trim() ?? "";
+  const error = params.get("oauth_error");
+  if (params.get("oauth") === "signin")
+    return (
+      <FinishOAuth
+        render={(challenge) => (
+          <LoginScreen invite="" options={{ challenge }} />
+        )}
+      />
+    );
+  if (params.get("oauth") === "join")
+    return (
+      <OAuthJoin
+        render={(joining, profile) => (
+          <LoginScreen
+            invite={joining === "create" ? profile.invite : ""}
+            options={{
+              joining,
+              suggested: joining === "create" ? profile.suggested : "",
+            }}
+          />
+        )}
+      />
+    );
+  return (
+    <LoginScreen
+      key={search}
+      invite={invite}
+      options={{ initialError: error ? oauthError(error) : "" }}
+    />
+  );
 }
 
-function LoginScreen({ invite }: { invite: string }) {
+function LoginScreen({
+  invite,
+  options,
+}: {
+  invite: string;
+  options: LoginOptions;
+}) {
   const { t } = useTranslation();
-  const state = useLogin(invite);
+  const state = useLogin(invite, options);
   const [forgot, setForgot] = useState(false);
   const { publicSettings, challenge, credentials, isLogin, captcha } = state;
   const plainHttp =
@@ -84,28 +130,91 @@ function LoginScreen({ invite }: { invite: string }) {
               failure={state.passwordSessionError}
             />
           )}
+          {options.joining && !challenge && (
+            <p className="mb-4 text-center text-sm text-muted-foreground">
+              {t(
+                options.joining === "existing"
+                  ? "oauth.loginFirst"
+                  : "oauth.chooseName",
+              )}
+            </p>
+          )}
           <LoginForm state={state} />
-          {isLogin &&
-            !challenge &&
+          {!challenge &&
+            !options.joining &&
             publicSettings &&
-            (publicSettings.email_enabled ? (
-              <Button
-                type="button"
-                variant="link"
-                className="mt-1 w-full text-primary"
+            (isLogin || !state.emailCode.sent) && (
+              <LoginProviders
+                providers={publicSettings.login_providers.filter(
+                  (p) => isLogin || p.signup,
+                )}
+                captcha={captcha}
+                invite={credentials.invite.trim()}
                 disabled={state.loading}
-                onClick={toggleForgot}
-              >
-                {t("mail.forgot")}
-              </Button>
-            ) : (
-              <FieldDescription className="mt-3 text-center">
-                {t("mail.contactAdmin")}
-              </FieldDescription>
-            ))}
+              />
+            )}
+          {!challenge && <LoginFooter state={state} onForgot={toggleForgot} />}
         </>
       )}
     </AuthCard>
+  );
+}
+
+function LoginFooter({
+  state,
+  onForgot,
+}: {
+  state: LoginState;
+  onForgot: () => void;
+}) {
+  const { t } = useTranslation();
+  const {
+    joining,
+    publicSettings,
+    isLogin,
+    loading,
+    passwordSignup,
+    switchMode,
+  } = state;
+  if (!publicSettings) return null;
+  return (
+    <div className="mt-4 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-sm">
+      {joining ? (
+        <Button asChild variant="link" className="h-8 px-0 text-primary">
+          <Link to="/login" replace>
+            {t("oauth.back")}
+          </Link>
+        </Button>
+      ) : (
+        passwordSignup && (
+          <Button
+            type="button"
+            variant="link"
+            className="h-8 px-0 text-primary"
+            disabled={loading}
+            onClick={switchMode}
+          >
+            {t(isLogin ? "auth.signUp" : "auth.signIn")}
+          </Button>
+        )
+      )}
+      {isLogin &&
+        (publicSettings.email_enabled ? (
+          <Button
+            type="button"
+            variant="link"
+            className="h-8 px-0 text-muted-foreground"
+            disabled={loading}
+            onClick={onForgot}
+          >
+            {t("mail.forgot")}
+          </Button>
+        ) : (
+          <span className="text-muted-foreground">
+            {t("mail.contactAdmin")}
+          </span>
+        ))}
+    </div>
   );
 }
 
@@ -121,9 +230,6 @@ function LoginForm({ state }: { state: LoginState }) {
     setError,
     submit,
     loading,
-    mode,
-    isLogin,
-    switchMode,
   } = state;
   return (
     <>
@@ -185,7 +291,7 @@ function LoginForm({ state }: { state: LoginState }) {
         </AnimatePresence>
         <LoginActions state={state} />
       </motion.form>
-      {challenge ? (
+      {challenge && (
         <Button
           type="button"
           variant="link"
@@ -199,18 +305,6 @@ function LoginForm({ state }: { state: LoginState }) {
         >
           {t("twoFactor.back")}
         </Button>
-      ) : (
-        mode !== "closed" && (
-          <Button
-            type="button"
-            variant="link"
-            className="mt-2 w-full"
-            disabled={loading}
-            onClick={switchMode}
-          >
-            {t(isLogin ? "auth.signUp" : "auth.signIn")}
-          </Button>
-        )
       )}
     </>
   );
@@ -239,12 +333,21 @@ function LoginActions({ state }: { state: LoginState }) {
     !emailCode.sent &&
     isValidEmail(credentials.email.trim());
   return (
-    <motion.div className="space-y-2">
+    <motion.div
+      className={
+        isLogin &&
+        !challenge &&
+        supportsPasskeys() &&
+        !!state.publicSettings?.login_providers.length
+          ? "grid grid-cols-[minmax(0,1fr)_auto] gap-2"
+          : "space-y-2"
+      }
+    >
       <AnimatedButton>
         <Button
           type="submit"
           variant="primary"
-          className="w-full"
+          className="w-full max-sm:h-11"
           disabled={loading || (challenge ? !validCode : unavailable)}
         >
           {loading && !usingPasskey && !inlineResending
@@ -292,7 +395,7 @@ function LoginActions({ state }: { state: LoginState }) {
       {isLogin && !challenge && supportsPasskeys() && (
         <Button
           type="button"
-          className="w-full"
+          className="w-full max-sm:h-11"
           variant="outline"
           disabled={loading || unavailable}
           onClick={() => void submit("passkey")}
@@ -347,52 +450,56 @@ function CredentialFields({ state }: { state: LoginState }) {
           <FieldError>{t(fieldErrors.username)}</FieldError>
         )}
       </div>
-      <div className="space-y-2">
-        <Label htmlFor={passwordId}>{t("auth.password")}</Label>
-        <div className="relative">
-          <Input
-            ref={passwordRef}
-            id={passwordId}
-            name="password"
-            type={showPassword ? "text" : "password"}
-            autoComplete={isLogin ? "current-password" : "new-password"}
-            value={password}
-            onChange={(e) => {
-              setPassword(e.target.value);
-              setFieldErrors((current) => ({
-                ...current,
-                password: undefined,
-              }));
-            }}
-            required
-            aria-invalid={fieldErrors.password ? true : undefined}
-            className="pr-11 transition-all"
-          />
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            className="absolute right-0 top-1/2 size-9 -translate-y-1/2 touch-manipulation"
-            aria-label={t(
-              showPassword ? "auth.hidePassword" : "auth.showPassword",
-            )}
-            aria-pressed={showPassword}
-            onClick={() => setShowPassword((current) => !current)}
-          >
-            {showPassword ? (
-              <EyeOff aria-hidden="true" />
-            ) : (
-              <Eye aria-hidden="true" />
-            )}
-          </Button>
+      {!state.passwordless && (
+        <div className="space-y-2">
+          <Label htmlFor={passwordId}>{t("auth.password")}</Label>
+          <div className="relative">
+            <Input
+              ref={passwordRef}
+              id={passwordId}
+              name="password"
+              type={showPassword ? "text" : "password"}
+              autoComplete={isLogin ? "current-password" : "new-password"}
+              value={password}
+              onChange={(e) => {
+                setPassword(e.target.value);
+                setFieldErrors((current) => ({
+                  ...current,
+                  password: undefined,
+                }));
+              }}
+              required
+              aria-invalid={fieldErrors.password ? true : undefined}
+              className="pr-11 transition-all"
+            />
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="absolute right-0 top-1/2 size-9 -translate-y-1/2 touch-manipulation"
+              aria-label={t(
+                showPassword ? "auth.hidePassword" : "auth.showPassword",
+              )}
+              aria-pressed={showPassword}
+              onClick={() => setShowPassword((current) => !current)}
+            >
+              {showPassword ? (
+                <EyeOff aria-hidden="true" />
+              ) : (
+                <Eye aria-hidden="true" />
+              )}
+            </Button>
+          </div>
+          {!isLogin && !fieldErrors.password && (
+            <FieldDescription>
+              {t("auth.passwordRequirements")}
+            </FieldDescription>
+          )}
+          {fieldErrors.password && (
+            <FieldError>{t(fieldErrors.password)}</FieldError>
+          )}
         </div>
-        {!isLogin && !fieldErrors.password && (
-          <FieldDescription>{t("auth.passwordRequirements")}</FieldDescription>
-        )}
-        {fieldErrors.password && (
-          <FieldError>{t(fieldErrors.password)}</FieldError>
-        )}
-      </div>
+      )}
       {!isLogin && <SignUpFields state={state} />}
     </>
   );

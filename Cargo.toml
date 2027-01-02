@@ -5,7 +5,7 @@ exclude = ["crates/desktop", "vendor"]
 resolver = "3"
 
 [workspace.package]
-version = "2.1.1"
+version = "2.2.0"
 edition = "2024"
 license = "MIT"
 
@@ -71,12 +71,14 @@ http-body = "1"
 include_dir = "0.7.4"
 ipnet.workspace = true
 jiff.workspace = true
+jsonwebtoken = { version = "12", features = ["aws_lc_rs"] }
 lettre = { version = "0.11.27", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls", "ring", "rustls-native-certs"] }
 md-5 = "0.10"
 memchr.workspace = true
 metrics.workspace = true
 mimalloc.workspace = true
 mime_guess.workspace = true
+openidconnect = { version = "=5.0.0-alpha.1", features = ["accept-string-booleans"] }
 percent-encoding.workspace = true
 rand_core = { version = "0.6", features = ["getrandom"] }
 regex.workspace = true

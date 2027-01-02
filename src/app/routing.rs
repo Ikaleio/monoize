@@ -124,7 +124,7 @@ fn build_balance_compatibility_router() -> Router<AppState> {
 }
 
 fn build_dashboard_api_router(state: &AppState) -> Router<AppState> {
-    use crate::dashboard_handlers::{access_tokens, passkeys, session_helpers};
+    use crate::dashboard_handlers::{access_tokens, session_helpers};
 
     Router::new()
         .route(
@@ -147,27 +147,11 @@ fn build_dashboard_api_router(state: &AppState) -> Router<AppState> {
             "/dashboard/auth/login/2fa",
             post(crate::dashboard_handlers::two_factor::login),
         )
-        .route("/dashboard/auth/passkeys", get(passkeys::list))
-        .route(
-            "/dashboard/auth/passkeys/register/start",
-            post(passkeys::start_registration),
+        .nest(
+            "/dashboard/auth/oauth",
+            crate::dashboard_handlers::oauth::routes(),
         )
-        .route(
-            "/dashboard/auth/passkeys/register/finish",
-            post(passkeys::finish_registration),
-        )
-        .route(
-            "/dashboard/auth/passkeys/login/start",
-            post(passkeys::start_login),
-        )
-        .route(
-            "/dashboard/auth/passkeys/login/finish",
-            post(passkeys::finish_login),
-        )
-        .route(
-            "/dashboard/auth/passkeys/{id}",
-            put(passkeys::rename).delete(passkeys::delete),
-        )
+        .merge(passkey_routes())
         .route(
             "/dashboard/auth/2fa/setup",
             post(crate::dashboard_handlers::two_factor::setup),
@@ -241,6 +225,33 @@ fn build_dashboard_api_router(state: &AppState) -> Router<AppState> {
             state.db.clone(),
             session_helpers::guard_token,
         ))
+}
+
+fn passkey_routes() -> Router<AppState> {
+    use crate::dashboard_handlers::passkeys;
+
+    Router::new()
+        .route("/dashboard/auth/passkeys", get(passkeys::list))
+        .route(
+            "/dashboard/auth/passkeys/register/start",
+            post(passkeys::start_registration),
+        )
+        .route(
+            "/dashboard/auth/passkeys/register/finish",
+            post(passkeys::finish_registration),
+        )
+        .route(
+            "/dashboard/auth/passkeys/login/start",
+            post(passkeys::start_login),
+        )
+        .route(
+            "/dashboard/auth/passkeys/login/finish",
+            post(passkeys::finish_login),
+        )
+        .route(
+            "/dashboard/auth/passkeys/{id}",
+            put(passkeys::rename).delete(passkeys::delete),
+        )
 }
 
 fn dashboard_account_routes() -> Router<AppState> {

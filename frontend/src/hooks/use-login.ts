@@ -9,6 +9,8 @@ import { useCaptcha } from "./use-captcha";
 import { useEmailCode } from "./use-email-code";
 
 const authErrorKeys: Record<string, string> = {
+  oauth_expired: "apiErrors.oauth_expired",
+  oauth_linked: "apiErrors.oauth_linked",
   invalid_credentials: "auth.errors.invalidCredentials",
   invalid_username: "auth.usernameRequirements",
   reserved_username: "auth.errors.reservedUsername",
@@ -110,8 +112,14 @@ function returnPathFromState(state: unknown): string {
   return `${pathname}${from?.search ?? ""}${from?.hash ?? ""}`;
 }
 
-function useCredentials(initialInvite: string, restored: SignupDraft | null) {
-  const [username, setUsername] = useState(() => restored?.username ?? "");
+function useCredentials(
+  initialInvite: string,
+  restored: SignupDraft | null,
+  suggested = "",
+) {
+  const [username, setUsername] = useState(
+    () => restored?.username ?? suggested,
+  );
   const [password, setPassword] = useState("");
   const [invite, setInvite] = useState(
     () => initialInvite || restored?.invite || "",
@@ -135,13 +143,15 @@ function useCredentials(initialInvite: string, restored: SignupDraft | null) {
     isLogin: boolean,
     inviteRequired: boolean,
     needsEmail: boolean,
+    passwordless: boolean,
   ) => {
     const errors: FieldErrors = {};
     if (!username) errors.username = "auth.errors.usernameRequired";
     else if (!isLogin && !USERNAME_PATTERN.test(username))
       errors.username = "auth.usernameRequirements";
-    if (!password) errors.password = "auth.errors.passwordRequired";
-    else if (!isLogin && password.length < MIN_PASSWORD_LENGTH)
+    if (!passwordless && !password)
+      errors.password = "auth.errors.passwordRequired";
+    else if (!passwordless && !isLogin && password.length < MIN_PASSWORD_LENGTH)
       errors.password = "auth.errors.invalidPassword";
     if (!isLogin && inviteRequired && !invite.trim())
       errors.invite = "apiErrors.invite_required";
@@ -182,25 +192,49 @@ function useCredentials(initialInvite: string, restored: SignupDraft | null) {
   };
 }
 
-function useLoginState(initialInvite: string) {
-  const [restored] = useState(() => readSignupDraft(initialInvite));
-  const credentials = useCredentials(initialInvite, restored);
-  const [signUp, setSignUp] = useState(Boolean(initialInvite || restored));
+export interface LoginOptions {
+  joining?: "create" | "existing";
+  suggested?: string;
+  challenge?: string;
+  initialError?: string;
+}
+
+function useLoginState(initialInvite: string, options: LoginOptions) {
+  const [restored] = useState(() =>
+    options.joining || options.challenge
+      ? null
+      : readSignupDraft(initialInvite),
+  );
+  const credentials = useCredentials(
+    initialInvite,
+    restored,
+    options.suggested,
+  );
+  const [signUp, setSignUp] = useState(
+    options.joining
+      ? options.joining === "create"
+      : Boolean(initialInvite || restored),
+  );
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<
     string | { outcome: string; failure: SessionConfirmationError }
-  >("");
+  >(options.initialError ?? "");
   const [loading, setLoading] = useState(false);
   const [usingPasskey, setUsingPasskey] = useState(false);
   const [sendingCode, setSendingCode] = useState(false);
   const captcha = useCaptcha(setError);
   const publicSettings = captcha.settings.data;
   const mode = publicSettings?.registration_mode ?? "closed";
-  const isLogin = !signUp || mode === "closed";
+  const passwordSignup = mode !== "closed" && !!publicSettings?.password_signup;
+  const isLogin =
+    !signUp ||
+    mode === "closed" ||
+    (!passwordSignup && options.joining !== "create");
+  const passwordless = !isLogin && options.joining === "create";
   const needsEmail = !isLogin && !!publicSettings?.email_verification_required;
   const emailCode = useEmailCode(credentials.email, SIGNUP_CODE_KEY);
   const [resending, setResending] = useState(false);
-  const [challenge, setChallenge] = useState("");
+  const [challenge, setChallenge] = useState(options.challenge ?? "");
   const [code, setCode] = useState("");
   const verification = code.trim();
   const validCode =
@@ -234,6 +268,9 @@ function useLoginState(initialInvite: string) {
     publicSettings,
     isLogin,
     mode,
+    passwordless,
+    passwordSignup,
+    joining: options.joining,
     needsEmail,
     emailCode,
     code,
@@ -331,8 +368,24 @@ function handleLoginError(
   }
 }
 
-export function useLogin(initialInvite: string) {
-  const state = useLoginState(initialInvite);
+function useLoginRedirect(signedIn: boolean, joining: LoginOptions["joining"]) {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const returnPath =
+    joining === "existing"
+      ? "/settings?oauth=confirm"
+      : returnPathFromState(location.state);
+
+  // Every successful sign-in lands here, so there is exactly one redirect path.
+  useEffect(() => {
+    if (signedIn) {
+      navigate(returnPath, { replace: true });
+    }
+  }, [signedIn, navigate, returnPath]);
+}
+
+export function useLogin(initialInvite: string, options: LoginOptions = {}) {
+  const state = useLoginState(initialInvite, options);
   const {
     credentials,
     isLogin,
@@ -352,16 +405,7 @@ export function useLogin(initialInvite: string) {
     passwordSessionError,
     clearPasswordSessionError,
   } = useAuth();
-  const navigate = useNavigate();
-  const location = useLocation();
-  const returnPath = returnPathFromState(location.state);
-
-  // Every successful sign-in lands here, so there is exactly one redirect path.
-  useEffect(() => {
-    if (user) {
-      navigate(returnPath, { replace: true });
-    }
-  }, [user, navigate, returnPath]);
+  useLoginRedirect(!!user, options.joining);
 
   async function submit(action: "submit" | "passkey" | "resend" = "submit") {
     if (state.loading || (!challenge && captcha.unavailable)) return;
@@ -376,7 +420,14 @@ export function useLogin(initialInvite: string) {
       if (passkey) credentials.showFieldErrors({});
       else if (action === "resend") {
         if (!credentials.validateEmailSend(mode === "invite")) return;
-      } else if (!credentials.validate(isLogin, mode === "invite", needsEmail))
+      } else if (
+        !credentials.validate(
+          isLogin,
+          mode === "invite",
+          needsEmail,
+          state.passwordless,
+        )
+      )
         return;
       if (needsEmail && !send && !emailCode.validate()) return;
       if (action === "resend" && captcha.active && !captcha.captchaToken) {
@@ -422,7 +473,8 @@ export function useLogin(initialInvite: string) {
       } else {
         await register({
           username,
-          password,
+          oauth: state.passwordless || undefined,
+          password: state.passwordless ? "" : password,
           invite_code: inviteCode,
           ...(needsEmail
             ? { email: email.trim(), email_code: emailCode.code.trim() }

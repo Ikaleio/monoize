@@ -298,6 +298,7 @@ async fn gateway_state(
         model_capability_store: services.model_capability_store,
         model_registry_store: services.model_registry_store,
         cap_verifier: services.cap_verifier,
+        oauth_flows: Default::default(),
         passkey_challenges: Default::default(),
         custom_transform_store: services.custom_transform_store,
         log_broadcast: services.log_broadcast,

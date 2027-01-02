@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { StatusAlert } from "@/components/ui/status";
 import type { SystemSettings } from "@/lib/api";
+import { OAuthSettingsGroup } from "./oauth-settings";
 import { ServerGroup } from "./server-group";
 import { SettingBlock, SettingsGroup } from "./settings-layout";
 import { NumberRow, SwitchRow } from "./settings-rows";
@@ -43,6 +44,8 @@ export function AccessSection({ settings, onChange, server }: AccessSectionProps
           />
         </SettingBlock>
       </SettingsGroup>
+
+      <OAuthSettingsGroup settings={settings} onChange={onChange} />
 
       <SettingsGroup id="access.session">
         <SwitchRow

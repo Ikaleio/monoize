@@ -1,5 +1,6 @@
 import { useId, useRef, useState, type FormEvent } from "react";
 import { Pencil, Trash2 } from "lucide-react";
+import { useAccountMethods } from "@/lib/oauth";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { ConfirmDeleteDialog } from "@/components/ui/confirm-delete-dialog";
@@ -22,7 +23,8 @@ import { apiErrorMessage, apiErrorParam, toastApiError } from "@/lib/api-error";
 import { registerPasskey, supportsPasskeys } from "@/lib/passkeys";
 import { usePasskeys } from "@/lib/swr";
 
-export function PasskeySettings() {
+function usePasskeyEditor() {
+  const { data: methods } = useAccountMethods();
   const { t } = useTranslation();
   const { data, error, isLoading, isValidating, mutate } = usePasskeys();
   const [editor, setEditor] = useState<Passkey | "new" | null>(null);
@@ -37,7 +39,7 @@ export function PasskeySettings() {
   const creating = editor === "new";
   const original = editor && editor !== "new" ? editor.name : "";
   const dirty = name !== original || password !== "";
-  const canSave = name.trim() && (creating ? password : name.trim() !== original);
+  const canSave = name.trim() && (creating ? (methods?.verified || password) : name.trim() !== original);
 
   function edit(key: Passkey | "new" | null) {
     setEditor(key);
@@ -101,6 +103,80 @@ export function PasskeySettings() {
     }
   }
 
+  return { edit, methods, data, error, isLoading, isValidating, mutate, setRemoving, removing, remove,
+    editor, creating, dirty, canSave, saving, save, id, name, setName, nameField, password, setPassword, passwordField, issue, setIssue };
+}
+
+function PasskeyDialog({ state }: { state: ReturnType<typeof usePasskeyEditor> }) {
+  const { t } = useTranslation();
+  const { methods, editor, creating, edit, dirty, canSave, saving, save, id, name, setName, nameField,
+    password, setPassword, passwordField, issue, setIssue } = state;
+  return (
+      <Dialog
+        open={editor !== null}
+        onOpenChange={(open) => {
+          if (!open && !saving) edit(null);
+        }}
+      >
+        <DialogContent dirty={dirty && !saving}>
+          <DialogHeader>
+            <DialogTitle>{t(creating ? "passkeys.add" : "passkeys.rename")}</DialogTitle>
+            <DialogDescription>{editor === "new" ? window.location.hostname : editor?.rp_id}</DialogDescription>
+          </DialogHeader>
+          <form className="space-y-4" onSubmit={save} noValidate>
+            <Field>
+              <FieldLabel htmlFor={`${id}-name`}>{t("common.name")}</FieldLabel>
+              <Input
+                id={`${id}-name`}
+                autoFocus
+                ref={nameField}
+                readOnly={saving}
+                autoComplete="off"
+                maxLength={64}
+                value={name}
+                aria-invalid={issue?.field === "name"}
+                onChange={(event) => {
+                  setName(event.target.value);
+                  setIssue(null);
+                }}
+              />
+              {issue?.field === "name" && <FieldError>{issue.message}</FieldError>}
+            </Field>
+            {creating && methods?.has_password && (
+              <Field>
+                <FieldLabel htmlFor={`${id}-password`}>{t("userSettings.currentPassword")}</FieldLabel>
+                <Input
+                  id={`${id}-password`}
+                  ref={passwordField}
+                  readOnly={saving}
+                  type="password"
+                  autoComplete="current-password"
+                  value={password}
+                  aria-invalid={issue?.field === "password"}
+                  onChange={(event) => {
+                    setPassword(event.target.value);
+                    setIssue(null);
+                  }}
+                />
+                {issue?.field === "password" && <FieldError>{issue.message}</FieldError>}
+              </Field>
+            )}
+            <DialogFooter>
+              <DialogCancel disabled={saving} />
+              <Button type="submit" disabled={saving || !canSave}>
+                {t(saving ? "common.saving" : creating ? "common.add" : "common.save")}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+  );
+}
+
+export function PasskeySettings() {
+  const { t } = useTranslation();
+  const state = usePasskeyEditor();
+  const { id, edit, methods, data, error, isLoading, isValidating, mutate, setRemoving, removing, remove } = state;
   return (
     <section aria-labelledby={id} className="space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -110,7 +186,7 @@ export function PasskeySettings() {
         {isLoading ? (
           <Skeleton className="h-9 w-24" />
         ) : supportsPasskeys() ? (
-          <Button type="button" variant="outline" onClick={() => edit("new")}>
+          <Button type="button" variant="outline" disabled={!methods?.has_password && !methods?.verified} onClick={() => edit("new")}>
             {t("common.add")}
           </Button>
         ) : (
@@ -140,64 +216,7 @@ export function PasskeySettings() {
           ))}
         </ul>
       )}
-      <Dialog
-        open={editor !== null}
-        onOpenChange={(open) => {
-          if (!open && !saving) edit(null);
-        }}
-      >
-        <DialogContent dirty={dirty && !saving}>
-          <DialogHeader>
-            <DialogTitle>{t(creating ? "passkeys.add" : "passkeys.rename")}</DialogTitle>
-            <DialogDescription>{creating ? window.location.hostname : editor?.rp_id}</DialogDescription>
-          </DialogHeader>
-          <form className="space-y-4" onSubmit={save} noValidate>
-            <Field>
-              <FieldLabel htmlFor={`${id}-name`}>{t("common.name")}</FieldLabel>
-              <Input
-                id={`${id}-name`}
-                autoFocus
-                ref={nameField}
-                readOnly={saving}
-                autoComplete="off"
-                maxLength={64}
-                value={name}
-                aria-invalid={issue?.field === "name"}
-                onChange={(event) => {
-                  setName(event.target.value);
-                  setIssue(null);
-                }}
-              />
-              {issue?.field === "name" && <FieldError>{issue.message}</FieldError>}
-            </Field>
-            {creating && (
-              <Field>
-                <FieldLabel htmlFor={`${id}-password`}>{t("userSettings.currentPassword")}</FieldLabel>
-                <Input
-                  id={`${id}-password`}
-                  ref={passwordField}
-                  readOnly={saving}
-                  type="password"
-                  autoComplete="current-password"
-                  value={password}
-                  aria-invalid={issue?.field === "password"}
-                  onChange={(event) => {
-                    setPassword(event.target.value);
-                    setIssue(null);
-                  }}
-                />
-                {issue?.field === "password" && <FieldError>{issue.message}</FieldError>}
-              </Field>
-            )}
-            <DialogFooter>
-              <DialogCancel disabled={saving} />
-              <Button type="submit" disabled={saving || !canSave}>
-                {t(saving ? "common.saving" : creating ? "common.add" : "common.save")}
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
+      <PasskeyDialog state={state} />
       <ConfirmDeleteDialog
         open={!!removing}
         onOpenChange={(open) => {

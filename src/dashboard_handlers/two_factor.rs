@@ -198,10 +198,7 @@ pub(crate) async fn setup(
 ) -> AppResult<Response> {
     let current = get_current_user(&headers, &state).await?;
     let token = extract_session_token(&headers).ok_or_else(expired)?;
-    if !UserStore::verify_password_async(&body.password, &current.password_hash)
-        .await
-        .map_err(internal)?
-    {
+    if !super::oauth::password_or_verified(&state, &headers, &current, &body.password).await? {
         return Err(AppError::new(
             StatusCode::BAD_REQUEST,
             "invalid_current_password",
@@ -300,7 +297,11 @@ async fn remove(store: &UserStore, tx: WriteTransaction, id: &str) -> AppResult<
     Ok(private(json!({"success":true})))
 }
 
-pub(super) async fn password_verified(state: &AppState, verified: User) -> AppResult<Response> {
+pub(super) async fn primary_verified(
+    state: &AppState,
+    verified: User,
+    identity: Option<&crate::users::store::identities::Identity>,
+) -> AppResult<Response> {
     let db = state.full_db();
     let store = &db.user_store;
     let session_settings = db
@@ -310,6 +311,20 @@ pub(super) async fn password_verified(state: &AppState, verified: User) -> AppRe
         .map_err(internal)?;
     let (tx, user, factor) = lock_user(store, &verified.id).await?;
     if !user.enabled || user.password_hash != verified.password_hash {
+        return Err(expired());
+    }
+    if let Some(id) = identity
+        && !store
+            .identities(&*tx, &user.id)
+            .await
+            .map_err(internal)?
+            .iter()
+            .any(|link| {
+                link.provider == id.provider
+                    && link.issuer == id.issuer
+                    && link.subject == id.subject
+            })
+    {
         return Err(expired());
     }
     if let Some(factor) = factor.filter(|f| f.last_step.is_some()) {

@@ -34,6 +34,7 @@ interface AuthContextType {
     captchaToken: string,
   ) => Promise<string | undefined>;
   verifyLogin: (challenge: string, code: string) => Promise<void>;
+  finishOAuth: () => Promise<string | undefined>;
   loginWithPasskey: (captchaToken: string) => Promise<void>;
   register: (input: Registration) => Promise<void>;
   changePassword: (
@@ -155,6 +156,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await adoptSession(response.user);
   };
 
+  const finishOAuth = async () => {
+    const response = await api.request<{ user: User } | { challenge: string }>(
+      "/auth/oauth/finish",
+      { method: "POST" },
+    );
+    if ("challenge" in response) return response.challenge;
+    await adoptSession(response.user);
+  };
+
   const verifyLogin = async (challenge: string, code: string) => {
     const response = await api.verifyLogin(challenge, code);
     await adoptSession(response.user);
@@ -187,6 +197,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         ...session,
         login,
         verifyLogin,
+        finishOAuth,
         loginWithPasskey,
         register,
         changePassword,

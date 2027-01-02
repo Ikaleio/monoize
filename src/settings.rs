@@ -50,6 +50,8 @@ impl RegistrationMode {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PublicSettings {
+    pub password_signup: bool,
+    pub login_providers: Vec<oauth::LoginProvider>,
     pub email_enabled: bool,
     pub email_verification_required: bool,
     pub registration_mode: RegistrationMode,
@@ -69,6 +71,8 @@ pub(crate) struct SessionSettings {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SystemSettings {
+    #[serde(default)]
+    pub oauth: oauth::OAuthSettings,
     #[serde(flatten)]
     pub smtp: smtp::SmtpSettings,
     pub email_verification_required: bool,
@@ -429,6 +433,7 @@ pub fn validate_tool_prices(value: &serde_json::Value) -> Result<(), String> {
 impl Default for SystemSettings {
     fn default() -> Self {
         Self {
+            oauth: Default::default(),
             registration_mode: RegistrationMode::Open,
             captcha_enabled: true,
             session_ttl_days: 7,
@@ -519,6 +524,7 @@ pub struct SettingsStore {
 }
 
 mod migration;
+pub mod oauth;
 pub(crate) mod smtp;
 mod store;
 

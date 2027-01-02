@@ -370,6 +370,20 @@ impl UntrustedHttpClient {
         .await
     }
 
+    /// Send sensitive forms to the configured endpoint only, without following redirects.
+    pub async fn send_once(
+        &self,
+        mut request: reqwest::Request,
+        timeout: Duration,
+    ) -> Result<reqwest::Response, String> {
+        self.policy.check_url(request.url(), timeout).await?;
+        *request.timeout_mut() = Some(timeout);
+        self.client
+            .execute(request)
+            .await
+            .map_err(|error| error.without_url().to_string())
+    }
+
     pub async fn send(&self, req: OutboundRequest<'_>) -> Result<reqwest::Response, String> {
         let mut current =
             reqwest::Url::parse(req.url).map_err(|e| format!("invalid URL '{}': {e}", req.url))?;

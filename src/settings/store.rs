@@ -66,6 +66,7 @@ impl SettingsStore {
 
     pub async fn get_public_settings(&self) -> Result<PublicSettings, String> {
         const PUBLIC_KEYS: &[&str] = &[
+            "oauth",
             "smtp_host",
             "smtp_from",
             "site_public_origin",
@@ -87,6 +88,8 @@ impl SettingsStore {
         let mut has_from = false;
         let mut has_origin = false;
         let mut public = PublicSettings {
+            password_signup: true,
+            login_providers: Vec::new(),
             email_enabled: false,
             email_verification_required: false,
             registration_mode: defaults.registration_mode,
@@ -106,6 +109,11 @@ impl SettingsStore {
                     public.captcha_enabled = decode_captcha_enabled(&row.value)?;
                 }
                 "cookie_secure" => public.cookie_secure = row.value == "true",
+                "oauth" => {
+                    let config = oauth::OAuthSettings::decode(&row.value)?;
+                    public.password_signup = config.password_signup;
+                    public.login_providers = config.public();
+                }
                 "smtp_host" => has_host = !row.value.trim().is_empty(),
                 "smtp_from" => has_from = !row.value.trim().is_empty(),
                 "site_public_origin" => has_origin = !row.value.trim().is_empty(),
@@ -208,6 +216,7 @@ impl SettingsStore {
                     settings.site_description = row.value;
                 }
                 "site_public_origin" => settings.site_public_origin = row.value.trim().to_owned(),
+                "oauth" => settings.oauth = oauth::OAuthSettings::decode(&row.value)?,
                 "cookie_secure" => settings.cookie_secure = row.value == "true",
                 "api_base_url" => {
                     settings.api_base_url = row.value;
@@ -328,7 +337,7 @@ impl SettingsStore {
     pub(crate) async fn lock_registration_policy(
         db: &DbPool,
         tx: &sea_orm::DatabaseTransaction,
-    ) -> Result<(RegistrationMode, bool), String> {
+    ) -> Result<(RegistrationMode, bool, oauth::OAuthSettings), String> {
         let lock = if db.is_postgres() { " FOR UPDATE" } else { "" };
         let select =
             format!("SELECT value FROM system_settings WHERE key = 'registration_mode'{lock}");
@@ -369,7 +378,21 @@ impl SettingsStore {
             .transpose()
             .map_err(|e| e.to_string())?
             .is_some_and(|value| value == "true");
-        Ok((mode, required))
+        let methods = tx
+            .query_one_raw(db.stmt(
+                "SELECT value FROM system_settings WHERE key = 'oauth'",
+                vec![],
+            ))
+            .await
+            .map_err(|e| e.to_string())?
+            .map(|row| row.try_get::<String>("", "value"))
+            .transpose()
+            .map_err(|e| e.to_string())?
+            .as_deref()
+            .map(oauth::OAuthSettings::decode)
+            .transpose()?
+            .unwrap_or_default();
+        Ok((mode, required, methods))
     }
 
     pub async fn is_captcha_enabled(&self) -> Result<bool, String> {
@@ -498,6 +521,10 @@ fn settings_values(settings: &SystemSettings) -> Result<Vec<(&'static str, Strin
         (
             "registration_mode",
             settings.registration_mode.as_str().into(),
+        ),
+        (
+            "oauth",
+            serde_json::to_string(&settings.oauth).map_err(|e| e.to_string())?,
         ),
         ("captcha_enabled", settings.captcha_enabled.to_string()),
         ("session_ttl_days", settings.session_ttl_days.to_string()),

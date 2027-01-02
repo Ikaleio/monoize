@@ -1,5 +1,6 @@
 import type { TFunction } from "i18next";
 
+import { providerIds, providerName } from "@/lib/oauth";
 import type { ModelRedirectRule, SystemSettings } from "@/lib/api";
 import type {
   ClassificationRuleLocation,
@@ -122,6 +123,14 @@ function formatValue(
   }
 
   const [single] = value as unknown[];
+  if (entry.id === "oauth") {
+    const { providers, password_signup } = single as SystemSettings["oauth"];
+    const names = providerIds
+      .filter((id) => providers[id]?.enabled)
+      .map((id) => providerName(id, providers[id]?.name));
+    if (password_signup) names.unshift(t("oauth.password"));
+    return names.join(", ") || "—";
+  }
   if (entry.id === "smtp_password" || entry.id === "smtp_proxy_url")
     return single ? t("mail.configured") : "—";
   if (entry.id === "smtp_security")

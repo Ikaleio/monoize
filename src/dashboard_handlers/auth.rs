@@ -21,6 +21,8 @@ const NONEXISTENT_USER_PASSWORD_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$bW9
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RegisterRequest {
+    #[serde(default)]
+    pub oauth: bool,
     pub username: String,
     pub password: String,
     pub invite_code: Option<String>,
@@ -258,6 +260,11 @@ pub struct ChangePasswordRequest {
 
 pub(super) fn registration_error(error: RegisterUserError) -> AppError {
     match error {
+        RegisterUserError::IdentityTaken => AppError::new(
+            StatusCode::CONFLICT,
+            "oauth_linked",
+            "identity is already linked",
+        ),
         RegisterUserError::RegistrationDisabled => AppError::new(
             StatusCode::FORBIDDEN,
             "registration_disabled",
@@ -284,6 +291,7 @@ pub(super) fn registration_error(error: RegisterUserError) -> AppError {
 
 pub async fn register(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(body): Json<RegisterRequest>,
 ) -> AppResult<impl IntoResponse> {
     if !is_valid_username(&body.username) {
@@ -302,7 +310,12 @@ pub async fn register(
         ));
     }
 
-    if body.password.len() < 8 {
+    let identity = if body.oauth {
+        Some(super::oauth::registration_identity(&state, &headers).await?)
+    } else {
+        None
+    };
+    if identity.is_none() && body.password.len() < 8 {
         return Err(AppError::new(
             StatusCode::BAD_REQUEST,
             "invalid_password",
@@ -327,10 +340,14 @@ pub async fn register(
             body.invite_code.as_deref(),
             session_settings.ttl_days,
             proof,
+            identity.as_ref(),
         )
         .await
         .map_err(registration_error)?;
 
+    if identity.is_some() {
+        super::oauth::clear_proof(&state, &headers);
+    }
     let mut user = UserResponse::from(registered.user);
     user.active_plan_group_ids = registered.active_plan_group_ids;
     if user.role.can_manage_system() {
@@ -381,7 +398,7 @@ pub async fn login(
         ));
     };
 
-    if !valid {
+    if !valid || user.password_hash.is_empty() {
         return Err(AppError::new(
             StatusCode::UNAUTHORIZED,
             "invalid_credentials",
@@ -397,7 +414,7 @@ pub async fn login(
         ));
     }
 
-    super::two_factor::password_verified(&state, user).await
+    super::two_factor::primary_verified(&state, user, None).await
 }
 
 async fn verify_login_password(
@@ -406,7 +423,9 @@ async fn verify_login_password(
 ) -> Result<bool, String> {
     UserStore::verify_password_async(
         password,
-        password_hash.unwrap_or(NONEXISTENT_USER_PASSWORD_HASH),
+        password_hash
+            .filter(|s| !s.is_empty())
+            .unwrap_or(NONEXISTENT_USER_PASSWORD_HASH),
     )
     .await
 }
@@ -541,9 +560,7 @@ pub async fn change_password(
     }
 
     let current_password_is_valid =
-        UserStore::verify_password_async(&body.current_password, &user.password_hash)
-            .await
-            .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
+        super::oauth::password_or_verified(&state, &headers, &user, &body.current_password).await?;
     if !current_password_is_valid {
         return Err(AppError::new(
             StatusCode::UNAUTHORIZED,

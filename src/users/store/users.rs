@@ -28,6 +28,10 @@ impl UserStore {
     }
 
     pub fn verify_password(password: &str, hash: &str) -> Result<bool, String> {
+        // A federated account has no password until its owner sets one.
+        if hash.is_empty() {
+            return Ok(false);
+        }
         let parsed_hash = PasswordHash::new(hash).map_err(|e| e.to_string())?;
         Ok(Argon2::default()
             .verify_password(password.as_bytes(), &parsed_hash)

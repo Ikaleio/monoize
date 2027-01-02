@@ -93,6 +93,7 @@ export function mailValidationMessage(
   t: TFunction,
 ): string | null {
   if (!(error instanceof DashboardApiError) || !error.param) return null;
+  if (error.code.startsWith("oauth_")) return t(`apiErrors.${error.code}`);
   if (
     error.param === "site_public_origin" &&
     error.code === "email_not_configured"

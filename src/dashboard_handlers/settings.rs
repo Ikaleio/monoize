@@ -21,6 +21,7 @@ use serde_json::json;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateSettingsRequest {
+    pub oauth: Option<crate::settings::oauth::OAuthSettings>,
     pub registration_mode: Option<crate::settings::RegistrationMode>,
     pub captcha_enabled: Option<bool>,
     pub session_ttl_days: Option<i64>,
@@ -113,6 +114,7 @@ fn validate_global_model_redirects(rules: &[ModelRedirectRule]) -> AppResult<()>
 
 /// MP-Y2: read APIs never return a stored token; `""` = unset, `"__set__"` = set.
 fn mask_secrets(settings: &mut crate::settings::SystemSettings) {
+    settings.oauth.mask();
     settings.smtp.mask();
     if !settings.price_sync_new_api_token.is_empty() {
         settings.price_sync_new_api_token = "__set__".to_string();
@@ -259,7 +261,7 @@ pub async fn get_public_settings(State(state): State<AppState>) -> AppResult<imp
         .get_public_settings()
         .await
         .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
-    if settings.email_verification_required
+    if (settings.email_verification_required || !settings.password_signup)
         && !db
             .user_store
             .has_registered_users(db.db_pool.read())
@@ -269,6 +271,7 @@ pub async fn get_public_settings(State(state): State<AppState>) -> AppResult<imp
             })?
     {
         settings.email_verification_required = false;
+        settings.password_signup = true;
     }
     settings.cap_api_endpoint = settings
         .captcha_enabled
@@ -563,6 +566,7 @@ fn apply_settings_update(
     {
         settings.price_sync_new_api_token = v;
     }
+    settings.apply_oauth(body.oauth)?;
     settings.smtp.apply(body.smtp)?;
     if let Some(required) = body.email_verification_required {
         settings.email_verification_required = required;

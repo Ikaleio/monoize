@@ -1,6 +1,7 @@
 import { useId, useRef, useState, type FormEvent } from "react";
 import { Check, Copy, Download } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
+import { useAccountMethods } from "@/lib/oauth";
 import { useTranslation } from "react-i18next";
 import { mutate } from "swr";
 import {
@@ -82,7 +83,8 @@ function RecoveryCodes({ codes, onDone }: { codes: string[]; onDone: () => void 
   );
 }
 
-export function TwoFactorSettings() {
+function useTwoFactorSettings() {
+  const { data: methods } = useAccountMethods();
   const { t } = useTranslation();
   const { user, refreshUser } = useAuth();
   const [step, setStep] = useState<Step | null>(null);
@@ -92,7 +94,7 @@ export function TwoFactorSettings() {
   const id = useId();
   const field = useRef<HTMLInputElement>(null);
   const password = step?.action === "setup";
-  const valid = password ? input.length > 0 : /^\d{6}$/.test(input);
+  const valid = password ? (methods?.verified || input.length > 0) : /^\d{6}$/.test(input);
 
   function close() {
     setStep(null);
@@ -141,6 +143,12 @@ export function TwoFactorSettings() {
     }
   }
 
+  return { methods, user, step, setStep, input, setInput, error, setError, busy, close, submit, id, field, valid, password };
+}
+
+export function TwoFactorSettings() {
+  const { t } = useTranslation();
+  const { methods, user, step, setStep, input, setInput, error, setError, busy, close, submit, id, field, valid, password } = useTwoFactorSettings();
   return (
     <div className="flex flex-wrap items-center justify-between gap-3">
       <span className="text-sm font-medium">{t("twoFactor.title")}</span>
@@ -160,7 +168,7 @@ export function TwoFactorSettings() {
           </Button>
         </div>
       ) : (
-        <Button variant="outline" onClick={() => setStep({ action: "setup" })}>
+        <Button variant="outline" disabled={!methods?.has_password && !methods?.verified} onClick={() => setStep({ action: "setup" })}>
           {t("twoFactor.turnOn")}
         </Button>
       )}
@@ -203,7 +211,7 @@ export function TwoFactorSettings() {
                       </div>
                     </>
                   )}
-                  <Field data-invalid={!!error}>
+                  {password && !methods?.has_password ? <p className="text-sm">{error || t("oauth.verified")}</p> : <Field data-invalid={!!error}>
                     <FieldLabel htmlFor={id}>
                       {t(password ? "userSettings.currentPassword" : "twoFactor.code")}
                     </FieldLabel>
@@ -225,7 +233,7 @@ export function TwoFactorSettings() {
                       }}
                     />
                     {error && <FieldError>{error}</FieldError>}
-                  </Field>
+                  </Field>}
                 </div>
                 <DialogFooter>
                   <DialogCancel disabled={busy} />

@@ -15,6 +15,7 @@ mod groups;
 pub(crate) mod home;
 mod model_prices;
 mod model_registry;
+pub(crate) mod oauth;
 pub(crate) mod passkeys;
 mod performance;
 pub(crate) mod playground;

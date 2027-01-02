@@ -45,6 +45,8 @@ import { updateMeOptimistic, usePublicSettings, SWR_KEYS } from "@/lib/swr";
 import { getGravatarUrl } from "@/lib/utils";
 import { UserGroupAccessBadge } from "@/components/GroupsBadge";
 import { TwoFactorSettings } from "@/components/two-factor-settings";
+import { OAuthAccounts } from "@/components/oauth-accounts";
+import { useAccountMethods } from "@/lib/oauth";
 import { PasskeySettings } from "@/components/passkey-settings";
 import { AccessTokenSettings } from "@/components/access-token-settings";
 
@@ -155,6 +157,7 @@ function usePasswordForm(
     newPassword: string,
   ) => Promise<void>,
 ): PasswordFormState {
+  const methods = useAccountMethods();
   const { t } = useTranslation();
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -179,7 +182,7 @@ function usePasswordForm(
   ) => {
     event.preventDefault();
     const errors: PasswordErrors = {};
-    if (!currentPassword)
+    if (!currentPassword && methods.data?.has_password !== false)
       errors.current = t("userSettings.errors.currentPasswordRequired");
     if (newPassword.length < MIN_PASSWORD_LENGTH)
       errors.next = t("userSettings.passwordTooShort");
@@ -191,6 +194,7 @@ function usePasswordForm(
     setSaving(true);
     try {
       await changePassword(currentPassword, newPassword);
+      void methods.mutate();
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
@@ -443,15 +447,52 @@ function PasswordSessionNotice() {
   );
 }
 
+function CurrentPasswordField({
+  form,
+  currentPasswordRef,
+}: {
+  form: PasswordFormState;
+  currentPasswordRef: React.RefObject<HTMLInputElement | null>;
+}) {
+  const { t } = useTranslation();
+  const currentPasswordId = useId();
+  return (
+    <Field data-invalid={form.passwordErrors.current ? true : undefined}>
+      <FieldLabel htmlFor={currentPasswordId}>
+        {t("userSettings.currentPassword")}
+      </FieldLabel>
+      <Input
+        ref={currentPasswordRef}
+        id={currentPasswordId}
+        type="password"
+        autoComplete="current-password"
+        value={form.currentPassword}
+        onChange={(e) => {
+          form.setCurrentPassword(e.target.value);
+          form.setPasswordErrors((errors) => ({
+            ...errors,
+            current: undefined,
+          }));
+        }}
+        aria-invalid={form.passwordErrors.current ? true : undefined}
+      />
+      {form.passwordErrors.current && (
+        <FieldError>{form.passwordErrors.current}</FieldError>
+      )}
+    </Field>
+  );
+}
+
 function PasswordForm({ form }: { form: PasswordFormState }) {
   const { t } = useTranslation();
   const formId = useId();
-  const currentPasswordId = `${formId}-current-password`;
+  const { data } = useAccountMethods();
   const newPasswordId = `${formId}-new-password`;
   const confirmPasswordId = `${formId}-confirm-password`;
   const currentPasswordRef = useRef<HTMLInputElement>(null);
   const newPasswordRef = useRef<HTMLInputElement>(null);
   const confirmPasswordRef = useRef<HTMLInputElement>(null);
+  if (!data || (!data.has_password && !data.verified)) return null;
   return (
     <form
       onSubmit={(event) =>
@@ -465,29 +506,12 @@ function PasswordForm({ form }: { form: PasswordFormState }) {
     >
       <CardContent className="max-md:p-4 max-md:pt-0">
         <FieldGroup className="max-md:gap-4">
-          <Field data-invalid={form.passwordErrors.current ? true : undefined}>
-            <FieldLabel htmlFor={currentPasswordId}>
-              {t("userSettings.currentPassword")}
-            </FieldLabel>
-            <Input
-              ref={currentPasswordRef}
-              id={currentPasswordId}
-              type="password"
-              autoComplete="current-password"
-              value={form.currentPassword}
-              onChange={(e) => {
-                form.setCurrentPassword(e.target.value);
-                form.setPasswordErrors((errors) => ({
-                  ...errors,
-                  current: undefined,
-                }));
-              }}
-              aria-invalid={form.passwordErrors.current ? true : undefined}
+          {data.has_password && (
+            <CurrentPasswordField
+              form={form}
+              currentPasswordRef={currentPasswordRef}
             />
-            {form.passwordErrors.current && (
-              <FieldError>{form.passwordErrors.current}</FieldError>
-            )}
-          </Field>
+          )}
           <Field data-invalid={form.passwordErrors.next ? true : undefined}>
             <FieldLabel htmlFor={newPasswordId}>
               {t("userSettings.newPassword")}
@@ -549,7 +573,11 @@ function PasswordForm({ form }: { form: PasswordFormState }) {
             ? t("common.saving")
             : form.saved
               ? t("common.saved")
-              : t("userSettings.changePassword")}
+              : t(
+                  data.has_password
+                    ? "userSettings.changePassword"
+                    : "oauth.setPassword",
+                )}
         </Button>
         <FieldDescription>
           {t("userSettings.securityDescription")}
@@ -573,6 +601,7 @@ function SecurityCard({
         <CardTitle>{t("userSettings.security")}</CardTitle>
       </CardHeader>
       <CardContent className="space-y-5 max-md:space-y-3 max-md:p-4 max-md:pt-0">
+        {user && <OAuthAccounts username={user.username} />}
         <div id="passkeys" tabIndex={-1} className="scroll-mt-4">
           <PasskeySettings key={`passkeys-${user?.id}`} />
         </div>

@@ -209,6 +209,7 @@ pub struct ApiKey {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RegisterUserError {
+    IdentityTaken,
     RegistrationDisabled,
     InviteRequired,
     Invite(store::codes::CodeError),

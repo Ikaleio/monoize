@@ -1,3 +1,4 @@
+use super::identities::Identity;
 use super::*;
 use crate::settings::{RegistrationMode, SettingsStore};
 use codes::CodeKind;
@@ -55,13 +56,30 @@ impl UserStore {
         invite: Option<&str>,
         session_ttl_days: i64,
         proof: Option<email::Proof<'_>>,
+        identity: Option<&Identity>,
     ) -> Result<RegisteredUser, RegisterUserError> {
         let invite = invite.map(str::trim).filter(|code| !code.is_empty());
-        let password_hash = Self::hash_password_async(password).await?;
+        let password_hash = if identity.is_some() {
+            String::new()
+        } else {
+            Self::hash_password_async(password).await?
+        };
         let _registration_guard = self.registration_lock.lock().await;
         let tx = self.db.begin_write().await?;
-        let (mode, email_required) = SettingsStore::lock_registration_policy(&self.db, &tx).await?;
+        let (mode, email_required, methods) =
+            SettingsStore::lock_registration_policy(&self.db, &tx).await?;
         let first = !self.has_registered_users(&*tx).await?;
+        let allowed = match identity {
+            Some(id) => {
+                !first
+                    && id.enabled(&methods)
+                    && methods.enabled(id.provider).is_some_and(|p| p.signup)
+            }
+            None => first || methods.password_signup,
+        };
+        if !allowed {
+            return Err(RegisterUserError::RegistrationDisabled);
+        }
         let (role, invite) = if first {
             (UserRole::SuperAdmin, None)
         } else {
@@ -98,6 +116,11 @@ impl UserStore {
             ))
             .await?;
             user.balance_unlimited = true;
+        }
+        if let Some(id) = identity
+            && !self.attach_identity(&tx, &user.id, id).await?
+        {
+            return Err(RegisterUserError::IdentityTaken);
         }
         if let Some(proof) = proof {
             let address = proof.address;

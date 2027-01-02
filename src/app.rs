@@ -120,6 +120,7 @@ pub struct AppState {
     pub model_capability_store: Arc<ModelCapabilityStore>,
     pub model_registry_store: ModelRegistryStore,
     pub cap_verifier: CapVerifier,
+    pub(crate) oauth_flows: Arc<crate::dashboard_handlers::oauth::Flows>,
     pub(crate) passkey_challenges: Arc<crate::dashboard_handlers::passkeys::Challenges>,
     pub custom_transform_store: CustomTransformStore,
     pub log_broadcast: tokio::sync::broadcast::Sender<Vec<InsertRequestLog>>,
