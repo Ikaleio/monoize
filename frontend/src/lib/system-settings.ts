@@ -42,6 +42,8 @@ export interface SystemSettings extends SmtpSettings {
   api_key_max_per_user: number;
   site_name: string;
   site_description: string;
+  site_public_origin: string;
+  cookie_secure: boolean;
   api_base_url: string;
   global_transforms: TransformRuleConfig[];
   global_media_policy: MediaPolicy;
@@ -84,7 +86,6 @@ export interface SystemSettings extends SmtpSettings {
   check_updates: boolean;
   price_sync_new_api_base_url: string;
   price_sync_new_api_token: string;
-  recharge_public_origin: string;
   updated_at: string;
 }
 

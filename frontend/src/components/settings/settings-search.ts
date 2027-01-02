@@ -76,7 +76,9 @@ export function matchSettingEntries(normalizedQuery: string, t: TFunction): Sett
       .join("\n")
       .toLocaleLowerCase();
 
-    if (tokens.every((token) => text.includes(token))) {
+    // Keep the HTTPS recommendation visible when editing the address in search results.
+    const besideOrigin = entry.id === "cookie_secure" && entryIds.has("site_public_origin");
+    if (besideOrigin || tokens.every((token) => text.includes(token))) {
       entryIds.add(entry.id);
       countByCategory.set(group.category, (countByCategory.get(group.category) ?? 0) + 1);
     }

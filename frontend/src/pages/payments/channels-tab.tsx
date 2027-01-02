@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 import { CreditCard, Pencil, Trash2, TriangleAlert } from "lucide-react";
+import { SITE_ORIGIN_LINK } from "@/components/settings/site-origin-link";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -43,7 +44,7 @@ export function ChannelsTab({ onEdit }: ChannelsTabProps) {
   const { data, error, isLoading, isValidating, mutate } = usePaymentChannels();
   const { data: settings } = useSettings();
   const originUnset =
-    settings !== undefined && !settings.recharge_public_origin.trim();
+    settings !== undefined && !settings.site_public_origin.trim();
   const channels = useMemo(() => data ?? [], [data]);
   const [deleteTarget, setDeleteTarget] = useState<PaymentChannel | null>(null);
 
@@ -85,7 +86,7 @@ export function ChannelsTab({ onEdit }: ChannelsTabProps) {
           <AlertTitle>{t("payments.originUnsetTitle")}</AlertTitle>
           <AlertDescription>
             <Link
-              to="/dashboard/payments?tab=settings"
+              to={SITE_ORIGIN_LINK}
               className="font-medium underline underline-offset-4"
             >
               {t("payments.originUnsetAction")}

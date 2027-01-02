@@ -359,7 +359,7 @@ async fn request_reset(
         };
         let url = format!(
             "{}/reset-password#token={}",
-            config.recharge_public_origin, mail.link.token
+            config.site_public_origin, mail.link.token
         );
         if let Err(failure) = mail::send(
             &config,

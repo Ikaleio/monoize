@@ -35,13 +35,24 @@ impl SettingsStore {
         Ok(row.map(|r| r.value))
     }
 
-    pub async fn get_session_ttl_days(&self) -> Result<i64, String> {
-        Ok(self
-            .get("session_ttl_days")
-            .await?
-            .and_then(|value| value.parse().ok())
-            .filter(|value| *value > 0)
-            .unwrap_or(7))
+    pub(crate) async fn session_settings(&self) -> Result<SessionSettings, String> {
+        let rows = system_settings::Entity::find()
+            .filter(system_settings::Column::Key.is_in(["session_ttl_days", "cookie_secure"]))
+            .all(self.db.read())
+            .await
+            .map_err(|error| error.to_string())?;
+        let value = |key: &str| {
+            rows.iter()
+                .find(|row| row.key == key)
+                .map(|row| row.value.as_str())
+        };
+        Ok(SessionSettings {
+            ttl_days: value("session_ttl_days")
+                .and_then(|days| days.parse().ok())
+                .filter(|days| *days > 0)
+                .unwrap_or(7),
+            cookie_secure: value("cookie_secure") == Some("true"),
+        })
     }
 
     pub async fn get_api_key_max_per_user(&self) -> Result<i64, String> {
@@ -57,7 +68,7 @@ impl SettingsStore {
         const PUBLIC_KEYS: &[&str] = &[
             "smtp_host",
             "smtp_from",
-            "recharge_public_origin",
+            "site_public_origin",
             "email_verification_required",
             "registration_mode",
             "captcha_enabled",
@@ -94,7 +105,7 @@ impl SettingsStore {
                 }
                 "smtp_host" => has_host = !row.value.trim().is_empty(),
                 "smtp_from" => has_from = !row.value.trim().is_empty(),
-                "recharge_public_origin" => has_origin = !row.value.trim().is_empty(),
+                "site_public_origin" => has_origin = !row.value.trim().is_empty(),
                 "email_verification_required" => {
                     public.email_verification_required = row.value == "true"
                 }
@@ -154,7 +165,7 @@ impl SettingsStore {
                     .add(Key.starts_with("smtp_"))
                     .add(Key.is_in([
                         "site_name",
-                        "recharge_public_origin",
+                        "site_public_origin",
                         "email_verification_required",
                         "registration_mode",
                     ])),
@@ -193,6 +204,8 @@ impl SettingsStore {
                 "site_description" => {
                     settings.site_description = row.value;
                 }
+                "site_public_origin" => settings.site_public_origin = row.value.trim().to_owned(),
+                "cookie_secure" => settings.cookie_secure = row.value == "true",
                 "api_base_url" => {
                     settings.api_base_url = row.value;
                 }
@@ -258,9 +271,6 @@ impl SettingsStore {
                     settings.price_sync_auto_enabled = row.value.parse().unwrap_or(true);
                 }
                 "check_updates" => settings.check_updates = row.value == "true",
-                "recharge_public_origin" => {
-                    settings.recharge_public_origin = row.value.trim().to_string();
-                }
                 "email_verification_required" => {
                     settings.email_verification_required = row.value == "true"
                 }
@@ -494,6 +504,8 @@ fn settings_values(settings: &SystemSettings) -> Result<Vec<(&'static str, Strin
         ),
         ("site_name", settings.site_name.clone()),
         ("site_description", settings.site_description.clone()),
+        ("site_public_origin", settings.site_public_origin.clone()),
+        ("cookie_secure", settings.cookie_secure.to_string()),
         ("api_base_url", settings.api_base_url.clone()),
         (
             "global_model_redirects",
@@ -561,10 +573,6 @@ fn settings_values(settings: &SystemSettings) -> Result<Vec<(&'static str, Strin
             settings.price_sync_auto_enabled.to_string(),
         ),
         ("check_updates", settings.check_updates.to_string()),
-        (
-            "recharge_public_origin",
-            settings.recharge_public_origin.clone(),
-        ),
     ];
 
     values.push((

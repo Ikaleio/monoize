@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useContext, useEffect, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { Eye, EyeOff, Send, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -15,6 +15,8 @@ import { isSmtpHostChanged, mailValidationMessage } from "./mail-entries";
 import { findSettingEntry } from "./settings-categories";
 import { useSettingsRowState } from "./settings-context";
 import { SettingBlock, SettingRow, SettingsGroup } from "./settings-layout";
+import { SettingsSearchContext } from "./settings-search";
+import { SiteOriginLink } from "./site-origin-link";
 import { SwitchRow } from "./settings-rows";
 
 interface MailSectionProps {
@@ -354,27 +356,12 @@ export function MailSection({
   saving,
   invalidPort,
 }: MailSectionProps) {
-  const { t } = useTranslation();
   const { fieldError } = useSettingsRowState();
+  const searching = useContext(SettingsSearchContext) !== null;
   return (
     <fieldset disabled={saving} className="min-w-0">
       <SettingsGroup id="mail">
-        <SettingRow id="recharge_public_origin">
-          <Input
-            id="recharge_public_origin"
-            autoComplete="off"
-            spellCheck={false}
-            inputMode="url"
-            aria-invalid={
-              fieldError?.entryId === "recharge_public_origin" || undefined
-            }
-            value={settings.recharge_public_origin}
-            placeholder={t("settings.rechargePublicOriginPlaceholder")}
-            onChange={(event) =>
-              onChange({ recharge_public_origin: event.target.value })
-            }
-          />
-        </SettingRow>
+        {!searching && <SiteOriginLink origin={settings.site_public_origin} />}
         <ConnectionSettings
           settings={settings}
           onChange={onChange}

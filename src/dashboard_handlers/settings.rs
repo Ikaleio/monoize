@@ -27,6 +27,9 @@ pub struct UpdateSettingsRequest {
     pub api_key_max_per_user: Option<i64>,
     pub site_name: Option<String>,
     pub site_description: Option<String>,
+    #[serde(alias = "recharge_public_origin")]
+    pub site_public_origin: Option<String>,
+    pub cookie_secure: Option<bool>,
     pub api_base_url: Option<String>,
     pub global_transforms: Option<Vec<TransformRuleConfig>>,
     #[serde(default)]
@@ -77,7 +80,6 @@ pub struct UpdateSettingsRequest {
     pub check_updates: Option<bool>,
     pub price_sync_new_api_base_url: Option<String>,
     pub price_sync_new_api_token: Option<String>,
-    pub recharge_public_origin: Option<String>,
     #[serde(flatten)]
     pub smtp: crate::settings::smtp::SmtpUpdate,
     pub email_verification_required: Option<bool>,
@@ -327,6 +329,17 @@ fn apply_general_settings(
     if let Some(v) = body.site_description.take() {
         settings.site_description = v;
     }
+    if let Some(origin) = body.site_public_origin.take() {
+        let origin = origin.trim();
+        crate::settings::validate_site_public_origin(origin).map_err(|message| {
+            AppError::new(StatusCode::BAD_REQUEST, "invalid_request", message)
+                .with_param("site_public_origin")
+        })?;
+        settings.site_public_origin = origin.to_owned();
+    }
+    if let Some(secure) = body.cookie_secure {
+        settings.cookie_secure = secure;
+    }
     if let Some(v) = body.api_base_url.take() {
         settings.api_base_url = v;
     }
@@ -549,14 +562,6 @@ fn apply_settings_update(
         && v != "__set__"
     {
         settings.price_sync_new_api_token = v;
-    }
-    if let Some(v) = body.recharge_public_origin {
-        let trimmed = v.trim().to_string();
-        crate::settings::validate_recharge_public_origin(&trimmed).map_err(|message| {
-            AppError::new(StatusCode::BAD_REQUEST, "invalid_request", message)
-                .with_param("recharge_public_origin")
-        })?;
-        settings.recharge_public_origin = trimmed;
     }
     settings.smtp.apply(body.smtp)?;
     if let Some(required) = body.email_verification_required {

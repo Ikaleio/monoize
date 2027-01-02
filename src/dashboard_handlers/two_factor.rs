@@ -303,9 +303,9 @@ async fn remove(store: &UserStore, tx: WriteTransaction, id: &str) -> AppResult<
 pub(super) async fn password_verified(state: &AppState, verified: User) -> AppResult<Response> {
     let db = state.full_db();
     let store = &db.user_store;
-    let ttl = db
+    let session_settings = db
         .settings_store
-        .get_session_ttl_days()
+        .session_settings()
         .await
         .map_err(internal)?;
     let (tx, user, factor) = lock_user(store, &verified.id).await?;
@@ -333,7 +333,7 @@ pub(super) async fn password_verified(state: &AppState, verified: User) -> AppRe
             json!({"two_factor_required":true, "challenge":challenge}),
         ));
     }
-    finish_login(store, tx, user, ttl, false).await
+    finish_login(store, tx, user, session_settings, false).await
 }
 
 #[derive(Deserialize)]
@@ -353,9 +353,9 @@ pub(crate) async fn login(
     }
     let db = state.full_db();
     let store = &db.user_store;
-    let ttl = db
+    let session_settings = db
         .settings_store
-        .get_session_ttl_days()
+        .session_settings()
         .await
         .map_err(internal)?;
     let (tx, user, factor) = lock_user(store, id).await?;
@@ -365,5 +365,5 @@ pub(crate) async fn login(
     factor.check_ticket(&user, &body.challenge)?;
     let tx = factor.verify(store, tx, &user, &body.code, true).await?;
     factor.save_verified(store, &tx, id).await?;
-    finish_login(store, tx, user, ttl, true).await
+    finish_login(store, tx, user, session_settings, true).await
 }

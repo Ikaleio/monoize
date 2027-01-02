@@ -9,15 +9,16 @@ description: What to turn on and off once your site is on the internet, and what
 2. In **System Settings**, under **Access & Sessions**, set registration to **Closed** to create accounts yourself in **Users**, or choose **Invite only** to let people sign up with a code.
 3. Add a passkey or two-factor authentication to your own account.
 4. Check that the Monoize port isn't open to the internet. Outside traffic should only come in through the reverse proxy. See [Deploy to a server](./deploy.mdx).
+5. Once you can reach the dashboard over HTTPS, enable **Send session cookies over HTTPS only** under **System Settings → Site**. It defaults to off. Sign in again to get a new cookie after changing it.
 
 With **Open** registration, anyone can sign up. Invite codes are optional and can grant credit, a plan, or access to groups. Leave **Require human verification** on and review your public groups, plans, and prices first. See [Users and groups](./users-and-groups.mdx).
 
 ## Set up email
 
-Open **System Settings → Email (SMTP)**. Leave it unconfigured if you don't want Monoize to send mail.
+Skip this section if you don't want Monoize to send mail.
 
-1. Enter the **Public site URL** that users open in their browser, for example `https://ai.example.com`, with no path or trailing slash. Password reset links use this address. Changing it also changes the [payment callback address](./recharge.mdx).
-2. Enter the SMTP host, port and sender address. Use the encryption mode your provider specifies. **TLS** encrypts the connection from the start (usually port 465). **STARTTLS** upgrades it before sign-in (usually port 587). If the upgrade fails, Monoize won't send the message. Enter both the SMTP username and password, or leave both blank for a relay without sign-in.
+1. Under **System Settings → Site**, set **External site URL** to the address users open in their browser, for example `https://ai.example.com`, with no path or trailing slash. Password reset links use this address. Changing it also changes the [payment callback address](./recharge.mdx).
+2. Under **Email (SMTP)**, enter the SMTP host, port and sender address. Use the encryption mode your provider specifies. **TLS** encrypts the connection from the start (usually port 465). **STARTTLS** upgrades it before sign-in (usually port 587). If the upgrade fails, Monoize won't send the message. Enter both the SMTP username and password, or leave both blank for a relay without sign-in.
 3. Leave **Mail proxy URL** blank for a direct connection. The global proxy never applies to mail. To use a proxy, enter its full URL, for example `socks5h://user:password@proxy.example:1080`. With `http`, `https` and `socks5h`, the proxy resolves the mail server name. With `socks5`, Monoize resolves it. If the proxy fails, Monoize never retries directly.
 4. Enter your own address as the test recipient and click **Send test email**. This uses the values on screen before you save. Check your inbox, then save. When changing the SMTP host, enter its password again. To change a proxy with a saved password, enter the full URL again.
 
@@ -25,7 +26,7 @@ Use **None** only with a trusted local relay: the SMTP password and messages tra
 
 ### Verify email addresses
 
-Turn on **Require email verification at sign-up** to require a six-digit code for new accounts. Keep SMTP and the public URL configured while this is on. The first account doesn't need a code. If an invite code is required or entered, it is checked before the email is sent. An address already verified on another account receives that account's username and sign-in instructions instead of a code.
+Turn on **Require email verification at sign-up** to require a six-digit code for new accounts. Keep SMTP and the external site URL configured while this is on. The first account doesn't need a code. If an invite code is required or entered, it is checked before the email is sent. An address already verified on another account receives that account's username and sign-in instructions instead of a code.
 
 Existing addresses, including those used for Gravatar, start unverified. In **Account Settings**, save your address and click **Verify**. Only one account can verify an address. Changing it clears verification, even if an admin makes the change. An admin who has confirmed ownership can mark the address verified in **Users**.
 

@@ -99,6 +99,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261230_000090_codes::Migration),
             Box::new(m20261230_000091_email::Migration),
             Box::new(m20261231_000092_auto_groups::Migration),
+            Box::new(m20270103_000093_site_public_origin::Migration),
         ]
     }
 }
@@ -333,3 +334,4 @@ mod m20261230_000089_access_tokens;
 mod m20261230_000090_codes;
 mod m20261230_000091_email;
 mod m20261231_000092_auto_groups;
+mod m20270103_000093_site_public_origin;

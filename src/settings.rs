@@ -60,6 +60,12 @@ pub struct PublicSettings {
     pub cap_api_endpoint: Option<String>,
 }
 
+/// Settings read together when issuing or clearing a dashboard session.
+pub(crate) struct SessionSettings {
+    pub ttl_days: i64,
+    pub cookie_secure: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SystemSettings {
     #[serde(flatten)]
@@ -71,6 +77,11 @@ pub struct SystemSettings {
     pub api_key_max_per_user: i64,
     pub site_name: String,
     pub site_description: String,
+    /// Browser-facing origin for dashboard links and payment callbacks.
+    #[serde(default, alias = "recharge_public_origin")]
+    pub site_public_origin: String,
+    #[serde(default)]
+    pub cookie_secure: bool,
     pub api_base_url: String,
     #[serde(default)]
     pub global_transforms: Vec<TransformRuleConfig>,
@@ -139,9 +150,6 @@ pub struct SystemSettings {
     pub price_sync_auto_enabled: bool,
     #[serde(default = "default_true")]
     pub check_updates: bool,
-    /// Public origin for payment callbacks and account recovery.
-    #[serde(default)]
-    pub recharge_public_origin: String,
     pub updated_at: Timestamp,
 }
 
@@ -426,6 +434,8 @@ impl Default for SystemSettings {
             api_key_max_per_user: 1000,
             site_name: "Monoize Dashboard".to_string(),
             site_description: "Unified Responses Proxy".to_string(),
+            site_public_origin: String::new(),
+            cookie_secure: false,
             api_base_url: String::new(),
             global_transforms: Vec::new(),
             global_media_policy: MediaPolicy::default(),
@@ -468,7 +478,6 @@ impl Default for SystemSettings {
             price_sync_new_api_token: String::new(),
             price_sync_auto_enabled: true,
             check_updates: true,
-            recharge_public_origin: String::new(),
             smtp: Default::default(),
             email_verification_required: false,
             updated_at: Timestamp::now(),
@@ -476,15 +485,14 @@ impl Default for SystemSettings {
     }
 }
 
-/// RC-G1: a non-empty `recharge_public_origin` must be an absolute `http` or
+/// A non-empty `site_public_origin` must be an absolute `http` or
 /// `https` origin with no path, query, fragment, userinfo, or trailing slash.
-pub fn validate_recharge_public_origin(raw: &str) -> Result<(), String> {
+pub fn validate_site_public_origin(raw: &str) -> Result<(), String> {
     if raw.is_empty() {
         return Ok(());
     }
     let error = || {
-        "recharge_public_origin must be an http(s) origin without path or trailing slash"
-            .to_string()
+        "site_public_origin must be an http(s) origin without path or trailing slash".to_string()
     };
     let rest = raw
         .strip_prefix("https://")

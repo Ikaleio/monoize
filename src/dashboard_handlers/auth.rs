@@ -5,6 +5,7 @@ use crate::dashboard_handlers::session_helpers::{
     get_current_user, is_reserved_internal_username, is_valid_username,
 };
 use crate::db::WriteTransaction;
+use crate::settings::SessionSettings;
 use crate::users::currency::format_nano_to_usd;
 use crate::users::{RegisterUserError, User, UserRole, UserStore, UserTodayUsage};
 use axum::extract::State;
@@ -205,18 +206,18 @@ pub(super) async fn finish_login(
     store: &UserStore,
     tx: WriteTransaction,
     user: User,
-    ttl: i64,
+    session_settings: SessionSettings,
     protected: bool,
 ) -> AppResult<Response> {
     let session = store
-        .insert_session(&*tx, &user.id, ttl)
+        .insert_session(&*tx, &user.id, session_settings.ttl_days)
         .await
         .map_err(map_user_response_error)?;
     tx.commit()
         .await
         .map_err(|e| map_user_response_error(e.to_string()))?;
     store.update_last_login(&user.id).await.ok();
-    let cookie = build_session_cookie(&session.token, ttl);
+    let cookie = session_cookie(session_settings, Some(&session.token));
     let mut user = UserResponse::from(user);
     user.legacy_bare_startup =
         user.role.can_manage_system() && crate::app::is_legacy_bare_startup();
@@ -314,8 +315,8 @@ pub async fn register(
     let settings_store = &db.settings_store;
     let proof = super::email::registration_proof(&state, &body).await?;
 
-    let session_ttl_days = settings_store
-        .get_session_ttl_days()
+    let session_settings = settings_store
+        .session_settings()
         .await
         .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
 
@@ -324,7 +325,7 @@ pub async fn register(
             &body.username,
             &body.password,
             body.invite_code.as_deref(),
-            session_ttl_days,
+            session_settings.ttl_days,
             proof,
         )
         .await
@@ -337,7 +338,7 @@ pub async fn register(
         state.update_settings_changed.notify_one();
     }
     let session = registered.session;
-    let cookie = build_session_cookie(&session.token, session_ttl_days);
+    let cookie = session_cookie(session_settings, Some(&session.token));
     let body = Json(AuthResponse {
         token: session.token,
         user,
@@ -423,14 +424,18 @@ pub async fn logout(
             )
         })?;
 
-    let user_store = &state.full_db().user_store;
-
-    user_store
+    let db = state.full_db();
+    let session_settings = db
+        .settings_store
+        .session_settings()
+        .await
+        .map_err(map_user_response_error)?;
+    db.user_store
         .delete_session(&token)
         .await
         .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
 
-    let clear_cookie = clear_session_cookie();
+    let clear_cookie = session_cookie(session_settings, None);
     Ok((
         [(axum::http::header::SET_COOKIE, clear_cookie)],
         Json(json!({ "success": true })),
@@ -549,9 +554,9 @@ pub async fn change_password(
     }
 
     let db = state.full_db();
-    let session_ttl_days = db
+    let session_settings = db
         .settings_store
-        .get_session_ttl_days()
+        .session_settings()
         .await
         .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
     let session = db
@@ -560,7 +565,7 @@ pub async fn change_password(
             &user.id,
             &user.password_hash,
             &body.new_password,
-            session_ttl_days,
+            session_settings.ttl_days,
         )
         .await
         .map_err(|e| {
@@ -575,7 +580,7 @@ pub async fn change_password(
             }
         })?;
 
-    let cookie = build_session_cookie(&session.token, session_ttl_days);
+    let cookie = session_cookie(session_settings, Some(&session.token));
     let user = db
         .user_store
         .get_user_by_id(&user.id)
@@ -627,11 +632,15 @@ pub(super) async fn verify_captcha(state: &AppState, token: &str) -> AppResult<(
         })
 }
 
-fn build_session_cookie(token: &str, ttl_days: i64) -> String {
-    let max_age = ttl_days.max(0) * 86400;
-    format!("monoize_session={token}; HttpOnly; SameSite=Strict; Secure; Path=/; Max-Age={max_age}")
-}
-
-fn clear_session_cookie() -> String {
-    "monoize_session=; HttpOnly; SameSite=Strict; Secure; Path=/; Max-Age=0".to_string()
+fn session_cookie(settings: SessionSettings, token: Option<&str>) -> String {
+    let secure = if settings.cookie_secure {
+        "; Secure"
+    } else {
+        ""
+    };
+    let (token, max_age) = match token {
+        Some(token) => (token, settings.ttl_days.saturating_mul(86400)),
+        None => ("", 0),
+    };
+    format!("monoize_session={token}; HttpOnly; SameSite=Strict{secure}; Path=/; Max-Age={max_age}")
 }

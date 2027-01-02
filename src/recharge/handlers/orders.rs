@@ -110,7 +110,7 @@ pub async fn create_recharge_order(
     // RC-O3 step 3 / RC-G3: origin unset.
     let origin = db
         .settings_store
-        .get("recharge_public_origin")
+        .get("site_public_origin")
         .await
         .map_err(internal)?
         .map(|value| value.trim().to_string())
@@ -119,7 +119,7 @@ pub async fn create_recharge_order(
         return Err(AppError::new(
             StatusCode::CONFLICT,
             "recharge_origin_unset",
-            "recharge_public_origin is not configured",
+            "site_public_origin is not configured",
         ));
     }
     let credit_nano_usd = order_credit_amount(&body, &channel)?;

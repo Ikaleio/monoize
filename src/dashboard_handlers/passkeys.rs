@@ -362,9 +362,9 @@ pub(crate) async fn finish_login(
         return Err(invalid());
     }
     let changed = key.update_credential(&result).ok_or_else(invalid)?;
-    let ttl = db
+    let session_settings = db
         .settings_store
-        .get_session_ttl_days()
+        .session_settings()
         .await
         .map_err(internal)?;
     let (tx, user) = lock_account(store, &uid).await?;
@@ -389,7 +389,7 @@ pub(crate) async fn finish_login(
         .await
         .map_err(internal)?;
     }
-    auth::finish_login(store, tx, user, ttl, protected).await
+    auth::finish_login(store, tx, user, session_settings, protected).await
 }
 
 pub(crate) async fn list(State(state): State<AppState>, headers: HeaderMap) -> AppResult<Response> {

@@ -5,7 +5,7 @@ description: Run Monoize on a server for the long term, with a domain, HTTPS, an
 
 You need a server with at least 1 GB of memory and a domain that already points to it.
 
-You can't skip the domain and HTTPS. The sign-in session lives in a cookie that browsers only accept over HTTPS. If you open the dashboard at `http://server-ip:8080`, even the right password sends you straight back to the sign-in page. The one exception is `localhost` on the machine itself.
+The dashboard accepts sign-ins over HTTP by default. HTTP sends passwords and session cookies in plain text, so use it only for temporary access on a trusted network. In production, use HTTPS and enable **Send session cookies over HTTPS only** under **System Settings → Site**.
 
 ## Install the standalone server
 
@@ -284,7 +284,10 @@ The default log is chatty and writes thousands of lines on every price sync. Set
 
 ## Set the API base URL
 
-In **System Settings**, under **Site**, set **API Base URL** to `https://ai.example.com`. It appears on every user's dashboard home page, ready to copy. For [email verification and password recovery](./security.mdx) or [payments](./recharge.mdx), also set **Public site URL** to your dashboard address. You can edit it under **Email (SMTP)** or on the **Settings** tab of **Payments**.
+Under **System Settings → Site**, enter both addresses. If the dashboard and API share a domain, you can use `https://ai.example.com` for both.
+
+- **External site URL** is the dashboard address used for [email verification and password resets](./security.mdx) and [payment callbacks](./recharge.mdx). Entering an HTTPS address prompts you to enable HTTPS-only cookies. You control the switch separately.
+- **API Base URL** is the address that clients use to call the API. Users can copy it from the dashboard home page.
 
 ## Monitoring
 

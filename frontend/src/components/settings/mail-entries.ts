@@ -4,13 +4,6 @@ import type { SettingEntry } from "./settings-categories";
 
 export const MAIL_ENTRIES = [
   {
-    id: "recharge_public_origin",
-    group: "mail",
-    labelKey: "settings.rechargePublicOrigin",
-    descriptionKey: "settings.rechargePublicOriginDescription",
-    fields: ["recharge_public_origin"],
-  },
-  {
     id: "smtp_host",
     group: "mail",
     labelKey: "mail.host",
@@ -100,6 +93,12 @@ export function mailValidationMessage(
   t: TFunction,
 ): string | null {
   if (!(error instanceof DashboardApiError) || !error.param) return null;
+  if (
+    error.param === "site_public_origin" &&
+    error.code === "email_not_configured"
+  ) {
+    return t("mail.missingField", { label: t("settings.sitePublicOrigin") });
+  }
   const entry = MAIL_ENTRIES.find((item) => item.id === error.param);
   if (error.code === "email_not_configured" && entry?.labelKey) {
     return t("mail.missingField", { label: t(entry.labelKey) });

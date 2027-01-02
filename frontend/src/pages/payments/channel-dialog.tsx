@@ -196,7 +196,7 @@ function useChannelForm(channel: PaymentChannel | null) {
   const configFields = CONFIG_FIELDS[form.type_id] ?? [];
   const stripeDraft = form.type_id === "stripe" && !channel?.webhook_configured;
   const needsWebhook = stripeDraft && !form.config.webhook_secret?.trim();
-  const origin = settings?.recharge_public_origin.trim() ?? "";
+  const origin = settings?.site_public_origin.trim() ?? "";
   const notifyUrl =
     isEdit && channel.type_id === "stripe" && origin
       ? `${origin}/api/pay/notify/${channel.id}`

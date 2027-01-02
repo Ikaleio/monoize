@@ -1,4 +1,5 @@
 import * as features from "@/features";
+import { SITE_INFO_ENTRIES } from "./site-entries";
 import { MAIL_ENTRIES } from "./mail-entries";
 import { SERVER_ENTRIES, type ServerSettingId } from "./server-entries";
 
@@ -314,49 +315,7 @@ const APP_ENTRIES = features.shell
 
 const SITE_ENTRIES = [
   ...MAIL_ENTRIES,
-  {
-    id: "site_name",
-    group: "site",
-    labelKey: "settings.siteName",
-    descriptionKey: "settings.siteNameDescription",
-    keywordsKey: "settings.keywordsSiteName",
-    fields: ["site_name"],
-  },
-  {
-    id: "site_description",
-    group: "site",
-    labelKey: "settings.siteDescription",
-    descriptionKey: "settings.siteDescriptionDescription",
-    keywordsKey: "settings.keywordsSiteDescription",
-    fields: ["site_description"],
-  },
-  {
-    id: "api_base_url",
-    group: "site",
-    labelKey: "settings.apiBaseUrl",
-    descriptionKey: "settings.apiBaseUrlDescription",
-    fields: ["api_base_url"],
-  },
-  {
-    id: "check_updates",
-    group: "site",
-    labelKey: "settings.checkUpdates",
-    descriptionKey: "settings.checkUpdatesDescription",
-    fields: ["check_updates"],
-  },
-  {
-    id: "dashboard_performance_targets",
-    group: "site.dashboard",
-    helpKeys: [
-      "settings.dashboardPerformanceDescription",
-      "settings.dashboardPerformanceGroups",
-      "settings.dashboardPerformanceModels",
-    ],
-    fields: [
-      "dashboard_performance_group_ids",
-      "dashboard_performance_model_ids",
-    ],
-  },
+  ...SITE_INFO_ENTRIES,
   {
     id: "registration_mode",
     group: "access.registration",
@@ -692,7 +651,9 @@ export function getSettingEntry(id: SettingEntryId): SettingEntry {
 }
 
 export function findSettingEntry(id: string): SettingEntry | undefined {
-  return ENTRY_BY_ID.get(id);
+  return ENTRY_BY_ID.get(
+    id === "recharge_public_origin" ? "site_public_origin" : id,
+  );
 }
 
 export function categoryOfGroup(group: SettingsGroupId): SettingsCategoryId {

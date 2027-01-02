@@ -233,10 +233,10 @@ fn not_configured(param: &str, message: &'static str) -> AppError {
 impl SystemSettings {
     pub(crate) fn require_email(&self) -> AppResult<()> {
         self.smtp.require_smtp()?;
-        if self.recharge_public_origin.is_empty() {
+        if self.site_public_origin.is_empty() {
             return Err(not_configured(
-                "recharge_public_origin",
-                "set the public site URL first",
+                "site_public_origin",
+                "set the external site URL first",
             ));
         }
         Ok(())

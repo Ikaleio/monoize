@@ -171,11 +171,12 @@ export function SettingRowFrame({
 interface SettingRowProps {
   id: SettingEntryId;
   switchControl?: boolean;
+  hint?: ReactNode;
   children: ReactNode;
 }
 
 /** One site setting. Label and description come from the entry model (SSU-1b). */
-export function SettingRow({ id, switchControl, children }: SettingRowProps) {
+export function SettingRow({ id, switchControl, hint, children }: SettingRowProps) {
   const { t } = useTranslation();
   const visible = useEntryVisible(id);
   const { fieldError } = useSettingsRowState();
@@ -186,7 +187,7 @@ export function SettingRow({ id, switchControl, children }: SettingRowProps) {
     <SettingRowFrame
       id={id}
       label={entry.labelKey && t(entry.labelKey)}
-      description={entry.descriptionKey && t(entry.descriptionKey)}
+      description={entry.descriptionKey ? <>{t(entry.descriptionKey)}{hint}</> : hint}
       error={fieldError?.entryId === id ? fieldError.message : null}
       switchControl={switchControl}
     >
