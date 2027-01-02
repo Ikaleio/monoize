@@ -16,6 +16,7 @@ pub(crate) mod image_api;
 mod incoming;
 mod json_forward;
 mod model_discovery;
+mod rerank;
 pub(crate) mod responses_history;
 mod responses_websocket;
 pub mod routing;
@@ -61,6 +62,7 @@ use usage::*;
 pub(crate) use count_tokens::count_messages_tokens;
 pub(crate) use decisions::{create_decisions, create_gemini_decisions, create_system_one};
 pub(crate) use embeddings::create_embeddings;
+pub(crate) use rerank::create_rerank;
 pub use exchange::codecs::{decode_response, stream_decoder};
 pub(crate) use responses_websocket::responses_websocket;
 pub(crate) use typed_http::{

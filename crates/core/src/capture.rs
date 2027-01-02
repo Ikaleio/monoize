@@ -87,6 +87,7 @@ pub enum CaptureDownstreamProtocol {
     ImageGenerations,
     ImageEdits,
     Embeddings,
+    Rerank,
     Decision(DecisionFormat),
 }
 
@@ -115,6 +116,7 @@ impl CaptureDownstreamProtocol {
             Self::ImageGenerations => "image_generations",
             Self::ImageEdits => "image_edits",
             Self::Embeddings => "embeddings",
+            Self::Rerank => "rerank",
             Self::Decision(format) => format.as_str(),
         }
     }

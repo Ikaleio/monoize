@@ -10,6 +10,8 @@ pub(in crate::handlers) enum RouteSurface {
     RequiredSearch,
     /// `/v1/embeddings`, and `embedContent` of Gemini.
     Embeddings,
+    /// `/v1/rerank`.
+    Rerank,
     /// A native input counter, never a generation request.
     CountTokens,
     /// `/v1/systemone`, `/v1/decisions` and `/v1beta/decisions`.
@@ -48,6 +50,10 @@ impl RouteSurface {
                     | ProviderType::Responses
                     | ProviderType::Gemini
                     | ProviderType::Urp
+            ),
+            Self::Rerank => matches!(
+                provider_type,
+                ProviderType::ChatCompletion | ProviderType::Responses | ProviderType::Urp
             ),
             Self::CountTokens => {
                 matches!(provider_type, ProviderType::Messages | ProviderType::Gemini)

@@ -42,6 +42,7 @@ const PROTOCOL_NAMES: Record<string, string> = {
   image_generations: "Image Generations",
   image_edits: "Image Edits",
   embeddings: "Embeddings",
+  rerank: "Rerank",
   system_one: "System One",
   openai_decisions: "OpenAI Decisions",
   openrouter_decisions: "OpenRouter Decisions",

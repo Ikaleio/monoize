@@ -158,6 +158,7 @@ pub fn routes() -> Router<Gateway> {
             post(crate::handlers::create_chat_completions),
         )
         .route("/v1/embeddings", post(crate::handlers::create_embeddings))
+        .route("/v1/rerank", post(crate::handlers::create_rerank))
         .route("/v1/systemone", post(crate::handlers::create_system_one))
         .route("/v1/decisions", post(crate::handlers::create_decisions))
         .route(
